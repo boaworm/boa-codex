@@ -2856,8 +2856,10 @@ async fn shell_startup_credentials_are_brokered(
     skip_if_no_network!(Ok(()));
 
     const GH_HOST: &str = "github.example.com";
-    const REAL_GITHUB_TOKEN: &str =
-        "ghp_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    const REAL_GITHUB_TOKEN: &str = concat!(
+        "ghp_",
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    );
     const CUSTOM_HOST: &str = "api.custom.example";
     const REAL_CUSTOM_TOKEN: &str = "custom_abcdefghijklmnopqrstuvwx";
     let request_extra_permissions = shell_mode == "additional_permissions";
@@ -3231,8 +3233,10 @@ async fn brokered_shell_snapshot_fallback(mode: &'static str) -> Result<()> {
     let snapshot_failed = matches!(mode, "failed" | "managed_failed");
     let snapshot_unavailable = snapshot_disabled || snapshot_failed;
 
-    const REAL_GITHUB_TOKEN: &str =
-        "ghp_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    const REAL_GITHUB_TOKEN: &str = concat!(
+        "ghp_",
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    );
     const REAL_CUSTOM_TOKEN: &str = "custom_abcdefghijklmnopqrstuvwx";
 
     let Some(bash) = codex_core::shell::get_shell(codex_core::shell::ShellType::Bash) else {
@@ -3661,7 +3665,10 @@ GH_TOKEN = "{REAL_GITHUB_TOKEN}"
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn brokered_posix_startup_preserves_application_env(credential_startup: bool) -> Result<()> {
     skip_if_no_network!(Ok(()));
-    const REAL_TOKEN: &str = "ghp_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    const REAL_TOKEN: &str = concat!(
+        "ghp_",
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    );
     let Some(shell) = codex_core::shell::get_shell(codex_core::shell::ShellType::Sh) else {
         return Ok(());
     };

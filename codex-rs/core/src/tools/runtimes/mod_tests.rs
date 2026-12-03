@@ -866,11 +866,14 @@ async fn snapshot_wrapper_preserves_readonly_dummy_credentials() -> anyhow::Resu
     std::fs::write(&snapshot, "# Snapshot file\ntypeset +x GH_TOKEN\n")?;
     let mut env = HashMap::from([(
         "GH_TOKEN".to_string(),
-        "ghp_abcdefghijklmnopqrstuvwxyz0123456789".to_string(),
+        concat!("ghp_", "abcdefghijklmnopqrstuvwxyz0123456789").to_string(),
     )]);
     proxy.apply_to_env(&mut env);
     let dummy = env["GH_TOKEN"].clone();
-    assert_ne!(dummy, "ghp_abcdefghijklmnopqrstuvwxyz0123456789");
+    assert_ne!(
+        dummy,
+        concat!("ghp_", "abcdefghijklmnopqrstuvwxyz0123456789")
+    );
     for (shell_type, path) in [(ShellType::Bash, "/bin/bash"), (ShellType::Zsh, "/bin/zsh")] {
         if !std::path::Path::new(path).exists() {
             continue;
@@ -925,12 +928,19 @@ async fn snapshot_wrapper_replays_dummy_and_preserves_unbrokered_credentials() -
     let mut env = HashMap::from([
         (
             "OPENAI_API_KEY".to_string(),
-            "sk-proj-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_".to_string(),
+            concat!(
+                "sk-proj-",
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
+            )
+            .to_string(),
         ),
         (
             "AUTH_HEADER".to_string(),
-            "Bearer sk-proj-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
-                .to_string(),
+            concat!(
+                "Bearer sk-proj-",
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
+            )
+            .to_string(),
         ),
         ("GITHUB_TOKEN".to_string(), String::new()),
         ("BASH_ENV".to_string(), startup.display().to_string()),

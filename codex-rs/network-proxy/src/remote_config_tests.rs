@@ -291,7 +291,7 @@ fn launch_config_materializes_audit_and_execution_attribution() {
 
 #[tokio::test]
 async fn remote_credential_mappings_follow_the_environment_and_broker_config() {
-    const TOKEN: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    const TOKEN: &str = concat!("ghp_", "abcdefghijklmnopqrstuvwxyz0123456789");
     let brokers = crate::RemoteCredentialBrokerCache::default();
     let launch = |environment_id: &str,
                   conversation_id: &str,

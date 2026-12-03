@@ -126,11 +126,12 @@ async fn snapshot_failure_omits_credentials_and_stops_descendants(
             "(printf ready > started; sleep 1; printf survived > late_write) & wait"
         }
     };
+    let gh_token = concat!("ghp_", "abcdefghijklmnopqrstuvwxyz0123456789");
     let capture = sandbox.run(
         vec![
             "/bin/sh".to_string(),
             "-c".to_string(),
-            format!("set -x; export GH_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789; {script}"),
+            format!("set -x; export GH_TOKEN={gh_token}; {script}"),
         ],
         &cwd,
         std::env::vars().collect(),

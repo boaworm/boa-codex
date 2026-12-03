@@ -239,7 +239,7 @@ fn adjacent_dummy_restoration_keeps_original_boundaries() {
 #[test]
 fn local_proxy_bypass_preserves_credentials_and_aliases_across_reload() {
     let token = "vendor_abcdefghijklmnopqrstuvwx";
-    let github = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    let github = concat!("ghp_", "abcdefghijklmnopqrstuvwxyz0123456789");
     for (destination, bypassed) in [
         ("http://localhost:1234/v1", true),
         ("http://127.0.0.1:1234/v1", true),
@@ -320,7 +320,7 @@ fn local_proxy_bypass_preserves_credentials_and_aliases_across_reload() {
 #[test]
 fn child_alias_identity_survives_scoped_dummies_and_partial_direct_restoration() {
     let local = "local_abcdefghijklmnopqrstuvwx";
-    let remote = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    let remote = concat!("ghp_", "abcdefghijklmnopqrstuvwxyz0123456789");
     for allow_local_binding in [false, true] {
         let broker = CredentialBroker::new(/*enabled*/ true);
         broker.configure(&NetworkProxyConfig {
@@ -676,7 +676,10 @@ fn configured_provider_does_not_guess_ambiguous_alias_destinations() {
             false,
         ),
         (
-            "sk-proj-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+            concat!(
+                "sk-proj-",
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+            ),
             "^sk-proj-[A-Za-z0-9]+$",
             true,
         ),
@@ -915,7 +918,7 @@ fn known_credential_spans_preserve_overlaps_and_uncovered_adjacent_credentials()
     let short = format!("sk-proj-{}", "a".repeat(64));
     let long = format!("{short}bbbbbbbb");
     let known = format!(":known_{}", "b".repeat(24));
-    let github = "ghp_spinningabcdefghijklmnopqrstuvwxyz0123456789";
+    let github = concat!("ghp_", "spinningabcdefghijklmnopqrstuvwxyz0123456789");
     for (separator, extra, extra_pattern) in [
         ("", "extra_abcdefghijklmnopqrstuvwx", "^extra_[a-z]{24}$"),
         ("_", "extra_abcdefghijklmnopqrstuvwx", "^extra_[a-z]{24}$"),
@@ -1054,8 +1057,11 @@ fn known_credential_spans_preserve_overlaps_and_uncovered_adjacent_credentials()
 
 #[test]
 fn configured_provider_does_not_claim_embedded_builtin_credentials() {
-    let github_token = "ghp_abcdefghijklmnopqrstuvwxyz1234567890";
-    let openai_token = "sk-proj-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    let github_token = concat!("ghp_", "abcdefghijklmnopqrstuvwxyz1234567890");
+    let openai_token = concat!(
+        "sk-proj-",
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    );
     let broker = broker_for(CredentialProviderConfig {
         env: vec!["COMBINED_TOKEN".to_string()],
         patterns: vec!["^combo_[A-Za-z0-9_-]{80,180}$".to_string()],
@@ -1201,9 +1207,15 @@ fn configured_dummy_does_not_embed_another_provider_credential() {
 fn discovered_credential_aliases_rebind_when_the_destination_changes() {
     for (token, host_key) in [
         ("stripe_live_abcdefghijklmnopqrstuvwx", "STRIPE_HOST"),
-        ("ghp_abcdefghijklmnopqrstuvwxyz1234567890", "GH_HOST"),
         (
-            "sk-proj-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+            concat!("ghp_", "abcdefghijklmnopqrstuvwxyz1234567890"),
+            "GH_HOST",
+        ),
+        (
+            concat!(
+                "sk-proj-",
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+            ),
             "OPENAI_BASE_URL",
         ),
     ] {
@@ -1718,7 +1730,7 @@ fn configured_provider_discovers_complete_unregistered_values() {
 
 #[test]
 fn mixed_provider_aliases_keep_credentials_on_separate_destinations() {
-    let github = "ghp_abcdefghijklmnopqrstuvwxyz1234567890";
+    let github = concat!("ghp_", "abcdefghijklmnopqrstuvwxyz1234567890");
     for (pattern, vendor, separator) in [
         ("^vendor_[a-z]{24}$", "vendor_abcdefghijklmnopqrstuvwx"),
         (
@@ -2128,7 +2140,7 @@ fn builtin_dummy_rejects_known_and_late_credential_collisions() {
             broker.virtualize_child_env(&mut unbound);
             assert!(broker.read_state().credentials.is_empty());
         }
-        let github_real = "ghp_abcdefghijklmnopqrstuvwxyz1234567890";
+        let github_real = concat!("ghp_", "abcdefghijklmnopqrstuvwxyz1234567890");
         let mut builtin_env = HashMap::from([("GH_TOKEN".to_string(), github_real.to_string())]);
         broker.virtualize_child_env(&mut builtin_env);
         let github_dummy = &builtin_env["GH_TOKEN"];
@@ -2173,7 +2185,7 @@ fn builtin_dummy_rejects_known_and_late_credential_collisions() {
         url_prefixes: vec!["https://custom.example".to_string()],
         ..CredentialProviderConfig::default()
     });
-    let github_real = "ghp_abcdefghijklmnopqrstuvwxyz1234567890";
+    let github_real = concat!("ghp_", "abcdefghijklmnopqrstuvwxyz1234567890");
     let mut env = HashMap::from([
         ("GH_TOKEN".to_string(), github_real.to_string()),
         ("CUSTOM_ALIAS".to_string(), "masked".to_string()),
@@ -2264,7 +2276,7 @@ fn configured_provider_reload_preserves_credentials_and_rejects_overlapping_sour
 #[test]
 fn configured_provider_preserves_bearer_token_basic_and_custom_header_auth() {
     let token = "provider_abcdefghijklmnopqrstuvwx";
-    let github_token = "ghp_abcdefghijklmnopqrstuvwxyz1234567890";
+    let github_token = concat!("ghp_", "abcdefghijklmnopqrstuvwxyz1234567890");
     for (method, header_name, header_value) in [
         (
             CredentialAuthMethod::Bearer,
@@ -2547,7 +2559,7 @@ fn configured_provider_does_not_break_usable_auth_methods_when_generating_dummie
 fn configured_basic_dummies_preserve_username_password_and_whole_value_auth() {
     let token = "provider_abcdefghijklmnopqrstuvwx";
     let second = "provider_zyxwvutsrqponmlkjihgfedcb";
-    let github = "ghp_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH";
+    let github = concat!("ghp_", "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH");
     let broker = broker_for(CredentialProviderConfig {
         env: vec![
             "PROVIDER_TOKEN".to_string(),
@@ -2830,13 +2842,13 @@ fn explicit_invalid_destinations_clear_previous_dynamic_bindings() {
         (
             "GH_ENTERPRISE_TOKEN",
             "GH_HOST",
-            "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+            concat!("ghp_", "abcdefghijklmnopqrstuvwxyz0123456789"),
             None,
         ),
         (
             "GITHUB_ENTERPRISE_TOKEN",
             "GH_HOST",
-            "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+            concat!("ghp_", "abcdefghijklmnopqrstuvwxyz0123456789"),
             None,
         ),
         (

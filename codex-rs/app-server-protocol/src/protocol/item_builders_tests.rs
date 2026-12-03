@@ -11,7 +11,7 @@ use serde_json::json;
 
 #[test]
 fn read_command_actions_preserve_native_and_foreign_paths() {
-    let api_key = "sk-abcdefghijklmnopqrstuvwxyz123456";
+    let api_key = concat!("sk-", "abcdefghijklmnopqrstuvwxyz123456");
     for (cwd_uri, relative_path, expected_path) in [
         (
             "file:///home/alice/repo",

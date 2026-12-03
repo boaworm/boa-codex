@@ -41,7 +41,10 @@ async fn remote_credential_masking_request_history(
     } else {
         (
             "OPENAI_API_KEY",
-            "sk-proj-executor-only-0000000000000000000000000000000000",
+            concat!(
+                "sk-proj-",
+                "executor-only-0000000000000000000000000000000000"
+            ),
             "sk-proj-masked",
         )
     };

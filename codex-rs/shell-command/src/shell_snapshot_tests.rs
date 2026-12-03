@@ -1361,7 +1361,7 @@ fn zsh_snapshot_checks_functions_before_restoring_quote_options() -> Result<()> 
         return Ok(());
     }
     let dir = tempdir()?;
-    let real = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    let real = concat!("ghp_", "abcdefghijklmnopqrstuvwxyz0123456789");
     let original = HashMap::from([("GH_TOKEN".to_string(), real.to_string())]);
     let allowed = HashMap::from([("GH_TOKEN".to_string(), "dummy-github-token".to_string())]);
     let keys = vec!["GH_TOKEN".to_string()];
@@ -1435,11 +1435,11 @@ fn zsh_snapshot_checks_deferred_quote_modes() -> Result<()> {
             "helper() { printf '%s' \"$(printf '%s' 'token_ab''cdefghijklmnopqrstuvwx')\"; }\nsetopt rcquotes\n",
         ),
         (
-            "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+            concat!("ghp_", "abcdefghijklmnopqrstuvwxyz0123456789"),
             "alias helper=\"setopt rcquotes; printf '%s' 'ghp_abcdefghijklmno''pqrstuvwxyz0123456789'\"\n",
         ),
         (
-            "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+            concat!("ghp_", "abcdefghijklmnopqrstuvwxyz0123456789"),
             "alias helper=\"printf '%s' 'ghp_abcdefghijkl'\\\\\n'mnopqrstuvwxyz0123456789'\"\nsetopt rcquotes\n",
         ),
     ] {
@@ -1725,9 +1725,9 @@ fn brokered_snapshots_check_static_fragments_next_to_expansions() -> Result<()> 
 fn brokered_bash_snapshot_does_not_rewrite_function_syntax() -> Result<()> {
     let dir = tempdir()?;
     let startup = dir.path().join("startup.sh");
-    let real = "ghp_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH";
+    let real = concat!("ghp_", "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH");
     let dummy = "ghp_brokered_dummy_abcdefghijklmnopqrstuvwxyz0123";
-    let credential_shaped_function = "ghp_0123456789abcdefghijklmnopqrstuvwxyzABCD";
+    let credential_shaped_function = concat!("ghp_", "0123456789abcdefghijklmnopqrstuvwxyzABCD");
     std::fs::write(
         &startup,
         format!(
@@ -1785,7 +1785,7 @@ fn brokered_zsh_tied_alias_respects_policy_override() -> Result<()> {
     if !std::path::Path::new("/bin/zsh").exists() {
         return Ok(());
     }
-    let real = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    let real = concat!("ghp_", "abcdefghijklmnopqrstuvwxyz0123456789");
     let dummy = "ghp_dummy_abcdefghijklmnopqrstuvwxyz0123";
     let keys = vec!["GH_TOKEN".to_string()];
     let script = snapshot_capture_script(ShellType::Zsh, CAPTURE_NON_INTERACTIVE).unwrap();
@@ -1885,7 +1885,7 @@ fn brokered_zsh_tied_alias_respects_policy_override() -> Result<()> {
 
 #[test]
 fn brokered_snapshot_alias_values_follow_allowed_credential_overrides() {
-    let real = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    let real = concat!("ghp_", "abcdefghijklmnopqrstuvwxyz0123456789");
     let discovered_dummy = "ghp_discovered_dummy_abcdefghijklmnopqr";
     let configured_dummy = "ghp_configured_dummy_abcdefghijklmnopqr";
     let original = HashMap::from([

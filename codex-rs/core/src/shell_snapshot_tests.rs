@@ -1394,16 +1394,19 @@ async fn snapshot_discovers_and_restores_inherited_credential_aliases() -> Resul
         shell_path: PathBuf::from("/bin/bash"),
     };
     let trusted_startup = ("BASH_ENV".to_string(), startup.display().to_string());
+    let github_token = concat!("ghp_", "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefgh");
     std::fs::write(
         &startup,
-        "export GH_TOKEN='ghp_hidden_alias_secret'\n\
+        format!(
+            "export GH_TOKEN='ghp_hidden_alias_secret'\n\
          export HIDDEN_HEADER=\"prefix\\\"$GH_TOKEN\\\"suffix\"\n\
-         export GITHUB_TOKEN='ghp_0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefgh'\n\
+         export GITHUB_TOKEN='{github_token}'\n\
          export UNKNOWN_HEADER=\"Bearer $GITHUB_TOKEN\"\n\
          export STRIPE_API_KEY='stripe_live_zyxwvutsrqponmlkjihgfedc'\n\
          export STRIPE_HIDDEN_HEADER=\"Bearer $STRIPE_API_KEY\"\n\
          export STRIPE_HOST='api.stripe.example'\n\
-         unset GH_TOKEN GITHUB_TOKEN GITHUB_ENTERPRISE_TOKEN STRIPE_API_KEY\n",
+         unset GH_TOKEN GITHUB_TOKEN GITHUB_ENTERPRISE_TOKEN STRIPE_API_KEY\n"
+        ),
     )?;
     let mut previously_brokered_env = HashMap::from([(
         "GH_TOKEN".to_string(),
@@ -1430,7 +1433,10 @@ async fn snapshot_discovers_and_restores_inherited_credential_aliases() -> Resul
     .await?;
     let inherited_snapshot = fs::read_to_string(&inherited_path).await?;
     assert!(!inherited_snapshot.contains("ghp_hidden_alias_secret"));
-    assert!(!inherited_snapshot.contains("ghp_0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefgh"));
+    assert!(!inherited_snapshot.contains(concat!(
+        "ghp_",
+        "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefgh"
+    )));
     assert!(!inherited_snapshot.contains("stripe_live_zyxwvutsrqponmlkjihgfedc"));
     let inherited_replay = Command::new("/bin/bash")
         .arg("-c")
@@ -1451,7 +1457,10 @@ async fn snapshot_discovers_and_restores_inherited_credential_aliases() -> Resul
         credentials: inherited_credentials,
     };
     let real_hidden_header = "prefix\"ghp_hidden_alias_secret\"suffix";
-    let real_header = "Bearer ghp_0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefgh";
+    let real_header = concat!(
+        "Bearer ghp_",
+        "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefgh"
+    );
     let real_stripe_header = "Bearer stripe_live_zyxwvutsrqponmlkjihgfedc";
     let mut brokered_env = HashMap::new();
     let credential_context = snapshot_file.restore_credentials(
@@ -1541,7 +1550,7 @@ async fn snapshot_discovers_and_restores_inherited_credential_aliases() -> Resul
     assert!(!unset_path_snapshot.contains("ghp_unset_path_secret"));
 
     for real in [
-        "ghp_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH",
+        concat!("ghp_", "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH"),
         "opaque_enterprise_credential",
         "0123456789abcdef0123456789abcdef01234567",
     ] {

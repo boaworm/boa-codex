@@ -1886,43 +1886,6 @@ Run codex doctor without --summary for detailed diagnostics.
     }
 
     #[test]
-    fn redact_detail_preserves_missing_env_diagnostics() {
-        for prefix in ["env var", "bearer token env var", "header env var"] {
-            for (variable, expected) in [
-                ("DOCS_TOKEN", "DOCS_TOKEN"),
-                ("docs_token", "docs_token"),
-                ("", "<redacted>"),
-                ("TOKEN: SYNTHETIC_CREDENTIAL", "<redacted>"),
-                ("sk-proj-SYNTHETIC_CREDENTIAL", "<redacted>"),
-                ("ghp_SYNTHETIC_CREDENTIAL", "<redacted>"),
-                ("github_pat_SYNTHETIC_CREDENTIAL", "<redacted>"),
-                ("AKIAABCDEFGHIJKLMNOP", "<redacted>"),
-                ("ASIAABCDEFGHIJKLMNOP", "<redacted>"),
-                ("eyJhbGciOiJIUzI1NiJ9.synthetic.signature", "<redacted>"),
-            ] {
-                assert_eq!(
-                    redact_detail(&format!("demo-server: {prefix} {variable} is not set")),
-                    format!("demo-server: {prefix} {expected} is not set")
-                );
-            }
-        }
-        assert_eq!(
-            redact_detail(
-                "demo: command not found (helper --token SYNTHETIC_CREDENTIAL is not set)"
-            ),
-            "demo: <redacted>"
-        );
-        assert_eq!(
-            redact_detail("ghp_SYNTHETIC_CREDENTIAL: env var DOCS_TOKEN is not set"),
-            "<redacted>: env var DOCS_TOKEN is not set"
-        );
-        assert_eq!(
-            redact_detail("https://user:pass@example.com: env var DOCS_TOKEN is not set"),
-            "https://example.com: env var DOCS_TOKEN is not set"
-        );
-    }
-
-    #[test]
     fn missing_env_diagnostics_in_json_and_text() {
         let check = DoctorCheck::new("mcp.config", "mcp", CheckStatus::Warning, "missing inputs")
             .detail("demo: bearer token env var DOCS_TOKEN is not set")

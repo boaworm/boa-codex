@@ -45,11 +45,11 @@ mod tests {
                 "Bearer [REDACTED_SECRET]",
             ),
             (
-                "Bearer sk-abcdefghijklmnopqrst+secret_suffix",
+                concat!("Bearer sk-", "abcdefghijklmnopqrst+secret_suffix"),
                 "Bearer [REDACTED_SECRET]",
             ),
             (
-                "Bearer AKIAABCDEFGHIJKLMNOP/~secret_suffix",
+                concat!("Bearer AKIA", "ABCDEFGHIJKLMNOP/~secret_suffix"),
                 "Bearer [REDACTED_SECRET]",
             ),
             (

@@ -651,7 +651,11 @@ async fn native_request_handles_remote_proxy_config_for_platform(
         ("PATH".to_string(), "/devbox/bin:/usr/bin:/bin".to_string()),
         (
             "OPENAI_API_KEY".to_string(),
-            "sk-proj-executor-only-0000000000000000000000000000000000".to_string(),
+            concat!(
+                "sk-proj-",
+                "executor-only-0000000000000000000000000000000000"
+            )
+            .to_string(),
         ),
         (
             PROXY_ATTRIBUTION_TOKEN_ENV_KEY.to_string(),
@@ -773,4 +777,3 @@ async fn disabled_remote_proxy_config_is_rejected_before_exporting_ports() {
             .contains("executor-local network proxy launch requires an enabled proxy")
     );
 }
-

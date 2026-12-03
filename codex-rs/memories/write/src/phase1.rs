@@ -684,7 +684,12 @@ mod tests {
                     namespace: None,
                     output: codex_protocol::models::FunctionCallOutputPayload {
                         body: codex_protocol::models::FunctionCallOutputBody::Text(
-                            r#"{"token":"sk-abcdefghijklmnopqrstuvwxyz123456"}"#.to_string(),
+                            concat!(
+                                r#"{"token":"sk-"#,
+                                "abcdefghijklmnopqrstuvwxyz123456",
+                                r#""}"#,
+                            )
+                            .to_string(),
                         ),
                         success: Some(true),
                     },
@@ -694,7 +699,7 @@ mod tests {
             )])
             .expect("serialize");
 
-        assert!(!serialized.contains("sk-abcdefghijklmnopqrstuvwxyz123456"));
+        assert!(!serialized.contains(concat!("sk-", "abcdefghijklmnopqrstuvwxyz123456")));
         assert!(serialized.contains("[REDACTED_SECRET]"));
     }
 

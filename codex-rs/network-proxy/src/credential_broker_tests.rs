@@ -102,8 +102,14 @@ fn unmasked_credentials_follow_the_selected_failure_mode() {
 #[test]
 fn virtualize_child_env_replaces_supported_credentials() {
     let broker = CredentialBroker::new(/*enabled*/ true);
-    let github_token = "github_pat_11AA0bbCC_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH";
-    let openai_api_key = "sk-proj-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_";
+    let github_token = concat!(
+        "github_pat_",
+        "11AA0bbCC_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH"
+    );
+    let openai_api_key = concat!(
+        "sk-proj-",
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
+    );
     let authorization = format!("Bearer {github_token}");
     let mut env = env_map([
         ("GH_TOKEN", github_token),
@@ -139,8 +145,8 @@ fn virtualize_child_env_replaces_supported_credentials() {
     let mut excluded_dummies = format!("{github_dummy}\n{openai_dummy}");
     assert!(!broker.virtualize_text(&mut excluded_dummies, &filtered_env));
     assert_eq!(excluded_dummies, format!("{github_dummy}\n"));
-    let unknown_github_token = "ghp_0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefgh";
-    let unknown_openai_key = "sk-proj-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefgh";
+    let unknown_github_token = concat!("ghp_", "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefgh");
+    let unknown_openai_key = concat!("sk-proj-", "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefgh");
     let unknown_legacy_openai_key = format!("sk-{}", "a".repeat(48));
     let mut unregistered = format!(
         "{unknown_github_token}\n{unknown_openai_key}\n{unknown_legacy_openai_key}\nghp_x sk-proj-x"
@@ -251,7 +257,7 @@ fn virtualize_child_env_replaces_supported_credentials() {
         &equivalent_sources,
         |source| source == "GH_TOKEN",
     ));
-    let distinct_github_token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH";
+    let distinct_github_token = concat!("ghp_", "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH");
     let distinct_sources = env_map([
         ("GH_TOKEN", unknown_github_token),
         ("GITHUB_TOKEN", distinct_github_token),
@@ -315,8 +321,12 @@ fn virtualize_child_env_replaces_supported_credentials() {
             format!("/workspace/{}/bin", component.strip_suffix("sk").unwrap())
         );
     }
-    let mut hashed_credential_path =
-        format!("/workspace/task-proj-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefgh-{hash}/bin");
+    let path_literal = concat!(
+        "/workspace/ta",
+        "sk-proj-",
+        "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefgh"
+    );
+    let mut hashed_credential_path = format!("{path_literal}-{hash}/bin");
     assert!(!broker.virtualize_text(&mut hashed_credential_path, &env));
     assert_eq!(hashed_credential_path, "/workspace/ta/bin");
     let mut watermarked_path = format!("/workspace/tokensk-proj-{hash}-T3BlbkFJsuffix/bin");
@@ -446,7 +456,7 @@ fn virtualize_child_env_replaces_supported_credentials() {
 #[test]
 fn unsupported_children_restore_credentials_and_disable_brokerage() {
     let broker = CredentialBroker::new(/*enabled*/ true);
-    let github_token = "ghp_abcdefghijklmnopqrstuvwxyz1234567890";
+    let github_token = concat!("ghp_", "abcdefghijklmnopqrstuvwxyz1234567890");
     let mut env = env_map([("GH_TOKEN", github_token)]);
     broker.virtualize_child_env(&mut env);
 
@@ -528,7 +538,7 @@ fn virtualize_child_env_preserves_live_dummy_mappings() {
 
 #[test]
 fn unbound_enterprise_aliases_retain_source_ownership() {
-    let token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    let token = concat!("ghp_", "abcdefghijklmnopqrstuvwxyz0123456789");
     let real_header = format!("Bearer {token}");
     for source in ["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"] {
         for host in [None, Some("")] {
@@ -568,7 +578,7 @@ fn unbound_enterprise_aliases_retain_source_ownership() {
 #[test]
 fn virtualize_child_env_replaces_aliases_of_filtered_parent_credentials() {
     let broker = CredentialBroker::new(/*enabled*/ true);
-    let github_token = "ghp_abcdefghijklmnopqrstuvwxyz1234567890";
+    let github_token = concat!("ghp_", "abcdefghijklmnopqrstuvwxyz1234567890");
     let authorization_header = format!("Bearer {github_token}");
     let parent_env = env_map([
         ("GH_TOKEN", github_token),
@@ -652,12 +662,15 @@ fn virtualize_child_env_preserves_paths_unless_the_credential_is_known() {
 fn virtualize_child_env_discovers_credentials_without_canonical_variables() {
     for (token, canonical_key, host) in [
         (
-            "ghp_abcdefghijklmnopqrstuvwxyz1234567890",
+            concat!("ghp_", "abcdefghijklmnopqrstuvwxyz1234567890"),
             "GH_TOKEN",
             "api.github.com",
         ),
         (
-            "sk-proj-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+            concat!(
+                "sk-proj-",
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+            ),
             "OPENAI_API_KEY",
             "api.openai.com",
         ),
@@ -698,7 +711,10 @@ fn virtualize_child_env_preserves_operational_paths_during_credential_discovery(
     let hash = "a".repeat(64);
     let virtual_env = format!("/workspace/multitask-proj-{hash}/bin");
     let github_host = format!("multitask-proj-{hash}.enterprise.example");
-    let token = "sk-proj-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    let token = concat!(
+        "sk-proj-",
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    );
     let authorization_header = format!("Bearer {token}");
     let mut env = env_map([
         ("VIRTUAL_ENV", virtual_env.as_str()),
@@ -718,8 +734,11 @@ fn virtualize_child_env_preserves_operational_paths_during_credential_discovery(
 #[test]
 fn virtualize_child_env_keeps_adjacent_provider_credentials_separate() {
     let broker = CredentialBroker::new(/*enabled*/ true);
-    let github_token = "ghp_abcdefghijklmnopqrstuvwxyz1234567890ABCD";
-    let openai_token = "sk-proj-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    let github_token = concat!("ghp_", "abcdefghijklmnopqrstuvwxyz1234567890ABCD");
+    let openai_token = concat!(
+        "sk-proj-",
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    );
     let real_bundle = format!("{github_token}_{openai_token}");
     let mut env = env_map([("AUTH_BUNDLE", real_bundle.as_str())]);
 
@@ -763,7 +782,7 @@ fn virtualize_child_env_keeps_adjacent_provider_credentials_separate() {
 
 #[test]
 fn virtualize_child_env_binds_filtered_enterprise_credentials_to_child_host() {
-    let github_token = "ghp_abcdefghijklmnopqrstuvwxyz1234567890";
+    let github_token = concat!("ghp_", "abcdefghijklmnopqrstuvwxyz1234567890");
     let authorization_header = format!("Bearer {github_token}");
 
     for (parent_host, include_cloud_token) in [
@@ -932,7 +951,7 @@ fn child_without_dummy_cannot_use_previous_child_credential() {
 #[test]
 fn virtualize_child_env_keeps_unbound_enterprise_token_out_of_persisted_text() {
     let broker = CredentialBroker::new(/*enabled*/ true);
-    let token = "ghp_abcdefghijklmnopqrstuvwxyz1234567890";
+    let token = concat!("ghp_", "abcdefghijklmnopqrstuvwxyz1234567890");
     let authorization_header = format!("Bearer {token}");
     let mut env = env_map([
         ("GH_ENTERPRISE_TOKEN", token),
@@ -951,7 +970,7 @@ fn virtualize_child_env_keeps_unbound_enterprise_token_out_of_persisted_text() {
         assert!(!broker.virtualize_text(&mut persisted, &env));
         assert!(!persisted.contains(token));
     }
-    let distinct_token = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijkl";
+    let distinct_token = concat!("ghp_", "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijkl");
     let mut adjacent = format!("{token}_{distinct_token}");
     assert!(!broker.virtualize_text(&mut adjacent, &env));
     assert_eq!(adjacent, "_");
@@ -974,7 +993,10 @@ fn virtualize_child_env_keeps_unbound_enterprise_token_out_of_persisted_text() {
         |source| source != "GH_TOKEN",
     ));
 
-    let fine_grained = "github_pat_11AA0bbCC_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH";
+    let fine_grained = concat!(
+        "github_pat_",
+        "11AA0bbCC_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH"
+    );
     let mut truncated_env = env_map([(
         "GH_ENTERPRISE_TOKEN",
         "github_pat_11AA0bbCC_abcdefghijklmnopqrs",
@@ -1085,7 +1107,7 @@ fn inject_request_headers_requires_dummy_and_preserves_explicit_authorization() 
 
     for explicit_value in [
         "sk-explicit",
-        "sk-masked000000000000000000000000000000000000000000",
+        concat!("sk-", "masked000000000000000000000000000000000000000000"),
     ] {
         let mut explicit_headers = headers_with_bearer(explicit_value);
         broker.inject_request_headers("api.openai.com", &mut explicit_headers);
@@ -1099,12 +1121,15 @@ fn concurrent_commands_preserve_discovered_credential_destinations() {
         (
             "GH_ENTERPRISE_TOKEN",
             "GH_HOST",
-            "ghp_abcdefghijklmnopqrstuvwxyz1234567890",
+            concat!("ghp_", "abcdefghijklmnopqrstuvwxyz1234567890"),
         ),
         (
             "OPENAI_API_KEY",
             "OPENAI_BASE_URL",
-            "sk-proj-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+            concat!(
+                "sk-proj-",
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+            ),
         ),
         (
             "PROVIDER_TOKEN",

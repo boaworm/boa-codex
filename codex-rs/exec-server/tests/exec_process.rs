@@ -516,7 +516,10 @@ async fn shell_snapshot_v2_remote_managed_proxy_uses_prepared_execution_context(
     shell_args: &[&str],
     credential_startup: CredentialStartup,
 ) -> Result<()> {
-    const API_KEY: &str = "sk-proj-executor-only-0000000000000000000000000000000000";
+    const API_KEY: &str = concat!(
+        "sk-proj-",
+        "executor-only-0000000000000000000000000000000000"
+    );
     const PROFILE_GH_TOKEN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const REQUEST_GH_TOKEN: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     const VENDOR_TOKEN: &str = "vendor_abcdefgh";

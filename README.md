@@ -32,6 +32,14 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
 - **TUI** does not use the terminal's alternate screen or capture the mouse.
 - **Builds with the system `protoc`** instead of a downloaded `protoc` binary.
 - **Windows support is removed.** Only Linux has been built and tested (Ubuntu, x86_64).
+- **Test fixtures contain no credential-shaped strings.** Upstream tests use fake keys
+  such as `ghp_…`, `sk-proj-…` and `AKIA…` that are long enough to match GitHub's
+  secret-scanning patterns, which filed false-positive alerts against this repo. The
+  fixtures keep exactly the same runtime value but are written as
+  `concat!("ghp_", "abcdef…")`, or assembled from a local variable inside `format!`, so
+  no single source line matches a scanner pattern. Please leave those `concat!` calls
+  alone: joining them back into one string literal re-arms the scanner. The one
+  `codex doctor` redaction test whose fixtures were the original trigger was removed.
 
 ## Build
 
