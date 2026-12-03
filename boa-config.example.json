@@ -1,0 +1,14 @@
+{
+  "endpoints": [
+    {
+      "id": "remote",
+      "name": "remote (vLLM)",
+      "base_url": "https://remote.server.name/vllm/v1"
+    },
+    {
+      "id": "spark",
+      "name": "spark (vLLM)",
+      "base_url": "http://192.168.1.143:8000/v1"
+    }
+  ]
+}
