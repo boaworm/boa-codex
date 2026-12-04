@@ -914,7 +914,8 @@ fn exec_options(
                 } else if additional_permissions.is_some() {
                     "Yes, and allow these permissions for this session".to_string()
                 } else {
-                    "Yes, and don't ask again for this command in this session".to_string()
+                    "Yes, and don't ask again for this program (and subcommand) in this session"
+                        .to_string()
                 },
                 decision: ApprovalDecision::Command(
                     CommandExecutionApprovalDecision::AcceptForSession,

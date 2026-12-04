@@ -91,9 +91,6 @@ pub(super) struct AgentsOverviewState {
     pub(super) requested_permission_profiles: HashMap<ThreadId, PermissionProfileSelection>,
     /// Keep new tasks subscribed and reusable until a first turn makes them resumable.
     pub(super) blank_sessions: HashMap<ThreadId, crate::app_server_session::AppServerStartedThread>,
-    /// A host switch carries this choice with the draft, but only its original backend can use it.
-    pub(super) draft_cloud_environments:
-        HashMap<ThreadId, (BackendId, codex_app_server_client::SavedEnvironment)>,
     pub(super) input_states: HashMap<ThreadId, ThreadInputState>,
     pub(super) new_session_draft: Option<Box<StartupDraftPump>>,
     pub(super) dispatched_requests: HashMap<ThreadId, Vec<BufferedServerRequest>>,
@@ -163,7 +160,7 @@ impl App {
                 "Reconnecting — agent list is stale"
             });
         }
-        if app_server.thread_params_mode() == crate::app_server_session::ThreadParamsMode::Cloud {
+        if false {
             let owner = app_server.backend_id();
             if self.agents_overview.cloud_refresh_pending(owner) {
                 self.cancel_agents_overview_refresh(owner);
@@ -711,8 +708,7 @@ impl App {
             && (!self.thread_unavailable(thread_id) || self.chat_widget.is_external_writer_view());
         if let Some(owner) = self.backend_registry.owner(thread_id)
             && (owner != app_server.backend_id()
-                || (app_server.thread_params_mode()
-                    == crate::app_server_session::ThreadParamsMode::Cloud
+                || (false
                     && !self.chat_widget.fork_in_progress
                     && !viewing_task))
         {
@@ -1371,8 +1367,7 @@ impl App {
         }
         let defaults_cwd = match app_server.thread_params_mode() {
             crate::app_server_session::ThreadParamsMode::Embedded => config.cwd.as_path(),
-            crate::app_server_session::ThreadParamsMode::Remote
-            | crate::app_server_session::ThreadParamsMode::Cloud => remote_cwd
+            crate::app_server_session::ThreadParamsMode::Remote => remote_cwd
                 .as_deref()
                 .or_else(|| app_server.remote_cwd_override())
                 .unwrap_or(Path::new(".")),
@@ -1427,10 +1422,19 @@ impl App {
                     &self.harness_overrides,
                 );
                 // Embedded thread/start sends a provider ID alongside the selected model.
+                // Local patch (M1.10 item 6): with no server-side `model_provider` the route is
+                // the first boa-config.json endpoint; there is no built-in provider to assume.
                 if use_server_provider {
-                    config.model_provider_id = defaults
-                        .model_provider
-                        .unwrap_or_else(|| "openai".to_string());
+                    let Some(provider) = defaults.model_provider.or_else(|| {
+                        codex_model_provider_info::default_local_provider_id().map(str::to_string)
+                    }) else {
+                        self.add_agents_overview_error(format!(
+                            "no model provider is configured: create {}",
+                            codex_model_provider_info::boa_config_path_display(),
+                        ));
+                        return None;
+                    };
+                    config.model_provider_id = provider;
                 }
             }
             Ok(None) => {}

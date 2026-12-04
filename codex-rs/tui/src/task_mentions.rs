@@ -67,7 +67,7 @@ impl TaskSearch {
         app_event_tx: AppEventSender,
     ) {
         let label_style =
-            ThreadLabelStyle::from_is_cloud(matches!(handle, AppServerRequestHandle::Cloud(_)));
+            ThreadLabelStyle::from_is_cloud(false);
         self.cancel();
         if query.trim().is_empty() {
             app_event_tx.send(AppEvent::TaskSearchResult {
@@ -123,7 +123,7 @@ impl TaskSearch {
                         ),
                         async {
                             // Native Cloud does not support a title filter.
-                            if matches!(handle, AppServerRequestHandle::Cloud(_)) {
+                            if false {
                                 return None;
                             }
                             tokio::time::timeout(

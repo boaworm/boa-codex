@@ -3,8 +3,9 @@
 use super::*;
 use crate::config_update::EffectiveConfig;
 use codex_app_server_protocol::ConfigReadParams;
-use codex_model_provider_info::OPENAI_PROVIDER_ID;
+use codex_model_provider_info::boa_config_path_display;
 use codex_model_provider_info::built_in_model_providers;
+use codex_model_provider_info::default_local_provider_id;
 
 #[derive(Default)]
 pub(crate) struct SessionAccount {
@@ -58,17 +59,6 @@ impl SessionAccount {
             Some(StatusAccountDisplay::ApiKey) | None => None,
         }
     }
-
-    pub(crate) fn feedback_audience(&self) -> FeedbackAudience {
-        if self
-            .email()
-            .is_some_and(|email| email.ends_with("@openai.com"))
-        {
-            FeedbackAudience::OpenAiEmployee
-        } else {
-            FeedbackAudience::External
-        }
-    }
 }
 
 impl AppServerSession {
@@ -90,12 +80,19 @@ impl AppServerSession {
             })
             .await?;
         let config = defaults.config;
-        let provider = config
+        // Local patch (M1.10 item 6): no built-in default provider to assume.
+        let Some(provider) = config
             .model_provider
             .as_deref()
-            .unwrap_or(OPENAI_PROVIDER_ID);
+            .or_else(|| default_local_provider_id())
+        else {
+            color_eyre::eyre::bail!(
+                "no model provider is configured: create {}",
+                boa_config_path_display(),
+            );
+        };
         // The default can change between the two reads. Only apply compatible capabilities.
-        let auth_mismatch = built_in_model_providers(/*openai_base_url*/ None)
+        let auth_mismatch = built_in_model_providers()
             .get(provider)
             .is_some_and(|info| info.requires_openai_auth != response.requires_openai_auth);
         if provider != session.model_provider_id || auth_mismatch {

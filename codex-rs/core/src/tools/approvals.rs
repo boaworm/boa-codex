@@ -1,7 +1,7 @@
 //! Central approval policy-stage execution and reviewer routing.
 //! Managed human checkpoints cannot be satisfied by hooks, automated review, or reusable approvals.
 
-use crate::command_canonicalization::canonicalize_command_for_approval;
+use crate::command_canonicalization::session_approval_scope;
 use crate::exec_policy::prompt_is_rejected_by_policy;
 use crate::guardian::GuardianNetworkAccessTrigger;
 use crate::guardian::GuardianReviewContext;
@@ -22,6 +22,7 @@ use crate::tools::sandboxing::ExecApprovalRequirement;
 use crate::tools::sandboxing::PermissionRequestPayload;
 use crate::tools::sandboxing::ToolError;
 use crate::tools::sandboxing::with_cached_approval;
+use crate::tools::sandboxing::with_cached_approval_scoped;
 use codex_analytics::GuardianApprovalRequestSource;
 use codex_config::types::AppToolApproval;
 use codex_hooks::PermissionRequestDecision;
@@ -294,7 +295,8 @@ impl ApprovalAction {
             } => vec![ApprovalCacheKey::ExecCommand(UnifiedExecApprovalKey {
                 environment_id: environment_id.clone(),
                 executable: command.first().cloned(),
-                command: canonicalize_command_for_approval(command),
+                // Local patch (M1.7): program + subcommand, not the exact argv.
+                command: session_approval_scope(command),
                 cwd: cwd.clone(),
                 tty: *tty,
                 sandbox_permissions: *sandbox_permissions,
@@ -310,13 +312,46 @@ impl ApprovalAction {
                 ..
             } => files
                 .iter()
-                .cloned()
                 .map(|path| {
+                    // Local patch (M1.7 c2): remember the containing directory, so one
+                    // "don't ask again for this session" answer covers that whole subtree.
                     ApprovalCacheKey::ApplyPatch(ApplyPatchApprovalKey {
                         environment_id: environment_id.clone(),
-                        path,
+                        path: patch_approval_scope(path),
                     })
                 })
+                .collect(),
+        }
+    }
+
+    /// Alternative keys per thing the request needs approved, for a cache probe that is wider
+    /// than the grant [`Self::cache_keys`] stores. A group is satisfied when any of its keys
+    /// was approved for the session, and the prompt is skipped only when every group is.
+    ///
+    /// `apply_patch` probes the directory holding each file plus every ancestor of it, so a
+    /// grant stored for `repo/src` covers both `repo/src/a.rs` and `repo/src/nested/b.rs`.
+    pub(crate) fn cache_probe_groups(&self) -> Vec<Vec<ApprovalCacheKey>> {
+        match self {
+            Self::ApplyPatch {
+                environment_id,
+                files,
+                ..
+            } => files
+                .iter()
+                .map(|path| {
+                    patch_approval_scope_probes(path)
+                        .into_iter()
+                        .map(|scope| ApprovalCacheKey::ApplyPatch(ApplyPatchApprovalKey {
+                            environment_id: environment_id.clone(),
+                            path: scope,
+                        }))
+                        .collect()
+                })
+                .collect(),
+            _ => self
+                .cache_keys()
+                .into_iter()
+                .map(|key| vec![key])
                 .collect(),
         }
     }
@@ -520,6 +555,48 @@ impl ApprovalResolution {
             decision => Ok(decision),
         }
     }
+}
+
+/// Local patch (M1.7 c2): the scope a patch "don't ask again for this session" answer covers.
+///
+/// The answer is remembered for the directory that held the approved file, so later patches in
+/// that directory and below it are covered. Inside the session CWD subtree `apply_patch`
+/// normally never prompts (`assess_patch_safety` auto-approves it); this is about the targets
+/// that do prompt, which are the ones outside it.
+fn patch_approval_scope(path: &PathUri) -> PathUri {
+    if patch_path_is_protected(path) {
+        return path.clone();
+    }
+    match path.parent() {
+        // Keep exact-file granularity when the containing directory is a native path root or
+        // the user's home directory, so one answer can never cover everything below it.
+        Some(parent) if parent.parent().is_some() && !is_home_dir(&parent) => parent,
+        _ => path.clone(),
+    }
+}
+
+/// Local patch (M1.7, owner decision: `.git`/`.codex`/`.agents`/`.aws` stay protected): a path
+/// inside one of the protected metadata directories is only ever approved file by file, and a
+/// directory grant above it does not cover it.
+fn patch_path_is_protected(path: &PathUri) -> bool {
+    path.ancestors().any(|ancestor| {
+        ancestor.basename().is_some_and(|name| {
+            codex_protocol::permissions::is_protected_metadata_name(std::ffi::OsStr::new(&name))
+        })
+    })
+}
+
+fn is_home_dir(dir: &PathUri) -> bool {
+    dirs::home_dir().is_some_and(|home| dir.to_path_buf() == home)
+}
+
+/// Every stored scope that can cover `path`: the directory holding it and each ancestor
+/// directory, deepest first. A protected path is covered only by its own exact grant.
+fn patch_approval_scope_probes(path: &PathUri) -> Vec<PathUri> {
+    if patch_path_is_protected(path) {
+        return vec![path.clone()];
+    }
+    patch_approval_scope(path).ancestors().collect()
 }
 
 impl Session {
@@ -909,7 +986,8 @@ impl Session {
                     .or_else(|| ctx.approval_reason.clone());
                 if *permissions_preapproved && reason.is_none() {
                     ReviewDecision::Approved
-                } else if reason.is_some() {
+                } else if ctx.requires_human_approval() {
+                    // A managed human decision is never satisfied by an earlier session grant.
                     self.request_patch_approval(
                         ctx.review_context.turn(),
                         ctx.call_id.clone(),
@@ -919,16 +997,20 @@ impl Session {
                     )
                     .await
                 } else {
-                    with_cached_approval(
+                    // Local patch (M1.7 c2 + c4): the session grant is looked up by directory
+                    // subtree, and a retry after a sandbox denial consults the same cache
+                    // instead of prompting again for a patch this session already allowed.
+                    with_cached_approval_scoped(
                         &self.services,
                         "apply_patch",
+                        action.cache_probe_groups(),
                         action.cache_keys(),
                         || async {
                             self.request_patch_approval(
                                 ctx.review_context.turn(),
                                 ctx.call_id.clone(),
                                 changes.as_ref().clone(),
-                                /*reason*/ None,
+                                reason.clone(),
                                 /*grant_root*/ None,
                             )
                             .await

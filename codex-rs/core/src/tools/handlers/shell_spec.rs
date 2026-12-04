@@ -138,6 +138,29 @@ pub fn create_write_stdin_tool() -> ToolSpec {
     })
 }
 
+/// Local patch (M1.7): spec for `terminate_process`.
+pub fn create_terminate_process_tool() -> ToolSpec {
+    let properties = BTreeMap::from([(
+        "session_id".to_string(),
+        JsonSchema::number(Some(
+            "Identifier of a running unified exec session started by exec_command.".to_string(),
+        )),
+    )]);
+
+    ToolSpec::Function(ResponsesApiTool {
+        name: "terminate_process".to_string(),
+        description: "Stops a process you started with exec_command (for example a server or watcher running in the background). Use this instead of `kill`: it needs no approval and can only stop processes this session started.".to_string(),
+        strict: false,
+        defer_loading: None,
+        parameters: JsonSchema::object(
+            properties,
+            Some(vec!["session_id".to_string()]),
+            Some(false.into()),
+        ),
+        output_schema: None,
+    })
+}
+
 pub fn create_request_permissions_tool(description: String) -> ToolSpec {
     let properties = BTreeMap::from([
         (

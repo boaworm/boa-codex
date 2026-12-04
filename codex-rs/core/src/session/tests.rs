@@ -71,15 +71,12 @@ use core_test_support::test_codex::TurnInputRequest as ExternalTurnInputRequest;
 
 use codex_features::Feature;
 use codex_file_system::FileSystemSandboxContext;
-use codex_http_client::ClientRouteClass;
 use codex_http_client::HttpClientFactory;
 use codex_http_client::OutboundProxyPolicy;
-use codex_http_client::RouteAwareClientPool;
 use codex_login::CodexAuth;
 use codex_login::auth::AgentIdentityAuthPolicy;
 use codex_model_provider::create_model_provider;
 use codex_model_provider_info::ModelProviderInfo;
-use codex_model_provider_info::built_in_model_providers;
 use codex_models_manager::model_info;
 use codex_models_manager::test_support::construct_model_info_offline_for_tests;
 use codex_models_manager::test_support::get_model_offline_for_tests;
@@ -6684,11 +6681,6 @@ pub(crate) async fn make_session_and_context() -> (Session, TurnContext) {
         exec_policy,
         auth_manager: auth_manager.clone(),
         runtime_auth: Default::default(),
-        openai_file_upload_client_pool: RouteAwareClientPool::new_without_request_logging(
-            config.http_client_factory(),
-            ClientRouteClass::Api,
-        )
-        .with_legacy_custom_ca_fallback(),
         session_telemetry: session_telemetry.clone(),
         models_manager: Arc::clone(&models_manager),
         git_root_discovery: Arc::default(),
@@ -9049,11 +9041,6 @@ where
         exec_policy,
         auth_manager: Arc::clone(&auth_manager),
         runtime_auth: Default::default(),
-        openai_file_upload_client_pool: RouteAwareClientPool::new_without_request_logging(
-            config.http_client_factory(),
-            ClientRouteClass::Api,
-        )
-        .with_legacy_custom_ca_fallback(),
         session_telemetry: session_telemetry.clone(),
         models_manager: Arc::clone(&models_manager),
         git_root_discovery: Arc::default(),
@@ -11861,7 +11848,7 @@ async fn make_remote_compaction_session(
     Arc<TurnContext>,
     async_channel::Receiver<Event>,
 ) {
-    let mut provider = built_in_model_providers(/*openai_base_url*/ None)["openai"].clone();
+    let mut provider = ModelProviderInfo::create_openai_provider(/*base_url*/ None);
     provider.base_url = Some(format!("{server_uri}/v1"));
     provider.supports_websockets = false;
     make_session_and_context_with_auth_and_config_and_rx(

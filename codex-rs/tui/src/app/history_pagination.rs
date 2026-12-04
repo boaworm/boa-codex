@@ -294,7 +294,7 @@ impl App {
         visibility: RawReasoningVisibility,
         relocate_split_images: bool,
     ) -> (TranscriptCells, TranscriptCells) {
-        let cloud = matches!(self.app_server_target, AppServerTarget::Cloud)
+        let cloud = false
             && self.chat_widget.thread_id() == Some(thread_id);
         let mut unfinished = HashSet::new();
         if cloud {

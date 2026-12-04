@@ -68,7 +68,6 @@ use codex_config::types::ToolSuggestDiscoverableType;
 use codex_config::types::Tui;
 use codex_config::types::TuiKeymap;
 use codex_config::types::TuiNotificationSettings;
-use codex_config::types::TuiPetAnchor;
 use codex_config::types::WindowsSandboxModeToml;
 use codex_config::types::WindowsToml;
 use codex_exec_server::LOCAL_FS;
@@ -78,13 +77,10 @@ use codex_login::CodexAuth;
 use codex_login::default_client::RESIDENCY_HEADER_NAME;
 use codex_login::test_support::auth_manager_from_optional_auth;
 use codex_model_provider::ProviderCapabilities;
-use codex_model_provider_info::LMSTUDIO_OSS_PROVIDER_ID;
-use codex_model_provider_info::OLLAMA_OSS_PROVIDER_ID;
 use codex_model_provider_info::WireApi;
 use codex_models_manager::bundled_models_response;
 use codex_network_proxy::NetworkMode;
 use codex_prompts::ResolvedMessage;
-use codex_protocol::config_types::ModelProviderAuthInfo;
 use codex_protocol::config_types::SERVICE_TIER_DEFAULT_REQUEST_VALUE;
 use codex_protocol::config_types::ServiceTier;
 use codex_protocol::models::ActivePermissionProfile;
@@ -1130,7 +1126,8 @@ profile = "codex-bedrock"
 
     assert!(
         err.to_string().contains(
-            "model_providers.custom: provider aws is only supported for `amazon-bedrock`"
+            // Local patch (M1.10 item 6): AWS SigV4 went away with the Bedrock providers.
+            "model_providers.custom: provider aws is no longer supported"
         )
     );
 }
@@ -1144,7 +1141,7 @@ async fn managed_residency_warns_about_provider_header_overrides_without_mutatin
 model_provider = "custom-openai"
 
 [model_providers.custom-openai]
-name = "OpenAI"
+name = "OpenAI (test)"
 http_headers = { "X-OpenAI-Internal-Codex-Residency" = "request-override", "x-provider-header" = "preserved" }
 env_http_headers = { "x-openai-internal-codex-residency" = "CODEX_TEST_UNSET_RESIDENCY_HEADER", "x-provider-env-header" = "CODEX_TEST_UNSET_PROVIDER_HEADER" }
 "#,
@@ -1216,240 +1213,6 @@ env_http_headers = { "x-openai-internal-codex-residency" = "CODEX_TEST_UNSET_RES
 }
 
 #[test]
-fn accepts_amazon_bedrock_aws_profile_override() {
-    let cfg = toml::from_str::<ConfigToml>(
-        r#"
-[model_providers.amazon-bedrock.aws]
-profile = "codex-bedrock"
-region = "us-west-2"
-"#,
-    )
-    .expect("Amazon Bedrock AWS overrides should deserialize");
-
-    assert_eq!(
-        cfg.model_providers
-            .get("amazon-bedrock")
-            .and_then(|provider| provider.aws.as_ref())
-            .and_then(|aws| aws.profile.as_deref()),
-        Some("codex-bedrock")
-    );
-    assert_eq!(
-        cfg.model_providers
-            .get("amazon-bedrock")
-            .and_then(|provider| provider.aws.as_ref())
-            .and_then(|aws| aws.region.as_deref()),
-        Some("us-west-2")
-    );
-}
-
-#[tokio::test]
-async fn load_config_applies_amazon_bedrock_aws_profile_override() {
-    let cfg = toml::from_str::<ConfigToml>(
-        r#"
-model_provider = "amazon-bedrock"
-
-[model_providers.amazon-bedrock.aws]
-profile = "codex-bedrock"
-region = "us-west-2"
-"#,
-    )
-    .expect("Amazon Bedrock AWS overrides should deserialize");
-
-    let config = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        tempdir().expect("tempdir").abs(),
-    )
-    .await
-    .expect("load config");
-
-    assert_eq!(config.model_provider_id, "amazon-bedrock");
-    assert_eq!(
-        config
-            .model_provider
-            .aws
-            .as_ref()
-            .and_then(|aws| aws.profile.as_deref()),
-        Some("codex-bedrock")
-    );
-    assert_eq!(
-        config
-            .model_provider
-            .aws
-            .as_ref()
-            .and_then(|aws| aws.region.as_deref()),
-        Some("us-west-2")
-    );
-}
-
-#[tokio::test]
-async fn load_config_applies_amazon_bedrock_transport_overrides() {
-    let cfg = toml::from_str::<ConfigToml>(
-        r#"
-model_provider = "amazon-bedrock"
-
-[model_providers.amazon-bedrock]
-base_url = "https://bedrock.example.com/v1"
-http_headers = { "X-Custom-Header" = "value" }
-
-[model_providers.amazon-bedrock.auth]
-command = "print-token"
-"#,
-    )
-    .expect("Amazon Bedrock transport overrides should deserialize");
-
-    let config = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        tempdir().expect("tempdir").abs(),
-    )
-    .await
-    .expect("load config");
-
-    let mut expected_provider = built_in_model_providers(/*openai_base_url*/ None)
-        .remove("amazon-bedrock")
-        .expect("Amazon Bedrock provider should be built in");
-    expected_provider.base_url = Some("https://bedrock.example.com/v1".to_string());
-    expected_provider.auth = Some(ModelProviderAuthInfo {
-        command: "print-token".to_string(),
-        args: Vec::new(),
-        timeout_ms: std::num::NonZeroU64::new(5_000).expect("timeout should be non-zero"),
-        refresh_interval_ms: 300_000,
-        cwd: std::env::current_dir()
-            .expect("current directory should be available")
-            .try_into()
-            .expect("current directory should be absolute"),
-    });
-    expected_provider
-        .http_headers
-        .get_or_insert_default()
-        .insert("X-Custom-Header".to_string(), "value".into());
-
-    assert_eq!(config.model_provider_id, "amazon-bedrock");
-    assert_eq!(config.model_provider, expected_provider);
-}
-
-#[tokio::test]
-async fn load_config_uses_resolved_cwd_for_default_gcp_auth() {
-    let codex_home = tempdir().expect("tempdir");
-    let workspace = tempdir().expect("tempdir");
-    let cwd = workspace.abs();
-
-    for base_url in [None, Some("https://vertex.example.com/v1")] {
-        let mut cfg = ConfigToml {
-            model_provider: Some("gcp".to_string()),
-            ..Default::default()
-        };
-        if let Some(base_url) = base_url {
-            cfg.model_providers.insert(
-                "gcp".to_string(),
-                ModelProviderInfo {
-                    base_url: Some(base_url.to_string()),
-                    ..Default::default()
-                },
-            );
-        }
-        let config = Config::load_from_base_config_with_overrides(
-            cfg,
-            ConfigOverrides {
-                cwd: Some(cwd.to_path_buf()),
-                ..Default::default()
-            },
-            codex_home.abs(),
-        )
-        .await
-        .expect("load config");
-
-        let mut expected_provider = ModelProviderInfo::create_gcp_provider();
-        expected_provider.base_url = base_url.map(str::to_string);
-        expected_provider.auth = Some(ModelProviderAuthInfo {
-            command: if false {
-                "gcloud.cmd"
-            } else {
-                "gcloud"
-            }
-            .to_string(),
-            args: vec![
-                "auth".into(),
-                "application-default".into(),
-                "print-access-token".into(),
-            ],
-            timeout_ms: std::num::NonZeroU64::new(30_000).expect("timeout should be non-zero"),
-            refresh_interval_ms: 3_000_000,
-            cwd: cwd.clone(),
-        });
-        assert_eq!(config.model_provider_id, "gcp");
-        assert_eq!(config.model_provider, expected_provider);
-        assert_eq!(config.model_providers.get("gcp"), Some(&expected_provider));
-    }
-}
-
-#[tokio::test]
-async fn load_config_applies_gcp_transport_overrides() {
-    let cfg = toml::from_str::<ConfigToml>(
-        r#"
-model_provider = "gcp"
-
-[model_providers.gcp]
-base_url = "https://vertex.example.com/v1"
-http_headers = { "X-Custom-Header" = "value" }
-
-[model_providers.gcp.auth]
-command = "print-token"
-"#,
-    )
-    .expect("GCP transport overrides should deserialize");
-
-    let config = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        tempdir().expect("tempdir").abs(),
-    )
-    .await
-    .expect("load config");
-
-    let mut expected_provider = built_in_model_providers(/*openai_base_url*/ None)
-        .remove("gcp")
-        .expect("GCP provider should be built in");
-    expected_provider.base_url = Some("https://vertex.example.com/v1".to_string());
-    expected_provider.auth = Some(ModelProviderAuthInfo {
-        command: "print-token".to_string(),
-        args: Vec::new(),
-        timeout_ms: std::num::NonZeroU64::new(5_000).expect("timeout should be non-zero"),
-        refresh_interval_ms: 300_000,
-        cwd: std::env::current_dir()
-            .expect("current directory should be available")
-            .try_into()
-            .expect("current directory should be absolute"),
-    });
-    expected_provider.http_headers = Some(std::collections::HashMap::from([(
-        "X-Custom-Header".to_string(),
-        "value".into(),
-    )]));
-
-    assert_eq!(config.model_provider_id, "gcp");
-    assert_eq!(config.model_provider, expected_provider);
-}
-
-#[test]
-fn config_toml_rejects_unsupported_amazon_bedrock_overrides() {
-    let err = toml::from_str::<ConfigToml>(
-        r#"
-model_provider = "amazon-bedrock"
-
-[model_providers.amazon-bedrock]
-name = "Custom Bedrock"
-requires_openai_auth = true
-supports_websockets = true
-"#,
-    )
-    .expect_err("Amazon Bedrock unsupported overrides should fail validation");
-    assert!(err.to_string().contains(
-        "model_providers.amazon-bedrock only supports changing `base_url`, `auth`, `http_headers`, `aws.profile`, `aws.region`, `aws.credential_export`, and `aws.auth_refresh`; other non-default provider fields are not supported"
-    ));
-}
-
-#[test]
 fn config_toml_deserializes_model_availability_nux() {
     let toml = r#"
 [tui.model_availability_nux]
@@ -1488,8 +1251,6 @@ fn config_toml_deserializes_model_availability_nux() {
             status_line_use_colors: true,
             terminal_title: None,
             theme: None,
-            pet: None,
-            pet_anchor: TuiPetAnchor::Composer,
             session_picker_view: None,
             agents_overview_grouping: Default::default(),
             resume_cwd: None,
@@ -3984,7 +3745,6 @@ async fn empty_config_defaults_to_builtin_profile_for_trusted_project(
     )
     .await?;
 
-    let mxc_selected = prefer_mxc && codex_sandboxing::windows_mxc_available();
     let policy = config.permissions.file_system_sandbox_policy();
     assert_eq!(
         config
@@ -3992,27 +3752,16 @@ async fn empty_config_defaults_to_builtin_profile_for_trusted_project(
             .active_permission_profile()
             .as_ref()
             .map(|active| active.id.as_str()),
-        Some(if false && !mxc_selected {
-            BUILT_IN_PERMISSION_PROFILE_READ_ONLY
-        } else {
-            BUILT_IN_PERMISSION_PROFILE_WORKSPACE
-        })
+        Some(BUILT_IN_PERMISSION_PROFILE_WORKSPACE)
     );
-    if false && !mxc_selected {
-        assert!(
-            !policy.can_write_local_path_with_cwd(cwd.path(), cwd.path()),
-            "expected trusted project fallback to stay read-only without Windows sandbox support, policy: {policy:?}"
-        );
-    } else {
-        assert!(
-            policy.can_write_local_path_with_cwd(cwd.path(), cwd.path()),
-            "expected trusted project fallback to use :workspace, policy: {policy:?}"
-        );
-        assert!(
-            !policy.can_write_local_path_with_cwd(&cwd.path().join(".codex"), cwd.path()),
-            "expected :workspace metadata carveouts, policy: {policy:?}"
-        );
-    }
+    assert!(
+        policy.can_write_local_path_with_cwd(cwd.path(), cwd.path()),
+        "expected trusted project fallback to use :workspace, policy: {policy:?}"
+    );
+    assert!(
+        !policy.can_write_local_path_with_cwd(&cwd.path().join(".codex"), cwd.path()),
+        "expected :workspace metadata carveouts, policy: {policy:?}"
+    );
     Ok(())
 }
 
@@ -4755,48 +4504,6 @@ resume_cwd = "current"
 }
 
 #[test]
-fn tui_pet_deserializes_from_toml() {
-    let cfg = r#"
-[tui]
-pet = "chefito"
-"#;
-    let parsed = toml::from_str::<ConfigToml>(cfg).expect("TOML deserialization should succeed");
-    assert_eq!(
-        parsed.tui.as_ref().and_then(|t| t.pet.as_deref()),
-        Some("chefito"),
-    );
-}
-
-#[test]
-fn tui_pet_anchor_deserializes_from_toml() {
-    let cfg = r#"
-[tui]
-pet_anchor = "screen-bottom"
-"#;
-    let parsed = toml::from_str::<ConfigToml>(cfg).expect("TOML deserialization should succeed");
-    assert_eq!(
-        parsed.tui.as_ref().map(|t| t.pet_anchor),
-        Some(TuiPetAnchor::ScreenBottom),
-    );
-}
-
-#[test]
-fn tui_pet_anchor_rejects_unknown_value() {
-    let cfg = r#"
-[tui]
-pet_anchor = "bottom"
-"#;
-    let err = toml::from_str::<ConfigToml>(cfg).expect_err("reject unknown pet anchor");
-    let err = err.to_string();
-    assert!(
-        err.contains("unknown variant `bottom`")
-            && err.contains("composer")
-            && err.contains("screen-bottom"),
-        "unexpected error: {err}"
-    );
-}
-
-#[test]
 fn tui_config_missing_notifications_field_defaults_to_enabled() {
     let cfg = r#"
 [tui]
@@ -4835,8 +4542,6 @@ fn tui_config_missing_notifications_field_defaults_to_enabled() {
             status_line_use_colors: true,
             terminal_title: None,
             theme: None,
-            pet: None,
-            pet_anchor: TuiPetAnchor::Composer,
             session_picker_view: None,
             agents_overview_grouping: Default::default(),
             resume_cwd: None,
@@ -8856,7 +8561,7 @@ async fn for_config_writes_selected_user_config_file() -> anyhow::Result<()> {
     let codex_home = TempDir::new()?;
     let base_config = codex_home.path().join(CONFIG_TOML_FILE);
     let selected_config = codex_home.path().join("work.config.toml");
-    tokio::fs::write(&base_config, r#"model_provider = "openai""#).await?;
+    tokio::fs::write(&base_config, r#"model_provider = "local-test""#).await?;
     tokio::fs::write(&selected_config, r#"model = "gpt-old""#).await?;
 
     let config = ConfigBuilder::without_managed_config_for_tests()
@@ -8880,7 +8585,7 @@ async fn for_config_writes_selected_user_config_file() -> anyhow::Result<()> {
     assert_eq!(selected.model_reasoning_effort, Some(ReasoningEffort::High));
     assert_eq!(
         tokio::fs::read_to_string(&base_config).await?,
-        r#"model_provider = "openai""#
+        r#"model_provider = "local-test""#
     );
 
     Ok(())
@@ -10683,7 +10388,8 @@ async fn metrics_exporter_defaults_to_statsig_when_missing() -> std::io::Result<
     )
     .await?;
 
-    assert_eq!(config.otel.metrics_exporter, OtelExporterKind::Statsig);
+    // Local patch: the Statsig exporter was removed; metrics export defaults to none.
+    assert_eq!(config.otel.metrics_exporter, OtelExporterKind::None);
     assert!(config.otel.log_sse_deltas);
     assert!(!config.otel.agent_response_logging_enabled());
     assert!(!config.otel.guardian_assessment_logging_enabled());
@@ -11055,7 +10761,6 @@ async fn test_requirements_web_search_mode_allowlist_does_not_warn_when_unset() 
         application: None,
         allow_managed_hooks_only: None,
         allow_appshots: None,
-        allow_remote_control: None,
         allow_browser_and_computer_use: None,
         computer_use: None,
         browser_use: None,
@@ -11272,41 +10977,6 @@ async fn active_project_preserves_cwd_alias_and_repo_root_precedence() -> anyhow
         config.get_active_project(&project_root, Some(tmp.path())),
         Some(empty_cwd)
     );
-
-    Ok(())
-}
-
-#[test]
-fn test_set_default_oss_provider() -> std::io::Result<()> {
-    let temp_dir = TempDir::new()?;
-    let codex_home = temp_dir.path();
-    let config_path = codex_home.join(CONFIG_TOML_FILE);
-
-    // Test setting valid provider on empty config
-    set_default_oss_provider(codex_home, OLLAMA_OSS_PROVIDER_ID)?;
-    let content = std::fs::read_to_string(&config_path)?;
-    assert!(content.contains("oss_provider = \"ollama\""));
-
-    // Test updating existing config
-    std::fs::write(&config_path, "model = \"gpt-4\"\n")?;
-    set_default_oss_provider(codex_home, LMSTUDIO_OSS_PROVIDER_ID)?;
-    let content = std::fs::read_to_string(&config_path)?;
-    assert!(content.contains("oss_provider = \"lmstudio\""));
-    assert!(content.contains("model = \"gpt-4\""));
-
-    // Test overwriting existing oss_provider
-    set_default_oss_provider(codex_home, OLLAMA_OSS_PROVIDER_ID)?;
-    let content = std::fs::read_to_string(&config_path)?;
-    assert!(content.contains("oss_provider = \"ollama\""));
-    assert!(!content.contains("oss_provider = \"lmstudio\""));
-
-    // Test invalid provider
-    let result = set_default_oss_provider(codex_home, "invalid_provider");
-    assert!(result.is_err());
-    let error = result.unwrap_err();
-    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
-    assert!(error.to_string().contains("Invalid OSS provider"));
-    assert!(error.to_string().contains("invalid_provider"));
 
     Ok(())
 }
@@ -11934,16 +11604,6 @@ async fn local_mxc_preference_preserves_configured_backend(
                 .is_err(),
             result.is_err(),
         );
-        if false
-            && require_mxc
-            && mode != "mxc"
-            && !(prefer && binding && allow_mxc && codex_sandboxing::windows_mxc_available())
-        {
-            let error = result.expect_err("MXC must already be selected");
-            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
-            assert!(error.to_string().contains("windows.require_mxc = true"));
-            continue;
-        }
         result?;
         assert_eq!(
             config_allows_mxc(
@@ -11960,9 +11620,9 @@ async fn local_mxc_preference_preserves_configured_backend(
             )?,
             binding && allow_mxc,
         );
-        assert_eq!(
-            config.prefer_mxc,
-            prefer && binding && allow_mxc && codex_sandboxing::windows_mxc_available(),
+        assert!(
+            !config.prefer_mxc,
+            "prefer={prefer}, binding={binding}, allow_mxc={allow_mxc}",
         );
         // Exercise both resolved decisions independently of the host's native support.
         config.prefer_mxc = resolved_preference;
@@ -14312,7 +13972,7 @@ log_user_prompt = true
 environment = "user"
 exporter = { otlp-http = { endpoint = "https://user.example/logs", protocol = "json", headers = { Authorization = "user-secret" } } }
 trace_exporter = { otlp-grpc = { endpoint = "https://user.example:4317" } }
-metrics_exporter = "statsig"
+metrics_exporter = "none"
 span_attributes = { "deployment.environment" = "user", machine = "laptop" }
 tracestate = { vendor = { tenant = "user", region = "us" }, other = { keep = "yes" } }
 "#,
@@ -14395,44 +14055,6 @@ async fn otel_requirements_resolve_config(
             .startup_warnings
             .iter()
             .all(|warning| !warning.contains("managed-secret"))
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn analytics_disabled_preserves_managed_metrics_exporter() -> std::io::Result<()> {
-    let codex_home = TempDir::new()?;
-    std::fs::write(
-        codex_home.path().join(CONFIG_TOML_FILE),
-        r#"
-[analytics]
-enabled = false
-"#,
-    )?;
-
-    let config = load_with_enterprise_requirement(
-        &codex_home,
-        r#"
-[otel]
-metrics_exporter = { otlp-http = { endpoint = "http://127.0.0.1:1/v1/metrics", protocol = "json" } }
-"#,
-    )
-    .await?;
-
-    assert!(matches!(
-        config.otel.metrics_exporter,
-        OtelExporterKind::OtlpHttp { .. }
-    ));
-    assert!(
-        crate::otel_init::build_provider(
-            &config,
-            env!("CARGO_PKG_VERSION"),
-            /*service_name_override*/ None,
-            /*default_analytics_enabled*/ true,
-        )
-        .expect("managed metrics configuration should remain valid")
-        .is_some(),
-        "analytics.enabled=false should preserve the custom managed metrics exporter"
     );
     Ok(())
 }

@@ -26,8 +26,11 @@ use crate::tools::context::boxed_tool_output;
 use crate::tools::events::ToolEmitter;
 use crate::tools::events::ToolEventCtx;
 use crate::tools::handlers::apply_granted_turn_permissions;
+use crate::tools::handlers::apply_patch_spec::ApplyPatchToolArgs;
 use crate::tools::handlers::apply_patch_spec::create_apply_patch_freeform_tool;
+use crate::tools::handlers::apply_patch_spec::create_apply_patch_json_tool;
 use crate::tools::handlers::file_system_sandbox_policy_context_for_cwd;
+use crate::tools::handlers::parse_arguments;
 use crate::tools::handlers::resolve_tool_environment;
 use crate::tools::handlers::selected_executor;
 use crate::tools::handlers::updated_hook_command;
@@ -51,6 +54,7 @@ use codex_exec_server::ExecutorFileSystem;
 use codex_features::Feature;
 use codex_protocol::models::AdditionalPermissionProfile;
 use codex_protocol::models::FileSystemPermissions;
+use codex_protocol::openai_models::ApplyPatchToolType;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::FileChange;
 use codex_protocol::protocol::PatchApplyUpdatedEvent;
@@ -63,16 +67,26 @@ use codex_utils_path_uri::PathUri;
 
 const APPLY_PATCH_ARGUMENT_DIFF_BUFFER_INTERVAL: Duration = Duration::from_millis(500);
 
-/// Handles freeform `apply_patch` requests and routes verified patches to the
-/// selected environment filesystem.
+/// Handles `apply_patch` requests and routes verified patches to the selected
+/// environment filesystem.
+///
+/// The patch arrives either as a freeform `custom` tool call or as a function call
+/// whose `input` argument holds the patch, depending on `apply_patch_tool_type`.
 #[derive(Default)]
 pub struct ApplyPatchHandler {
     multi_environment: bool,
+    apply_patch_tool_type: ApplyPatchToolType,
 }
 
 impl ApplyPatchHandler {
-    pub(crate) fn new(multi_environment: bool) -> Self {
-        Self { multi_environment }
+    pub(crate) fn new(
+        apply_patch_tool_type: ApplyPatchToolType,
+        multi_environment: bool,
+    ) -> Self {
+        Self {
+            multi_environment,
+            apply_patch_tool_type,
+        }
     }
 }
 
@@ -276,12 +290,27 @@ fn write_permissions_for_paths(
     })
 }
 
-/// Extracts the raw patch text used as the command-shaped hook input for apply_patch.
-fn apply_patch_payload_command(payload: &ToolPayload) -> Option<String> {
+/// Extracts the patch text from either call shape: the freeform `custom` tool sends
+/// the raw patch, the function tool sends it in the `input` argument.
+pub(crate) fn patch_input_from_payload(payload: &ToolPayload) -> Result<String, FunctionCallError> {
     match payload {
-        ToolPayload::Custom { input } => Some(input.clone()),
-        _ => None,
+        ToolPayload::Custom { input } => Ok(input.clone()),
+        ToolPayload::Function { arguments } => {
+            Ok(parse_arguments::<ApplyPatchToolArgs>(arguments)?.input)
+        }
+        _ => Err(FunctionCallError::RespondToModel(
+            "apply_patch handler received unsupported payload".to_string(),
+        )),
     }
+}
+
+/// Extracts the raw patch text used as the command-shaped hook input for apply_patch.
+///
+/// The apply_patch tool can arrive as the older JSON/function shape or as a
+/// freeform custom tool call. Both represent the same file edit operation, so
+/// hooks see the raw patch body in `tool_input.command` either way.
+fn apply_patch_payload_command(payload: &ToolPayload) -> Option<String> {
+    patch_input_from_payload(payload).ok()
 }
 
 impl ToolExecutor<ToolInvocation> for ApplyPatchHandler {
@@ -290,7 +319,12 @@ impl ToolExecutor<ToolInvocation> for ApplyPatchHandler {
     }
 
     fn spec(&self) -> ToolSpec {
-        create_apply_patch_freeform_tool(self.multi_environment)
+        match self.apply_patch_tool_type {
+            ApplyPatchToolType::Freeform => {
+                create_apply_patch_freeform_tool(self.multi_environment)
+            }
+            ApplyPatchToolType::Function => create_apply_patch_json_tool(),
+        }
     }
 
     fn handle<'a>(&'a self, invocation: ToolInvocation) -> codex_tools::ToolExecutorFuture<'a>
@@ -318,11 +352,7 @@ impl ApplyPatchHandler {
             ..
         } = invocation;
 
-        let ToolPayload::Custom { input: patch_input } = payload else {
-            return Err(FunctionCallError::RespondToModel(
-                "apply_patch handler received unsupported payload".to_string(),
-            ));
-        };
+        let patch_input = patch_input_from_payload(&payload)?;
         let turn_environment = selected_executor(&environments, &step_context.environments)?;
         let request = prepare_patch_request(&patch_input, turn_environment, &step_context).await?;
         let tool_ctx = ToolCtx {
@@ -342,12 +372,8 @@ impl CoreToolRuntime for ApplyPatchHandler {
         &self,
         invocation: &ToolInvocation,
     ) -> Result<ToolEnvironments, FunctionCallError> {
-        let ToolPayload::Custom { input } = &invocation.payload else {
-            return Err(FunctionCallError::Fatal(
-                "expected apply_patch input".to_string(),
-            ));
-        };
-        let args = codex_apply_patch::parse_patch(input).map_err(|err| {
+        let patch_input = patch_input_from_payload(&invocation.payload)?;
+        let args = codex_apply_patch::parse_patch(&patch_input).map_err(|err| {
             FunctionCallError::RespondToModel(format!("apply_patch verification failed: {err}"))
         })?;
         let environment_id =
@@ -360,7 +386,10 @@ impl CoreToolRuntime for ApplyPatchHandler {
     }
 
     fn matches_kind(&self, payload: &ToolPayload) -> bool {
-        matches!(payload, ToolPayload::Custom { .. })
+        matches!(
+            payload,
+            ToolPayload::Function { .. } | ToolPayload::Custom { .. }
+        )
     }
 
     fn create_diff_consumer(&self) -> Option<Box<dyn ToolArgumentDiffConsumer>> {
@@ -394,6 +423,16 @@ impl CoreToolRuntime for ApplyPatchHandler {
         invocation.payload = match invocation.payload {
             ToolPayload::Custom { .. } => ToolPayload::Custom {
                 input: patch.to_string(),
+            },
+            ToolPayload::Function { .. } => ToolPayload::Function {
+                arguments: serde_json::to_string(&ApplyPatchToolArgs {
+                    input: patch.to_string(),
+                })
+                .map_err(|err| {
+                    FunctionCallError::Fatal(format!(
+                        "failed to serialize updated apply_patch arguments: {err}"
+                    ))
+                })?,
             },
             payload => payload,
         };

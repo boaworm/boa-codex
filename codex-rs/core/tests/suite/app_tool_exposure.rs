@@ -10,6 +10,7 @@ use codex_features::Feature;
 use codex_protocol::config_types::ToolExposureSurface;
 use codex_protocol::openai_models::ToolMode;
 use core_test_support::apps_test_server::AppsTestServer;
+use core_test_support::apps_test_server::apps_mcp_server_config;
 use core_test_support::apps_test_server::search_capable_apps_builder;
 use core_test_support::responses;
 use pretty_assertions::assert_eq;
@@ -32,11 +33,7 @@ impl McpServerContributor<Config> for AppsServer {
         context: McpServerContributionContext<'a, Config>,
     ) -> ExtensionFuture<'a, Vec<McpServerContribution>> {
         Box::pin(async move {
-            let mut config = codex_mcp::hosted_plugin_runtime_mcp_server_config(
-                &context.config().chatgpt_base_url,
-                /*apps_mcp_product_sku*/ None,
-                context.originator(),
-            );
+            let mut config = apps_mcp_server_config(&context.config().chatgpt_base_url);
             config.omit_tools_from = Some(self.0.clone());
             vec![McpServerContribution::HostedApps {
                 config: Box::new(config),

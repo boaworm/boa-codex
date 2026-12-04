@@ -81,7 +81,6 @@ pub(crate) struct ComposerRenderOptions<'a> {
         Option<&'a std::cell::RefCell<crate::rendered_selection::RenderedSelection>>,
     /// Reserve a shared hint row independently of whether it currently contains a notice.
     pub(crate) composer_gap: Option<&'a crate::bottom_pane::ComposerGap>,
-    pub(crate) working_tip: Option<&'a crate::turn_tip::TurnTip>,
     pub(crate) warning_count: usize,
     pub(crate) textarea_right_reserve: u16,
     /// Fullscreen scales the footer cap with the composer budget. Inline scrollback allows two rows.

@@ -580,9 +580,7 @@ mod tests {
         }
 
         assert!(onboarding_screen.is_trust_step_active());
-        let Step::TrustDirectory(widget) = &onboarding_screen.steps[0] else {
-            panic!("trust step should remain present");
-        };
+        let Step::TrustDirectory(widget) = &onboarding_screen.steps[0];
         assert_eq!(widget.selection, None);
         assert_eq!(widget.highlighted, TrustDirectorySelection::Trust);
 
@@ -599,9 +597,7 @@ mod tests {
         .expect("retain fresh trust navigation");
         assert_eq!(drain_count, 1);
         onboarding_screen.handle_key_event(navigation_keys.remove(0));
-        let Step::TrustDirectory(widget) = &onboarding_screen.steps[0] else {
-            panic!("trust step should remain present");
-        };
+        let Step::TrustDirectory(widget) = &onboarding_screen.steps[0];
         assert_eq!(widget.highlighted, TrustDirectorySelection::Quit);
         onboarding_screen.handle_key_event(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE));
         assert!(onboarding_screen.should_exit());
@@ -632,9 +628,7 @@ mod tests {
             assert!(!persist_selected_trust(&mut screen, /*request_handle*/ None).await);
             assert!(screen.is_done());
             assert_eq!(screen.should_exit(), key == KeyCode::Esc);
-            let Step::TrustDirectory(widget) = &screen.steps[0] else {
-                panic!("trust step")
-            };
+            let Step::TrustDirectory(widget) = &screen.steps[0];
             assert_eq!(widget.error, None);
         }
     }
@@ -664,9 +658,7 @@ mod tests {
             persist_selected_trust(&mut onboarding_screen, /*request_handle*/ None).await;
 
         assert!(!persisted);
-        let Step::TrustDirectory(widget) = &onboarding_screen.steps[0] else {
-            panic!("trust step should remain present");
-        };
+        let Step::TrustDirectory(widget) = &onboarding_screen.steps[0];
         assert_eq!(widget.selection, None);
         assert_eq!(widget.get_step_state(), super::StepState::InProgress);
         assert!(

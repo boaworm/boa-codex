@@ -291,10 +291,10 @@ async fn thread_identity_renders_names_and_fallbacks_on_both_surfaces() {
     for (mode, name) in [
         (crate::ThreadParamsMode::Embedded, None),
         (crate::ThreadParamsMode::Embedded, Some("Fix login timeout")),
-        (crate::ThreadParamsMode::Cloud, None),
-        (crate::ThreadParamsMode::Cloud, Some("Fix login timeout")),
+        (crate::ThreadParamsMode::Remote, None),
+        (crate::ThreadParamsMode::Remote, Some("Fix login timeout")),
         (
-            crate::ThreadParamsMode::Cloud,
+            crate::ThreadParamsMode::Remote,
             Some("A long thread name that must leave room for the cloud icon"),
         ),
     ] {

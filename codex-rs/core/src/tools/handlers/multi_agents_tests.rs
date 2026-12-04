@@ -36,7 +36,7 @@ use codex_history::RolloutItem;
 use codex_login::AuthManager;
 use codex_login::CodexAuth;
 use codex_model_provider::create_model_provider;
-use codex_model_provider_info::built_in_model_providers;
+use codex_model_provider_info::ModelProviderInfo;
 use codex_models_manager::manager::ModelCatalogSettings;
 use codex_models_manager::manager::StaticModelsManager;
 use codex_otel::MULTI_AGENT_SPAWN_FAILURE_METRIC;
@@ -155,7 +155,7 @@ async fn wait_for_recorded_user_input(thread: &crate::CodexThread, expected: &[U
 fn thread_manager() -> ThreadManager {
     ThreadManager::with_models_provider_for_tests(
         CodexAuth::from_api_key("dummy"),
-        built_in_model_providers(/* openai_base_url */ /*openai_base_url*/ None)["openai"].clone(),
+        ModelProviderInfo::create_openai_provider(/*base_url*/ None),
     )
 }
 
@@ -385,8 +385,12 @@ async fn spawn_agent_uses_explorer_role_and_preserves_approval_policy() {
     let manager = thread_manager();
     set_agent_control(&mut session, manager.agent_control());
     let mut config = (*turn.config).clone();
-    let provider_info =
-        built_in_model_providers(/* openai_base_url */ /*openai_base_url*/ None)["ollama"].clone();
+    // Local patch (M1.10 item 6): "ollama" has not been a built-in provider since
+    // c406a0ef36, so build the OSS-shaped provider this test wants directly.
+    let provider_info = codex_model_provider_info::create_oss_provider_with_base_url(
+        "http://127.0.0.1:9/v1",
+        codex_model_provider_info::WireApi::Responses,
+    );
     config.model_provider_id = "ollama".to_string();
     config.model_provider = provider_info.clone();
     config
@@ -2281,7 +2285,7 @@ async fn spawn_agent_reapplies_runtime_sandbox_after_role_config() {
     let environment_manager = sandbox_runtime.thread_manager.environment_manager();
     let manager = ThreadManager::with_models_provider_and_home_for_tests(
         CodexAuth::from_api_key("dummy"),
-        built_in_model_providers(/*openai_base_url*/ None)["openai"].clone(),
+        ModelProviderInfo::create_openai_provider(/*base_url*/ None),
         turn.config.codex_home.to_path_buf(),
         Arc::clone(&environment_manager),
     );

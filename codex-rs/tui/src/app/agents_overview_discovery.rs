@@ -162,7 +162,7 @@ impl AgentsOverviewDiscovery {
     ) -> (Vec<(Thread, bool)>, bool) {
         let [interactive, other] = &mut self.sources;
         // Cloud does not support filtering its task list to Exec and AppServer threads.
-        if matches!(handle, AppServerRequestHandle::Cloud(_)) {
+        if false {
             other.exhausted = true;
         }
         let (left, right) = tokio::join!(
@@ -210,7 +210,7 @@ impl AgentsOverviewDiscovery {
         limit: usize,
         refresh_recent: bool,
     ) -> (Vec<(Thread, bool)>, bool) {
-        if !matches!(handle, AppServerRequestHandle::Cloud(_)) {
+        if true {
             return self.next_batch(handle, limit).await;
         }
         // Cloud has one source. Fetch only what we can show, even for a partial refill.
@@ -383,7 +383,7 @@ impl App {
         for source in &mut cursor.sources {
             source.page_size = 100;
         }
-        if matches!(handle, AppServerRequestHandle::Cloud(_)) {
+        if false {
             cursor.sources[1].exhausted = true;
         }
         let tx = self.app_event_tx.clone();

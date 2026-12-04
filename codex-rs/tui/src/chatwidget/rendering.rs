@@ -219,7 +219,34 @@ impl BlockedThreadNotice<'_> {
 }
 
 impl ChatWidget {
-    pub(crate) fn prepare_composer_images(&mut self, protocol: Option<crate::pets::ImageProtocol>) {
+    /// Image protocol the attached terminal can use for inline previews.
+    pub(crate) fn image_support(&self) -> crate::terminal_image::ImageSupport {
+        #[cfg(test)]
+        if let Some(support) = self.image_support_override {
+            return support;
+        }
+
+        #[cfg(test)]
+        return crate::terminal_image::ImageSupport::Unsupported(
+            crate::terminal_image::ImageUnsupportedReason::Terminal,
+        );
+
+        #[cfg(not(test))]
+        crate::terminal_image::detect_image_support()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_image_support_for_tests(
+        &mut self,
+        support: crate::terminal_image::ImageSupport,
+    ) {
+        self.image_support_override = Some(support);
+    }
+
+    pub(crate) fn prepare_composer_images(
+        &mut self,
+        protocol: Option<crate::terminal_image::ImageProtocol>,
+    ) {
         self.composer_images = protocol
             .filter(|_| {
                 !self.bottom_pane.composer_local_images().is_empty()
@@ -263,7 +290,6 @@ impl ChatWidget {
                 .bottom_pane_renderable(crate::bottom_pane::ComposerRenderOptions::default());
         }
 
-        let active_cell_right_reserve = self.ambient_pet_wrap_reserved_cols();
         let active_cell_renderable = match &self.transcript.active_cell {
             Some(cell) => RenderableItem::Owned(Box::new(TranscriptAreaRenderable {
                 child: cell.as_ref(),
@@ -273,7 +299,7 @@ impl ChatWidget {
                 } else {
                     1
                 },
-                right: active_cell_right_reserve,
+                right: 0,
                 // Externally backed transcript cells can also change viewport height without an
                 // active-cell revision. Spinner cells remain safe because their indicator width
                 // is stable and their display lines are still rebuilt on every frame.
@@ -302,7 +328,7 @@ impl ChatWidget {
                 RenderableItem::Owned(Box::new(TranscriptAreaRenderable {
                     child: cell.as_ref(),
                     top: 1,
-                    right: active_cell_right_reserve,
+                    right: 0,
                     persistent_layout: None,
                 })),
             );
@@ -314,7 +340,7 @@ impl ChatWidget {
                 RenderableItem::Owned(Box::new(TranscriptAreaRenderable {
                     child: cell,
                     top: 1,
-                    right: active_cell_right_reserve,
+                    right: 0,
                     persistent_layout: None,
                 })),
             );
@@ -355,19 +381,9 @@ impl ChatWidget {
         {
             RenderableItem::Owned(Box::new(BlockedThreadNotice { widget: self, view }))
         } else {
-            let right_reserve = if self
-                .bottom_pane
-                .selected_index_for_active_view(crate::app::AGENTS_OVERVIEW_VIEW_ID)
-                .is_some()
-            {
-                0
-            } else {
-                self.ambient_pet_wrap_reserved_cols()
-            };
             options.rendered_selection = Some(&self.rendered_selection);
             options.image_previews = self.composer_images.as_ref();
             options.warning_count = self.warning_display_state.count;
-            options.textarea_right_reserve = right_reserve;
             options.separate_status_line = options.command_popup_placement
                 != crate::bottom_pane::CommandPopupPlacement::AboveComposer;
             let bottom_pane = self.bottom_pane.backdrop_with_options(options);
@@ -448,6 +464,11 @@ impl ChatWidget {
 
     pub(crate) fn note_rendered_width(&self, width: u16) {
         self.last_rendered_width.set(Some(width));
+    }
+
+    /// Wrap width for transcript history, never narrower than one column.
+    pub(crate) fn history_wrap_width(&self, width: u16) -> u16 {
+        width.max(1)
     }
 }
 

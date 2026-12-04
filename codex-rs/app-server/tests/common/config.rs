@@ -173,12 +173,12 @@ pub fn write_mock_responses_config_toml(
         ))
         .with_provider_config("supports_websockets = false");
 
-    if model_provider_id == "openai" {
-        config = config.with_root_config(&format!("openai_base_url = \"{server_uri}/v1\""));
-    }
+    // Local patch (M1.10 item 6): the `openai` provider id is retired and the display name
+    // "OpenAI" is reserved, so neither is reachable from a written config.toml. Callers that
+    // used to select them get a plain custom provider pointed at the mock server.
     if matches!(requires_openai_auth, Some(true)) {
         config = config
-            .with_provider_name("OpenAI")
+            .with_provider_name("OpenAI (test)")
             .with_provider_config("requires_openai_auth = true");
     }
 

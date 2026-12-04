@@ -3,8 +3,6 @@
 mod descriptor;
 pub(crate) mod discovery;
 mod inventory;
-#[cfg(test)]
-pub(crate) mod test_support;
 
 use crate::config_update::read_effective_config_with_layers;
 use codex_app_server_client::AppServerRequestHandle;
@@ -246,6 +244,3 @@ fn has_project_field(definitions: &[(bool, &Value)]) -> bool {
     }
 }
 
-#[cfg(test)]
-#[path = "statusline_provider_tests.rs"]
-mod tests;

@@ -33,11 +33,9 @@ pub(super) fn choices(command: SlashCommand) -> &'static [&'static str] {
         SlashCommand::Raw => &["on", "off"],
         SlashCommand::Ide => &["on", "off", "status"],
         SlashCommand::Usage => &["daily", "weekly", "cumulative"],
-        SlashCommand::Voice => &["settings", "mute", "stop"],
         SlashCommand::Keymap => &["debug"],
         SlashCommand::Goal => &["clear", "edit", "pause", "resume"],
         SlashCommand::Mcp => &["verbose", "login"],
-        SlashCommand::Pets => &["off"],
         _ => &[],
     }
 }

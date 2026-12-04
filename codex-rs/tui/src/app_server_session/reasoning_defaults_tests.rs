@@ -65,7 +65,7 @@ model = "gpt-5.5"
 model_provider = "reasoning-test"
 {settings}
 [model_providers.reasoning-test]
-name = "OpenAI"
+name = "OpenAI (test)"
 base_url = "{base_url}/v1"
 wire_api = "responses"
 request_max_retries = 0

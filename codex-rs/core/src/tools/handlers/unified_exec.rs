@@ -21,10 +21,12 @@ use std::sync::Arc;
 
 mod exec_command;
 pub(crate) mod preparation;
+mod terminate_process;
 mod write_stdin;
 
 pub use exec_command::ExecCommandHandler;
 pub(crate) use exec_command::ExecCommandHandlerOptions;
+pub use terminate_process::TerminateProcessHandler;
 pub use write_stdin::WriteStdinHandler;
 
 /// Terminal tools expose the unified-exec process ID as `session_id`.

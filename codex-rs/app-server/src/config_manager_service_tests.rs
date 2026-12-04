@@ -1193,10 +1193,12 @@ async fn provider_setup_checks_versions_and_provider_write_uses_last_write_wins(
     let tmp = tempdir()?;
     let service = ConfigManager::without_managed_config_for_tests(tmp.path().to_path_buf());
     let layers = service.load_config_layers(/*cwd*/ None).await?;
+    // Local patch (M1.10 item 6): the id and field are arbitrary here; only the write
+    // versioning is under test, and `amazon-bedrock` is a retired built-in id.
     let (write, _) = service.prepare_provider_config(
         &layers,
-        codex_model_provider_info::AMAZON_BEDROCK_PROVIDER_ID,
-        [("aws.region", Some("us-west-2"))],
+        "gateway",
+        [("name", Some("Gateway"))],
     )?;
 
     let user_path = tmp.path().join(CONFIG_TOML_FILE);
@@ -1314,7 +1316,7 @@ async fn model_provider_settings_use_the_active_profile_layer() -> Result<()> {
     let system = home.path().join("system.toml");
     std::fs::write(
         &system,
-        "model_provider = 'gcp'\n[model_providers.gateway]\nname = 'System'\nenv_key = 'SYSTEM_KEY'",
+        "model_provider = 'site-default'\n[model_providers.gateway]\nname = 'System'\nenv_key = 'SYSTEM_KEY'",
     )?;
     let overrides = LoaderOverrides {
         system_config_path: Some(system.clone()),
@@ -1333,10 +1335,10 @@ async fn model_provider_settings_use_the_active_profile_layer() -> Result<()> {
     let manager = service(vec![]);
     let list = ModelProviderListParams {};
     let initial = manager.model_provider_list(list.clone()).await?;
-    assert_eq!(initial.default_provider_id, "gcp");
+    assert_eq!(initial.default_provider_id, "site-default");
     assert!(initial.can_change_default);
 
-    std::fs::write(&profile, "model_provider = 'openai'")?;
+    std::fs::write(&profile, "model_provider = 'user-default'")?;
     let write = ModelProviderConfigWriteParams {
         settings: ProviderSettingsPatch::CustomGateway(CustomGatewaySettingsParams {
             name: Some("Gateway".to_owned()),
@@ -1346,7 +1348,7 @@ async fn model_provider_settings_use_the_active_profile_layer() -> Result<()> {
     };
     let created = manager.model_provider_config_write(write).await?;
     let selected = manager.model_provider_list(list.clone()).await?;
-    assert_eq!(selected.default_provider_id, "openai");
+    assert_eq!(selected.default_provider_id, "user-default");
     assert!(selected.can_change_default);
     assert!(selected.data[0].can_edit);
 
@@ -1428,10 +1430,10 @@ async fn model_provider_settings_use_the_active_profile_layer() -> Result<()> {
         )
     );
 
-    let pinned = service(vec![("model_provider".to_owned(), "gcp".into())])
+    let pinned = service(vec![("model_provider".to_owned(), "site-default".into())])
         .model_provider_list(list)
         .await?;
-    assert_eq!(pinned.default_provider_id, "gcp");
+    assert_eq!(pinned.default_provider_id, "site-default");
     assert!(!pinned.can_change_default);
     Ok(())
 }
@@ -1668,7 +1670,7 @@ async fn thread_refresh_resolves_preserved_layers_before_materialization() -> Re
         .load_for_cwd(
             Some(HashMap::from([(
                 "model_provider".to_string(),
-                serde_json::json!("openai"),
+                serde_json::json!("local-test"),
             )])),
             ConfigOverrides::default(),
             Some(tmp.path().to_path_buf()),
@@ -1694,7 +1696,9 @@ async fn thread_refresh_resolves_preserved_layers_before_materialization() -> Re
     let refreshed = service
         .load_latest_config_with_session_layers(&thread.config_layer_stack, &thread.cwd)
         .await?;
-    assert_eq!(refreshed.model_provider_id, "openai");
+    // Local patch (M1.10 item 6): "openai" is no longer a provider; the endpoint registered
+    // for tests takes its place in this route.
+    assert_eq!(refreshed.model_provider_id, "local-test");
     assert_eq!(refreshed.cwd, thread.cwd);
     assert_eq!(refreshed.log_dir, tmp.path().join("new-logs"));
     assert!(refreshed.features.enabled(Feature::SecretAuthStorage));
@@ -1769,7 +1773,8 @@ async fn reserved_builtin_provider_override_rejected() {
         error.write_error_code(),
         Some(ConfigWriteErrorCode::ConfigValidationError)
     );
-    assert!(error.to_string().contains("reserved built-in provider IDs"));
+    // Local patch (M1.10 item 6): the id is retired, not merely reserved for a built-in.
+    assert!(error.to_string().contains("retired built-in provider IDs"));
     assert!(error.to_string().contains("`openai`"));
 
     let contents = std::fs::read_to_string(tmp.path().join(CONFIG_TOML_FILE)).expect("read config");
@@ -3457,22 +3462,27 @@ async fn cloud_desktop_storage_requirements_control_reads_and_writes() {
 #[tokio::test]
 async fn model_provider_default_set_reports_a_cli_override() -> Result<()> {
     let tmp = tempdir()?;
-    std::fs::write(tmp.path().join(CONFIG_TOML_FILE), "")?;
+    // Local patch (M1.10 item 6): the default can only move to a configured provider, and
+    // `amazon-bedrock` / `openai` are retired built-in ids, so the target is a custom block.
+    std::fs::write(
+        tmp.path().join(CONFIG_TOML_FILE),
+        "[model_providers.gateway]\nname = 'Gateway'\nbase_url = 'https://gateway.example.test/v1'\n",
+    )?;
     let service = ConfigManager::new_for_tests(
         tmp.path().to_path_buf(),
-        vec![("model_provider".into(), TomlValue::String("openai".into()))],
+        vec![("model_provider".into(), TomlValue::String("pinned".into()))],
         LoaderOverrides::without_managed_config_for_tests(),
         CloudConfigBundleLoader::default(),
     );
     let result = service
         .model_provider_default_set(codex_app_server_protocol::ModelProviderDefaultSetParams {
-            provider_id: "amazon-bedrock".into(),
+            provider_id: "gateway".into(),
         })
         .await?;
     assert_eq!(result.status, WriteStatus::OkOverridden);
     assert_eq!(
         result.overridden_metadata.unwrap().effective_value,
-        serde_json::json!("openai")
+        serde_json::json!("pinned")
     );
     Ok(())
 }
@@ -3577,7 +3587,7 @@ async fn model_provider_list_allows_user_overrides_of_system_defaults() -> Resul
             let error = service
                 .model_provider_default_set(
                     codex_app_server_protocol::ModelProviderDefaultSetParams {
-                        provider_id: "openai".into(),
+                        provider_id: "team".into(),
                     },
                 )
                 .await
@@ -3591,7 +3601,10 @@ async fn model_provider_list_allows_user_overrides_of_system_defaults() -> Resul
         assert_eq!(
             serde_json::to_value(response.data)?,
             serde_json::json!([
-                {"id": "openai", "name": "OpenAI", "canEdit": false, "baseUrl":null, "settings":{"type":"openai"}},
+                // Local patch (M1.10 item 6): the always-present row is the boa-config.json
+                // endpoint registered for tests, not a first-party provider.
+                {"id": "local-test", "name": "Local test endpoint", "canEdit": false,
+                 "baseUrl": null, "settings": {"type": "customGateway", "auth": {"mode": "none"}}},
                 {
                     "id": "team", "name": name,
                     "canEdit": can_edit, "baseUrl": "https://system.example.test/v1",
@@ -3599,120 +3612,6 @@ async fn model_provider_list_allows_user_overrides_of_system_defaults() -> Resul
                 }
             ])
         );
-    }
-    Ok(())
-}
-
-#[tokio::test]
-async fn model_provider_list_checks_builtin_configuration_fields() -> Result<()> {
-    use codex_app_server_protocol::ModelProviderListParams;
-    use codex_app_server_protocol::ModelProviderSummary;
-    use codex_app_server_protocol::ProviderSettings;
-
-    let home = tempdir()?;
-    std::fs::write(
-        home.path().join(CONFIG_TOML_FILE),
-        "[model_providers.amazon-bedrock.aws]\nregion = 'us-east-1'\n[model_providers.amazon-bedrock-runtime.aws]\nregion = 'us-east-1'\n[model_providers.gcp]\nproject_id = 'test-project'\n",
-    )?;
-    let credential_file = home.path().join("credentials.json").display().to_string();
-    for (id, name, settings) in [
-        (
-            "amazon-bedrock",
-            "Amazon Bedrock Mantle",
-            &[("aws.profile", "default"), ("aws.region", "us-east-1")][..],
-        ),
-        (
-            "amazon-bedrock-runtime",
-            "Amazon Bedrock Runtime",
-            &[("aws.profile", "default"), ("aws.region", "us-east-1")][..],
-        ),
-        (
-            "gcp",
-            "Google Cloud Vertex AI",
-            &[
-                ("project_id", "test-project"),
-                ("location", "global"),
-                ("credential_file", credential_file.as_str()),
-            ][..],
-        ),
-    ] {
-        for pinned_fields in [1, settings.len()] {
-            let overrides = settings
-                .iter()
-                .take(pinned_fields)
-                .map(|(field, value)| {
-                    (
-                        format!("model_providers.{id}.{field}"),
-                        TomlValue::String((*value).to_owned()),
-                    )
-                })
-                .collect();
-            let service = ConfigManager::new_for_tests(
-                home.path().to_path_buf(),
-                overrides,
-                LoaderOverrides::without_managed_config_for_tests(),
-                CloudConfigBundleLoader::default(),
-            );
-            let list = service
-                .model_provider_list(ModelProviderListParams {})
-                .await?;
-            assert_eq!(
-                list.data.into_iter().find(|provider| provider.id == id),
-                Some(ModelProviderSummary {
-                    id: id.to_owned(),
-                    name: name.to_owned(),
-                    can_edit: pinned_fields < settings.len(),
-                    base_url: None,
-                    settings: if id == "gcp" {
-                        ProviderSettings::Gcp {
-                            project_id: Some("test-project".to_owned()),
-                            location: (pinned_fields == settings.len())
-                                .then(|| "global".to_owned()),
-                            credential_file: (pinned_fields == settings.len())
-                                .then(|| credential_file.clone()),
-                        }
-                    } else {
-                        ProviderSettings::Bedrock {
-                            profile: Some("default".to_owned()),
-                            region: Some("us-east-1".to_owned()),
-                        }
-                    },
-                })
-            );
-        }
-    }
-    for id in ["amazon-bedrock", "amazon-bedrock-runtime"] {
-        for (section, overrides) in [
-            ("auth", vec![]),
-            (
-                "aws.credential_export",
-                vec![(
-                    format!("model_providers.{id}.aws.region"),
-                    "us-east-1".into(),
-                )],
-            ),
-        ] {
-            std::fs::write(
-                home.path().join(CONFIG_TOML_FILE),
-                format!("[model_providers.{id}.{section}]\ncommand = 'helper'\n"),
-            )?;
-            let service = ConfigManager::new_for_tests(
-                home.path().to_path_buf(),
-                overrides,
-                LoaderOverrides::without_managed_config_for_tests(),
-                CloudConfigBundleLoader::default(),
-            );
-            let list = service
-                .model_provider_list(ModelProviderListParams {})
-                .await?;
-            assert_eq!(
-                list.data
-                    .into_iter()
-                    .find(|provider| provider.id == id)
-                    .map(|provider| provider.can_edit),
-                Some(false)
-            );
-        }
     }
     Ok(())
 }

@@ -16,7 +16,6 @@ use crate::app_info::app_info_from_api;
 use crate::app_server_session::AppServerSession;
 use crate::app_server_session::status_account_display_from_auth_mode;
 use codex_app_server_client::AppServerEvent;
-use codex_app_server_client::AppServerRequestHandle;
 use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::AuthMode;
 use codex_app_server_protocol::ClientRequest;
@@ -153,24 +152,7 @@ impl App {
                 }
             }
             AppServerEvent::ThreadStreamDisconnected(error) => {
-                if let Ok(id) = ThreadId::from_string(&error.thread_id)
-                    && self.current_displayed_thread_id() == Some(id)
-                    && self.chat_widget.thread_id() == Some(id)
-                    && self.thread_event_channels.get(&id).is_some_and(|channel| {
-                        channel
-                            .backend_id
-                            .is_none_or(|owner| owner == app_server_client.backend_id())
-                    })
-                    && let AppServerRequestHandle::Cloud(handle) =
-                        app_server_client.request_handle()
-                {
-                    self.chat_widget.thread_stream_disconnected = true;
-                    if !self.chat_widget.is_user_turn_pending_or_running()
-                        && handle.reconnect_idle_thread(&error.thread_id)
-                    {
-                        return;
-                    }
-                }
+                {}
                 self.handle_server_notification_event(
                     app_server_client,
                     ServerNotification::Error(*error),

@@ -20,7 +20,7 @@ use super::TranscriptImage;
 use super::terminal_cell_size;
 use crate::bottom_pane::LocalImageAttachment;
 use crate::bottom_pane::TextArea;
-use crate::pets::ImageProtocol;
+use crate::terminal_image::ImageProtocol;
 
 // Six columns by three rows is square with typical 8 × 16 pixel cells.
 const WIDTH: u16 = 6;

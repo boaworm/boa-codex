@@ -7,8 +7,6 @@ use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::PoisonError;
 
-use codex_app_server_client::AppServerRequestHandle;
-use codex_app_server_client::CloudUserMessageReceipt;
 use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ApprovalsReviewer;
 use codex_app_server_protocol::AskForApproval;
@@ -30,7 +28,6 @@ use super::AppServerSession;
 use super::JSONRPC_INVALID_PARAMS;
 use super::JSONRPC_INVALID_REQUEST;
 use super::JSONRPC_METHOD_NOT_FOUND;
-use super::ThreadParamsMode;
 use super::TurnPermissionsOverride;
 use super::UnsupportedLegacyPermissionProfile;
 
@@ -45,11 +42,9 @@ pub(crate) struct TurnStartSettings<'a> {
 }
 
 pub(crate) enum UserMessageAdmission {
-    Started(String),
     Steered(String),
     /// The turn/start response confirms admission and does not distinguish start from steer.
     StartResponse(String),
-    Duplicate,
     Queued(String),
 }
 
@@ -131,8 +126,7 @@ fn same_cloud_speed(first: &str, second: &str) -> bool {
 
 impl AppServerSession {
     pub(crate) fn pending_cloud_turn_settings(&self) -> Option<PendingCloudTurnSettings> {
-        (self.thread_params_mode() == ThreadParamsMode::Cloud)
-            .then(|| self.cloud_turn_settings.clone())
+        false.then(|| self.cloud_turn_settings.clone())
     }
 
     pub(crate) fn move_staged_cloud_settings(&self, from: ThreadId, to: ThreadId) {
@@ -143,9 +137,7 @@ impl AppServerSession {
     }
 
     fn cloud_model_catalog_is_current(&self) -> bool {
-        matches!(&self.request_handle,
-            AppServerRequestHandle::Cloud(handle) if handle.model_catalog_is_current()
-        )
+        false
     }
 
     pub(crate) fn stage_cloud_model_selection(
@@ -220,7 +212,7 @@ impl AppServerSession {
         else {
             unreachable!("user-message submission requires a user turn")
         };
-        let cloud = self.thread_params_mode() == ThreadParamsMode::Cloud;
+        let cloud = false;
         if (!cloud || intent == CloudSubmissionIntent::UseKnownTurn) && active_turn.is_some() {
             if *turn_trigger != "user" {
                 return Err(UserMessageSubmissionFailure::Unhandled(
@@ -290,48 +282,7 @@ impl AppServerSession {
             let settings = session.cloud_turn_settings.lock().remove(&thread_id);
             settings.filter(|_| session.cloud_model_catalog_is_current())
         };
-        if cloud
-            && intent == CloudSubmissionIntent::StartOrSteer
-            && let AppServerRequestHandle::Cloud(handle) = &self.request_handle
-        {
-            let mut params = TurnStartParams {
-                thread_id: thread_id.to_string(),
-                client_user_message_id: Some(client_user_message_id.clone()),
-                input: items.clone(),
-                output_schema: final_output_json_schema.clone(),
-                ..Default::default()
-            };
-            if let Some(selection) = &selection {
-                params.turn_trigger = Some(turn_trigger.to_string());
-                selection.apply(&mut params);
-            }
-            let result = handle.submit_user_message(params).await;
-            let admission = match result {
-                Ok(CloudUserMessageReceipt::Started(turn)) => {
-                    Ok(UserMessageAdmission::Started(turn.id))
-                }
-                // A successful steer saves these settings for subsequent starts.
-                Ok(CloudUserMessageReceipt::Steered(turn)) => {
-                    Ok(UserMessageAdmission::Steered(turn.id))
-                }
-                Ok(CloudUserMessageReceipt::Duplicate { .. }) => {
-                    return Ok((UserMessageAdmission::Duplicate, None));
-                }
-                // The adapter returns invalid params only for failures before admission.
-                Err(TypedRequestError::Server { source, .. })
-                    if source.code == JSONRPC_INVALID_PARAMS =>
-                {
-                    Err(UserMessageSubmissionFailure::Rejected(Report::msg(
-                        source.message,
-                    )))
-                }
-                Err(error) => Err(UserMessageSubmissionFailure::Unconfirmed {
-                    error: error.into(),
-                    reconnect: false,
-                }),
-            }?;
-            return Ok((admission, take_selection(self)));
-        }
+        {}
         let settings = start_settings();
         self.turn_start(
             thread_id,

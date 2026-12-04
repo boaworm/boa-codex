@@ -43,7 +43,7 @@ model_provider = "custom-openai"
 shell_snapshot = false
 
 [model_providers.custom-openai]
-name = "OpenAI"
+name = "OpenAI (test)"
 base_url = "{model_base_url}/v1"
 wire_api = "responses"
 request_max_retries = 0

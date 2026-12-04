@@ -343,59 +343,6 @@ async fn switching_to_a_cached_side_chat_clears_the_previous_providers_quota() -
     Ok(())
 }
 
-#[tokio::test]
-async fn thread_account_uses_only_a_matching_server_default() -> Result<()> {
-    let (client, mut commands, _events) =
-        codex_app_server_client::CloudClient::channel(/*capacity*/ 1);
-    let mut server = AppServerSession::new(
-        crate::backend_id::BackendId::new(),
-        codex_app_server_client::AppServerClient::Cloud(client),
-        crate::app_server_session::ThreadParamsMode::Remote,
-    );
-    for (provider, default_at_config_read) in [
-        ("openai", "openai"),
-        ("amazon-bedrock", "openai"),
-        // The server switched to Bedrock after account/read returned ChatGPT.
-        ("amazon-bedrock", "amazon-bedrock"),
-    ] {
-        let id = ThreadId::new();
-        let mut session = test_thread_session(id, test_path_buf("/project"));
-        session.model_provider_id = provider.to_string();
-        let (account, ()) = tokio::join!(server.read_thread_account(&session), async {
-            use codex_app_server_client::CloudOperation::Request;
-            let command = commands.recv().await.unwrap();
-            assert!(matches!(command.operation, Request(req) if matches!(
-                req.as_ref(),
-                ClientRequest::GetAccount { .. }
-            )));
-            command
-                .response
-                .send(Ok(Ok(serde_json::json!({
-                    "account": {"type": "chatgpt", "email": "user@example.com", "planType": "pro"},
-                    "requiresOpenaiAuth": true
-                }))))
-                .unwrap();
-            let command = commands.recv().await.unwrap();
-            assert!(matches!(command.operation, Request(req) if matches!(
-                req.as_ref(),
-                ClientRequest::ConfigRead { params, .. } if params.cwd.is_none()
-            )));
-            command
-                .response
-                .send(Ok(Ok(serde_json::json!({
-                    "config": { "model_provider": default_at_config_read },
-                    "origins": {}
-                }))))
-                .unwrap();
-        });
-        if provider == "openai" {
-            assert!(account?.has_chatgpt_account());
-        } else {
-            assert!(account.is_err());
-        }
-    }
-    Ok(())
-}
 
 #[tokio::test]
 async fn new_sessions_preserve_yolo_launch_and_later_permission_choices() -> Result<()> {
@@ -897,75 +844,6 @@ async fn plan_implementation_handles_unavailable_attachment() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
-async fn plan_implementation_cancels_only_its_cloud_inventory_refresh() -> Result<()> {
-    for (owned, queued) in [(true, false), (false, false), (false, true)] {
-        let (mut app, _events, _ops) = make_test_app_with_channels().await;
-        let (client, mut commands, _server_events) =
-            codex_app_server_client::CloudClient::channel(/*capacity*/ 1);
-        let backend_id = crate::backend_id::BackendId::new();
-        let mut server = AppServerSession::new(
-            backend_id,
-            codex_app_server_client::AppServerClient::Cloud(client),
-            crate::app_server_session::ThreadParamsMode::Embedded,
-        );
-        let refresh_owner = if owned {
-            backend_id
-        } else {
-            crate::backend_id::BackendId::new()
-        };
-        app.backend_registry.connect(&server);
-        if queued {
-            app.agents_overview
-                .pending_refresh_backends
-                .push_back(backend_id);
-        }
-        let request_id = uuid::Uuid::new_v4();
-        app.agents_overview.active_refresh = Some((request_id, refresh_owner));
-        let (guard, mut dropped) = tokio::sync::oneshot::channel::<()>();
-        app.agents_overview.refresh_task = Some(tokio::spawn(async move {
-            let _guard = guard;
-            std::future::pending::<()>().await;
-        }));
-        let mut tui = crate::tui::test_support::make_test_tui()?;
-        let (result, ()) = tokio::join!(
-            app.implement_plan_in_fresh_session(&mut tui, &mut server, "# Plan".into()),
-            async {
-                let request = commands.recv().await.expect("fresh session config request");
-                assert!(matches!(
-                    request.operation,
-                    codex_app_server_client::CloudOperation::Request(request)
-                        if matches!(*request, codex_app_server_protocol::ClientRequest::ConfigRead { .. })
-                ));
-                if owned {
-                    assert!(matches!(
-                        dropped.try_recv(),
-                        Err(tokio::sync::oneshot::error::TryRecvError::Closed)
-                    ));
-                } else {
-                    assert!(matches!(
-                        dropped.try_recv(),
-                        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
-                    ));
-                }
-                request
-                    .response
-                    .send(Err(std::io::Error::other("config unavailable")))
-                    .unwrap();
-            }
-        );
-        result?;
-        assert_eq!(
-            app.agents_overview.active_refresh,
-            (!owned).then_some((request_id, refresh_owner))
-        );
-        assert!(app.agents_overview.pending_refresh_backends.is_empty());
-        if let Some(task) = app.agents_overview.refresh_task.take() {
-            task.abort();
-        }
-    }
-    Ok(())
-}
 
 async fn assert_plan_implementation_with_unavailable_attachment(
     write_fails: bool,
@@ -1505,19 +1383,6 @@ async fn check_retained_draft_handoff(
     if retained_blank {
         app.agents_overview.blank_sessions.insert(thread_id, blank);
     }
-    if !saved_history {
-        app.agents_overview.draft_cloud_environments.insert(
-            thread_id,
-            (
-                destination_id,
-                codex_app_server_client::SavedEnvironment {
-                    id: "asenvcfg_rust".into(),
-                    name: "Saved Rust".into(),
-                    workspace_shared: false,
-                },
-            ),
-        );
-    }
     app.chat_widget
         .restore_user_message_to_composer("draft for the retained task".into());
     let parked_policy = (!saved_history && history_capabilities == HistoryCapabilities::Current)
@@ -1593,7 +1458,9 @@ async fn check_retained_draft_handoff(
     let settings = app.backend_settings();
     backends.settings.insert(destination_id, settings);
     if history_capabilities == HistoryCapabilities::LegacyOnly {
-        app.app_server_target = AppServerTarget::Cloud;
+        app.app_server_target = AppServerTarget::Remote {
+            endpoint: crate::resolve_remote_addr("ws://127.0.0.1:4500")?,
+        };
         app.app_server_backend_id = Some(backends.displayed_owner());
         assert!(app.begin_reconnect());
     }
@@ -1638,16 +1505,6 @@ async fn check_retained_draft_handoff(
             .contains(&destination_id)
     );
     assert_eq!(app.chat_widget.thread_id(), Some(thread_id));
-    if !saved_history {
-        let draft = app.backend_draft().expect("restored blank draft");
-        assert_eq!(
-            app.agents_overview
-                .draft_cloud_environments
-                .get(&draft)
-                .map(|(_, env)| env.name.as_str()),
-            Some("Saved Rust"),
-        );
-    }
     if saved_history || parked_policy.is_some() {
         assert_eq!(
             app.chat_widget.effective_collaboration_mode(),
@@ -1763,93 +1620,6 @@ async fn replacement_preserves_remote_launch_paths_and_older_servers() -> Result
     Ok(())
 }
 
-#[tokio::test]
-async fn fresh_session_saves_input_restored_by_a_late_interrupt() -> Result<()> {
-    use crate::app::session_lifecycle::PreparedFreshSession;
-    use crate::app::session_lifecycle::ThreadAttachPresentation;
-    use codex_app_server_client::AppServerClient;
-    use codex_app_server_client::CloudClient;
-    use codex_app_server_client::CloudOperation;
-
-    let (mut app, _, _) = make_test_app_with_channels().await;
-    let source = ThreadId::new();
-    let cwd = app.config.cwd.to_path_buf();
-    app.enqueue_primary_thread_session(test_thread_session(source, cwd.clone()), Vec::new())
-        .await?;
-    app.chat_widget.handle_server_notification(
-        turn_started_notification(source, "running"),
-        /*replay_kind*/ None,
-    );
-    app.chat_widget
-        .apply_external_edit("queued follow-up".into());
-    app.chat_widget.handle_key_event(KeyCode::Tab.into());
-    app.chat_widget.apply_external_edit("source draft".into());
-    let events = app.ensure_thread_channel(source).sender.clone();
-
-    let mut session = test_thread_session(ThreadId::new(), cwd);
-    session.model_provider_id = app.chat_widget.quota_provider_id().to_owned();
-    let prepared = PreparedFreshSession {
-        started: AppServerStartedThread {
-            session,
-            turns: Vec::new(),
-            blocks_direct_input: false,
-            task_tools_available: false,
-        },
-        config: app.config.clone(),
-        local_settings: app.local_settings.clone(),
-    };
-    let (client, mut commands, _) = CloudClient::channel(/*capacity*/ 1);
-    let mut server = AppServerSession::new(
-        crate::backend_id::BackendId::new(),
-        AppServerClient::Cloud(client),
-        crate::app_server_session::ThreadParamsMode::Remote,
-    );
-    let mut tui = crate::tui::test_support::make_test_tui()?;
-    tokio::join!(
-        crate::boxed_future!(app.adopt_fresh_session(
-            &mut tui,
-            &mut server,
-            prepared,
-            ThreadAttachPresentation::Fresh,
-            /*initial_user_message*/ None,
-            /*new_thread_name*/ None,
-        )),
-        async {
-            let command = commands.recv().await.unwrap();
-            assert!(
-                matches!(command.operation, CloudOperation::Request(request) if matches!(
-                    request.as_ref(),
-                    ClientRequest::ThreadUnsubscribe { params, .. } if params.thread_id == source.to_string()
-                ))
-            );
-            events
-                .send(ThreadBufferedEvent::Notification(Box::new(
-                    turn_completed_notification(source, "running", TurnStatus::Interrupted),
-                )))
-                .await
-                .unwrap();
-            command
-                .response
-                .send(Ok(Ok(serde_json::json!({
-                    "status": "unsubscribed"
-                }))))
-                .unwrap();
-        }
-    );
-    let input = app.agents_overview.input_states.remove(&source).unwrap();
-    app.chat_widget.restore_thread_input_state(
-        Some(input),
-        crate::chatwidget::ThreadInputStateRestoreMode {
-            preserve_in_flight_turn: false,
-        },
-    );
-    assert_eq!(
-        app.chat_widget.composer_text_with_pending(),
-        "queued follow-up\nsource draft"
-    );
-    assert!(app.chat_widget.queued_user_message_texts().is_empty());
-    Ok(())
-}
 
 #[tokio::test]
 async fn create_statusline_keeps_the_draft_editable() -> Result<()> {

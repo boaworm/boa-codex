@@ -98,7 +98,7 @@ async fn client_with_effort_updates(
         &catalog,
         serde_json::to_string(&json!({"models": [model, sample_model]}))?,
     )?;
-    let mut config = MockResponsesConfig::new(&server.uri()).with_model("gpt-5.4").with_provider_name("OpenAI")
+    let mut config = MockResponsesConfig::new(&server.uri()).with_model("gpt-5.4").with_provider_name("OpenAI (test)")
         .with_root_config(&format!("model_catalog_json = {}\nmodel_reasoning_effort = \"high\"\nmodel_post_turn_compact_threshold_percent = 0", serde_json::to_string(&catalog)?));
     config = if overrides {
         config.enable_feature(Feature::ReasoningEffortOverride)
@@ -1462,7 +1462,7 @@ async fn sample_uses_the_parent_catalog_after_a_default_provider_switch() -> Res
     let beta_url = beta.uri();
     MockResponsesConfig::new(&alpha_url)
         .with_model_provider("alpha")
-        .with_provider_name("OpenAI")
+        .with_provider_name("OpenAI (test)")
         .with_model(&model.slug)
         .with_root_config("model_reasoning_effort = 'medium'")
         .enable_feature(Feature::ApiKeyModelDiscovery)
@@ -1472,7 +1472,7 @@ async fn sample_uses_the_parent_catalog_after_a_default_provider_switch() -> Res
         ))
         .with_extra_config(&format!(
             r#"[model_providers.beta]
-name = "OpenAI"
+name = "OpenAI (test)"
 base_url = "{beta_url}/v1"
 model_catalog_url = "{beta_url}/v1/models"
 env_key = "TEST_CATALOG_KEY""#

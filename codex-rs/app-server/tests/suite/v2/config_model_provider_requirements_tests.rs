@@ -32,7 +32,9 @@ requires_openai_auth = true
     std::fs::write(
         home.path().join("config.toml"),
         r#"
-model_provider = "openai"
+# Local patch (M1.10 item 6): a stale local selection; "openai" used to name a built-in
+# provider, and this test only needs an id the managed requirement overrides.
+model_provider = "other-gateway"
 [model_providers.gateway]
 name = "Local override"
 base_url = "https://local.example.test"
@@ -87,7 +89,7 @@ X-Local = "no"
 
     let id = server
         .send_thread_start_request_with_auto_env(ThreadStartParams {
-            model_provider: Some("openai".to_string()),
+            model_provider: Some("other-gateway".to_string()),
             ephemeral: Some(true),
             ..Default::default()
         })
@@ -99,7 +101,7 @@ X-Local = "no"
     let id = server
         .send_request(
             "modelProvider/default/set",
-            Some(json!({"providerId": "openai"})),
+            Some(json!({"providerId": "other-gateway"})),
         )
         .await?;
     let rejected = server
@@ -111,7 +113,7 @@ X-Local = "no"
     );
 
     for (key, value) in [
-        ("model_provider", json!("openai")),
+        ("model_provider", json!("other-gateway")),
         (
             "model_providers.gateway.base_url",
             json!("https://other.example.test"),

@@ -13,7 +13,7 @@ use chrono::Utc;
 use codex_http_client::HttpClientFactory;
 use codex_login::AuthManager;
 use codex_login::CodexAuth;
-use codex_model_provider_info::built_in_model_providers;
+use codex_model_provider_info::ModelProviderInfo;
 use codex_models_manager::cache::ModelsCache;
 use codex_models_manager::cache::ModelsCacheEntry;
 use codex_models_manager::cache::ModelsCacheError;
@@ -327,7 +327,7 @@ async fn threads_follow_provider_changes_and_preserve_host_cache_policy(
         .await;
     let auth = AuthManager::from_auth_for_testing(CodexAuth::from_api_key("host-catalog-key"));
     let mut info =
-        built_in_model_providers(Some(format!("{}/v1", inference.uri())))["openai"].clone();
+        ModelProviderInfo::create_openai_provider(Some(format!("{}/v1", inference.uri())));
     info.model_catalog_url = Some(format!("{}/host-models", host.uri()).into());
     let cache = Arc::new(TestModelsCache {
         entry: None,
@@ -484,7 +484,7 @@ async fn account_switch_during_cache_store_preserves_new_catalog_for_next_turn()
         initial_auth.clone(),
         home.path().to_path_buf(),
     );
-    let mut provider_info = built_in_model_providers(/*openai_base_url*/ None)["openai"].clone();
+    let mut provider_info = ModelProviderInfo::create_openai_provider(/*base_url*/ None);
     provider_info.base_url = Some(format!("{}/v1", server.uri()));
     provider_info.supports_websockets = false;
     let cache = Arc::new(TestModelsCache {

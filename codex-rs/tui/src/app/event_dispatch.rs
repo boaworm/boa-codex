@@ -67,8 +67,7 @@ impl App {
         if self.reconnect.offline
             && !matches!(
                 &event,
-                AppEvent::OpenDaemonMenu
-                    | AppEvent::OpenWarnings
+                AppEvent::OpenWarnings
                     | AppEvent::StatusLineSetup { .. }
                     | AppEvent::OpenStatuslinePicker(_)
                     | AppEvent::CloseStatuslinePicker(_)
@@ -97,10 +96,7 @@ impl App {
                     | AppEvent::CopySelection { .. }
                     | AppEvent::SelectTranscriptCopy { .. }
                     | AppEvent::TranscriptCopyClosed
-                    | AppEvent::ConfirmDaemonUpdate(_)
-                    | AppEvent::RunDaemonUpdate(_)
                     | AppEvent::InsertHistoryCell(_)
-                    | AppEvent::CommitRealtimeTranscriptHistory
                     | AppEvent::ParkSideCompanion { .. }
                     | AppEvent::SideCreated { .. }
                     | AppEvent::SideChatRemovalFinished { .. }
@@ -203,10 +199,6 @@ impl App {
             return Ok(AppRunControl::Continue);
         }
 
-        if matches!(event, AppEvent::OpenDaemonMenu | AppEvent::OpenWarnings) {
-            self.verify_managed_daemon().await;
-        }
-
         // Keep the picker check and model update in one event without recursively polling this
         // large dispatcher on the TUI thread's stack.
         let event = match event {
@@ -236,43 +228,6 @@ impl App {
             event => (event, None),
         };
         match event {
-            AppEvent::OpenDaemonMenu => {
-                let policy_error = if self.daemon_cli_executable.is_some()
-                    && !matches!(self.app_server_target, AppServerTarget::Remote { .. } | AppServerTarget::Cloud)
-                {
-                    codex_app_server_daemon::ensure_updates_allowed().await.err().map(|error| error.to_string())
-                } else {
-                    None
-                };
-                self.open_daemon_menu(policy_error.as_deref());
-            }
-            AppEvent::RemoteControl(_) | AppEvent::RemoteControlForBackend { .. } | AppEvent::RemoteControlFinished { .. } => {}
-            AppEvent::ConfirmDaemonRestart => self.confirm_daemon_restart(),
-            AppEvent::RunDaemonRestart => {
-                if self.chat_widget.remote_connection.as_ref().is_some_and(|connection| connection.is_managed_daemon)
-                    && self.daemon_restart.is_none()
-                {
-                    self.daemon_restart = Some(tokio::spawn(codex_app_server_daemon::run(
-                        codex_app_server_daemon::LifecycleCommand::Restart {
-                            feature_overrides: Default::default(),
-                        },
-                    )));
-                }
-            }
-            AppEvent::ConfirmDaemonUpdate(source) => {
-                match codex_app_server_daemon::ensure_updates_allowed().await {
-                    Ok(()) => self.confirm_daemon_update(source),
-                    Err(error) => self.chat_widget.add_error_message(error.to_string()),
-                }
-            }
-            AppEvent::RunDaemonUpdate(source) => {
-                if let Err(error) = codex_app_server_daemon::ensure_updates_allowed().await {
-                    self.chat_widget.add_error_message(error.to_string());
-                    return Ok(AppRunControl::Continue);
-                }
-                self.pending_update_action = Some(UpdateAction::Daemon(source));
-                return Ok(self.handle_exit_mode(app_server, ExitMode::Immediate).await);
-            }
             AppEvent::UserVerificationApproved { thread_id, server_name, request_id } => {
                 Box::pin(self.start_user_verification(app_server, thread_id, server_name, request_id)).await?;
             }
@@ -288,7 +243,7 @@ impl App {
             }
             AppEvent::CloseMisalignmentReview => self.chat_widget.show_misalignment_policy_precaution(),
             AppEvent::SkillsListLoaded { ref cwd, .. }
-                if app_server.thread_params_mode() == crate::ThreadParamsMode::Cloud
+                if false
                     || self.chat_widget.session_cwd() != cwd =>
             {
                 self.skill_load_warnings.startup_complete = true;
@@ -525,7 +480,7 @@ impl App {
             }
             AppEvent::ChooseStatuslineProvider { scan, id, key } => self.choose_statusline_provider(scan, id, key, app_server).await,
             AppEvent::CreateCustomStatusline { backend, thread_id, key } => {
-                if app_server.thread_params_mode() != crate::ThreadParamsMode::Cloud
+                if true
                     && self.chat_widget.custom_statusline_enabled()
                     && self.chat_widget.active_view_is(crate::bottom_pane::StatusLineSetupView::VIEW_ID)
                     && self.chat_widget.model_catalog().backend == backend
@@ -726,9 +681,7 @@ impl App {
                 }
             }
             AppEvent::ResumeBackendSession(_)
-            | AppEvent::CycleNewConversationBackend
-            | AppEvent::ChooseCloudEnvironment
-            | AppEvent::StartCloudConversation { .. } => {
+            | AppEvent::CycleNewConversationBackend => {
                 unreachable!("backend selection is handled by the session manager")
             }
             AppEvent::ArchiveCurrentThread => {
@@ -1200,21 +1153,12 @@ impl App {
                 tui.clear_pending_history_lines();
                 self.pending_thread_switch_resets -= 1;
             }
-            AppEvent::CommitRealtimeTranscriptHistory => {
-                for cell in self.chat_widget.take_realtime_transcript_history() {
-                    self.insert_history_cell(tui, cell);
-                }
-            }
             AppEvent::FollowTranscript => {
                 self.transcript_view.jump_to_latest();
                 tui.frame_requester().schedule_frame();
             }
             AppEvent::InsertHistoryCell(cell) => {
                 self.insert_history_cell(tui, cell);
-            }
-            AppEvent::TurnTipReady { thread_id, turn_id } => {
-                self.turn_tips.ready(thread_id, &turn_id, self.transcript_cells.last());
-                tui.frame_requester().schedule_frame();
             }
             AppEvent::EndInitialHistoryReplayBuffer => {
                 self.scrollback_has_older_history = self
@@ -1442,9 +1386,6 @@ impl App {
             AppEvent::ImagesPrepared(id) => {
                 self.chat_widget.on_images_prepared(id);
             }
-            // The Cloud preview does not have a skills catalog.
-            AppEvent::CodexOp(AppCommand::ListSkills { .. })
-                if app_server.thread_params_mode() == crate::ThreadParamsMode::Cloud => {}
             AppEvent::CodexOp(AppCommand::ListSkills { cwd, force_reload: true })
                 if self.awaiting_side_replay(tui)
                     && let Some(thread_id) = self.active_thread_id
@@ -1500,23 +1441,14 @@ impl App {
                         .apply_reserve_fallback_to_pending_turn(&mut op);
                 }
                 let is_user_turn = matches!(&op, AppCommand::UserTurn { .. });
-                let is_realtime_stop = matches!(&op, AppCommand::RealtimeConversationStop { .. });
+                let is_realtime_stop = false;
                 let realtime_stop_thread_id = match &op {
-                    AppCommand::RealtimeConversationStop { thread_id } => Some(*thread_id),
                     _ => None,
                 };
                 let realtime_speech_delivery_id = match &op {
-                    AppCommand::RealtimeConversationSpeech { delivery_id, .. } => {
-                        Some(*delivery_id)
-                    }
                     _ => None,
                 };
-                let is_realtime_conversation = matches!(
-                    &op,
-                    AppCommand::RealtimeConversationStart { .. }
-                        | AppCommand::RealtimeConversationStop { .. }
-                        | AppCommand::RealtimeConversationSpeech { .. }
-                );
+                let is_realtime_conversation = false;
                 if is_user_turn {
                     let screen_size = tui.prepare_draw_size()?;
                     self.handle_draw_pre_render(tui, screen_size)?;
@@ -1527,15 +1459,7 @@ impl App {
                     self.chat_widget.pre_draw_tick();
                     self.render_chat_widget_frame(tui, screen_size)?;
                 }
-                let parked_voice = match &op {
-                    AppCommand::RealtimeConversationStart { thread_id, .. }
-                    | AppCommand::RealtimeConversationStop { thread_id }
-                    | AppCommand::RealtimeConversationSpeech { thread_id, .. } => self
-                        .background_voice
-                        .as_ref()
-                        .is_some_and(|owner| owner.thread_id() == Some(*thread_id)),
-                    _ => false,
-                };
+                let parked_voice = false;
                 let visible_thread = self.active_thread_id;
                 if parked_voice
                     && let Some(owner) = self.background_voice.as_mut()
@@ -1753,34 +1677,6 @@ impl App {
             }
             AppEvent::OpenDesktopThread { thread_id } => {
                 self.open_desktop_thread(thread_id);
-            }
-            AppEvent::PetSelected { pet_id } => {
-                self.handle_pet_selected(tui, pet_id);
-            }
-            AppEvent::PetDisabled => {
-                self.handle_pet_disabled(tui).await;
-            }
-            AppEvent::PetPreviewRequested { pet_id } => {
-                self.chat_widget.start_pet_picker_preview(pet_id);
-            }
-            AppEvent::PetPreviewLoaded { request_id, result } => {
-                self.handle_pet_preview_loaded(tui, request_id, result);
-            }
-            AppEvent::PetSelectionLoaded {
-                request_id,
-                pet_id,
-                result,
-            } => {
-                return self
-                    .handle_pet_selection_loaded(tui, request_id, pet_id, result)
-                    .await;
-            }
-            AppEvent::ConfiguredPetLoaded {
-                generation,
-                pet_id,
-                result,
-            } => {
-                self.handle_configured_pet_loaded(tui, generation, pet_id, result);
             }
             AppEvent::RefreshConnectors { force_refetch } => {
                 self.chat_widget.refresh_connectors(force_refetch);
@@ -2602,82 +2498,6 @@ impl App {
                     self.background_voice_error = Some((thread_id, message));
                 }
             }
-            AppEvent::RealtimeConversationStateChanged => {
-                self.repaint_agents_overview();
-            }
-            AppEvent::VoiceControl { thread_id, control } => {
-                if thread_id == self.chat_widget.thread_id() || self.voice_owner_thread_id().is_some() {
-                    self.control_voice(control);
-                }
-            }
-            AppEvent::RealtimeSessionLockStopped { thread_id } => {
-                if let Some(owner) = self.voice_widget_for_thread(thread_id) {
-                    owner.stop_if_session_locked();
-                }
-            }
-            AppEvent::RealtimeWebrtcOfferCreated {
-                thread_id,
-                attempt_id,
-                result,
-            } => {
-                if let Some(owner) = self.voice_widget_for_thread(thread_id) {
-                    owner.on_realtime_webrtc_offer_created(thread_id, attempt_id, result);
-                } else if let Ok(offer) = result {
-                    offer.handle.close();
-                }
-            }
-            AppEvent::RealtimeCallCreated { thread_id, attempt_id, result } => {
-                if let Some(owner) = self.voice_widget_for_thread(thread_id)
-                    && owner.is_starting_realtime_attempt(thread_id, attempt_id)
-                {
-                    let result = match result {
-                        Ok(call) => {
-                            owner.accept_realtime_call(call.answer_sdp);
-                            app_server
-                                .thread_realtime_start(thread_id, call.call_id, call.voice_session_id)
-                                .await
-                        }
-                        Err(error) => Err(error),
-                    };
-                    if let Err(error) = result
-                        && !self.recover_transport_error(&error)
-                        && let Some(owner) = self.voice_widget_for_thread(thread_id)
-                    {
-                        owner.on_realtime_error(
-                            format!("Voice conversation failed: {error:#}"),
-                            crate::chatwidget::RealtimeFailureCause::AppServerRequest,
-                        );
-                    }
-                }
-            }
-            AppEvent::RealtimeWebrtcConnected {
-                thread_id,
-                attempt_id,
-                result,
-            } => {
-                if let Some(owner) = self.voice_widget_for_thread(thread_id) {
-                    owner.on_realtime_webrtc_connected(attempt_id, result);
-                }
-            }
-            AppEvent::StopRealtimeConversation { thread_id } => {
-                match tokio::time::timeout(
-                    SHUTDOWN_FIRST_EXIT_TIMEOUT,
-                    app_server.thread_realtime_stop(thread_id),
-                )
-                .await
-                {
-                    Ok(Ok(())) => {}
-                    Ok(Err(error)) => tracing::warn!(
-                        %thread_id,
-                        %error,
-                        "failed to stop voice conversation after switching threads"
-                    ),
-                    Err(_) => tracing::warn!(
-                        %thread_id,
-                        "timed out stopping voice conversation after switching threads"
-                    ),
-                }
-            }
             AppEvent::SettingsSelectionClosed => {
                 #[cfg(test)]
                 let windows_sandbox_setup_pending =
@@ -2781,9 +2601,6 @@ impl App {
             AppEvent::ModelsLoaded { request_id, result }
             | AppEvent::ApiKeyCompatModelsLoaded { request_id, result } => {
                 let result = match app_server.request_handle() {
-                    AppServerRequestHandle::Cloud(handle) if !handle.model_catalog_is_current() => {
-                        Err("Cloud model catalog account changed.".into())
-                    }
                     _ => result,
                 };
                 self.chat_widget.on_models_loaded(request_id, result);
@@ -2869,7 +2686,7 @@ impl App {
                 }
             }
             AppEvent::OpenPlanReasoningScopePrompt { model, effort } => {
-                if app_server.thread_params_mode() == crate::ThreadParamsMode::Cloud {
+                if false {
                     self.select_session_model(app_server, model, effort, /*service_tier*/ None)
                         .await;
                 } else {
@@ -2893,39 +2710,6 @@ impl App {
             }
             AppEvent::ApplyPermissionShortcut { thread_id, selection } => {
                 self.apply_permission_shortcut(app_server, thread_id, selection).await;
-            }
-            AppEvent::OpenFeedback => self.chat_widget.open_feedback(app_server.thread_params_mode()),
-            AppEvent::OpenFeedbackNote {
-                category,
-                include_logs,
-            } => {
-                self.chat_widget.open_feedback_note(
-                    category,
-                    include_logs,
-                    self.feedback_audience,
-                    !app_server.uses_remote_workspace(),
-                );
-            }
-            AppEvent::OpenFeedbackConsent { category } => {
-                self.chat_widget.open_feedback_consent(category, !app_server.uses_remote_workspace());
-            }
-            AppEvent::SubmitFeedback {
-                category,
-                reason,
-                turn_id,
-                include_logs,
-                destination,
-            } => {
-                self.submit_feedback(app_server, category, reason, turn_id, include_logs, destination);
-            }
-            AppEvent::FeedbackSubmitted {
-                origin_thread_id,
-                category,
-                include_logs,
-                result,
-            } => {
-                self.handle_feedback_submitted(origin_thread_id, category, include_logs, result)
-                    .await;
             }
             AppEvent::LaunchExternalEditor => {
                 if self.chat_widget.external_editor_state() == ExternalEditorState::Active {
@@ -3067,32 +2851,10 @@ impl App {
                 }
                 self.chat_widget.on_plugin_mentions_loaded(plugins);
             }
-            AppEvent::OpenRealtimeSettings => self.chat_widget.open_realtime_settings(),
-            AppEvent::OpenRealtimeSoundDevices => self.chat_widget.open_realtime_sound_devices(),
-            AppEvent::OpenRealtimeVoices => self.open_realtime_voices(app_server).await,
-            AppEvent::OpenRealtimeDevicePicker { kind } => self.list_realtime_devices(kind),
-            AppEvent::OpenRealtimeInputChannels { device } => self.chat_widget.open_realtime_input_channels(device),
-            AppEvent::RealtimeDevicesListed { origin, kind, result } => {
-                if origin == self.active_thread_id {
-                    match result {
-                        Ok(devices) => self.chat_widget.open_realtime_device_picker(kind, devices),
-                        Err(error) => self.chat_widget.add_error_message(error),
-                    }
-                }
-            }
-            AppEvent::PersistRealtimeDevice { kind, name } => {
-                self.persist_realtime_device(kind, name).await;
-            }
-            AppEvent::PersistRealtimeInputChannel { channel } => {
-                self.persist_realtime_input_channel(channel).await;
-            }
-            AppEvent::PersistRealtimeVoiceSelection { voice } => {
-                self.persist_realtime_voice(app_server, voice).await;
-            }
             AppEvent::ToggleCloudServiceTier { thread_id, tier } => {
                 if self.active_thread_id == Some(thread_id)
                     && self.chat_widget.thread_id() == Some(thread_id)
-                    && app_server.thread_params_mode() == crate::ThreadParamsMode::Cloud
+                    && false
                 {
                     if !self.chat_widget.current_model_service_tier_commands().iter()
                         .any(|command| command.id == tier)

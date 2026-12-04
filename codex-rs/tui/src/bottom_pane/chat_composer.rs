@@ -201,8 +201,7 @@
 //!
 //! During reconnection, `handle_restricted_key` edits the draft directly without popup dispatch,
 //! composer shortcuts, or submission; `?` becomes literal input. Enter and Tab leave the draft
-//! intact until reconnection succeeds, except for `/warnings`, `/config`, `/rc` (alias `/remote`,
-//! including `stop`), `/quit`, and `/exit`.
+//! intact until reconnection succeeds, except for `/warnings`, `/config`, `/quit`, and `/exit`.
 //! When connected but the thread is unavailable, configured
 //! submit keys may dispatch explicitly allowed recovery and local commands; other drafts stay put.
 //! Escape dismisses command and argument popups while preserving the Vim Insert-to-Normal transition.
@@ -401,7 +400,6 @@ use super::skill_popup::MentionItem;
 use super::skill_popup::SkillPopup;
 use super::slash_commands::ServiceTierCommand;
 use super::slash_commands::SlashCommandItem;
-use super::voice_strip::VoiceStrip;
 use crate::bottom_pane::StatusLine;
 use crate::bottom_pane::StatusLineFocus;
 use crate::history_cell::sanitize_user_text;
@@ -537,7 +535,7 @@ pub enum InputResult {
 fn parent_owned_command_is_allowed(command: SlashCommand, args: &str) -> bool {
     if matches!(
         command,
-        SlashCommand::Export | SlashCommand::Title | SlashCommand::Statusline | SlashCommand::Rc
+        SlashCommand::Export | SlashCommand::Title | SlashCommand::Statusline
     ) {
         return true;
     }
@@ -545,8 +543,7 @@ fn parent_owned_command_is_allowed(command: SlashCommand, args: &str) -> bool {
     args.is_empty()
         && matches!(
             command,
-            SlashCommand::Feedback
-                | SlashCommand::New
+            SlashCommand::New
                 | SlashCommand::Clear
                 | SlashCommand::Resume
                 | SlashCommand::App
@@ -572,12 +569,10 @@ fn parent_owned_command_is_allowed(command: SlashCommand, args: &str) -> bool {
                 | SlashCommand::Hooks
                 | SlashCommand::Status
                 | SlashCommand::Warnings
-                | SlashCommand::Daemon
                 | SlashCommand::Usage
                 | SlashCommand::Ide
                 | SlashCommand::DebugConfig
                 | SlashCommand::Theme
-                | SlashCommand::Pets
                 | SlashCommand::Ps
                 | SlashCommand::Stop
                 | SlashCommand::MemoryDrop
@@ -669,7 +664,6 @@ pub(crate) struct ChatComposer {
     effort_tier: Option<EffortTier>,
     effort_animation_style: Option<IgnitionStyle>,
     effort_ignition: Option<EffortIgnition>,
-    voice_strip: Option<VoiceStrip>,
     effort_status_line_transition: Option<EffortStatusLineTransition>,
     effort_observed: bool,
     luna_reserve_active: bool,
@@ -864,7 +858,6 @@ impl ChatComposer {
             effort_tier: None,
             effort_animation_style: None,
             effort_ignition: None,
-            voice_strip: None,
             effort_status_line_transition: None,
             effort_observed: false,
             luna_reserve_active: false,
@@ -3454,7 +3447,7 @@ impl ChatComposer {
             matches!(
                 self.slash_input().command(name),
                 Some(SlashCommandItem::Builtin(command))
-                    if (name == command.command() || command == SlashCommand::Rc && name == "remote")
+                    if name == command.command()
                         && parent_owned_command_is_allowed(command, args)
             )
         });
@@ -5044,7 +5037,6 @@ impl ChatComposer {
             }
         }
         drop(state);
-        self.render_voice_strip(composer_rect, buf);
         self.render_sparkle(
             composer_rect,
             textarea_rect,
@@ -9534,7 +9526,6 @@ mod tests {
             ("/mo", "model"),
             ("/res", "resume"),
             ("/ar", "archive"),
-            ("/pet", "pets"),
             ("/bt", "btw"),
             ("/si", "side"),
         ] {
@@ -12281,7 +12272,7 @@ mod tests {
             "'/re' should activate slash popup via prefix match"
         );
 
-        // Case 3: fuzzy match "/ac" (subsequence of /compact and /feedback)
+        // Case 3: fuzzy match "/ac" (subsequence of /compact)
         composer.set_text_content("/ac".to_string(), Vec::new(), Vec::new());
         assert!(
             matches!(composer.popups.active, ActivePopup::Command(_)),

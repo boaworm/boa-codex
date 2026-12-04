@@ -21,7 +21,9 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
 - **Local endpoints only.** At startup Codex probes the endpoints listed in
   `~/.codex/boa-config.json` (`GET <base_url>/models`), shows a picker with each
   endpoint's status, served model and context length, and uses the model the server
-  reports. There is no built-in OpenAI provider in the picker.
+  reports. Upstream's built-in providers are gone: the provider list is exactly the
+  endpoints in that file plus your own `[model_providers.<id>]` blocks (see
+  "Custom providers in `config.toml`").
 - **No OpenAI account:** sign-in / onboarding and the account and cloud CLI commands
   are removed.
 - **No telemetry:** the Statsig metrics exporter, analytics event upload and Sentry
@@ -32,6 +34,11 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
 - **TUI** does not use the terminal's alternate screen or capture the mouse.
 - **Builds with the system `protoc`** instead of a downloaded `protoc` binary.
 - **Windows support is removed.** Only Linux has been built and tested (Ubuntu, x86_64).
+- **No CI/CD.** Upstream's `.github/` directory (workflows, actions and helper scripts)
+  is removed, so this repository runs nothing on GitHub. Without it, a push to `main`
+  used to start upstream's `blocking-ci` and `postmerge-ci` workflows, which always
+  failed or came out empty here because the jobs need upstream-only secrets, OIDC
+  runners and tooling — and they mailed a notification every time.
 - **Test fixtures contain no credential-shaped strings.** Upstream tests use fake keys
   such as `ghp_…`, `sk-proj-…` and `AKIA…` that are long enough to match GitHub's
   secret-scanning patterns, which filed false-positive alerts against this repo. The
@@ -39,7 +46,7 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
   `concat!("ghp_", "abcdef…")`, or assembled from a local variable inside `format!`, so
   no single source line matches a scanner pattern. Please leave those `concat!` calls
   alone: joining them back into one string literal re-arms the scanner. The one
-  `codex doctor` redaction test whose fixtures were the original trigger was removed.
+  redaction test whose fixtures were the original trigger was removed.
 
 ## Build
 
@@ -120,3 +127,40 @@ uses the first endpoint that is serving a model.
 In the picker: arrow keys (or `j`/`k`, or `1`-`9`) and Enter to choose, `r` to probe
 again, Esc or `q` to quit.
 Endpoints that are down are listed but cannot be selected.
+
+## Custom providers in `config.toml`
+
+User-defined providers still work, and a `[model_providers.<id>]` block is enough on its
+own — `boa-config.json` is only needed for the probed-endpoint picker:
+
+```toml
+model_provider = "box"
+
+[model_providers.box]
+name = "Box (vLLM)"          # required, and must not be one of the reserved names below
+base_url = "http://192.168.1.143:8000/v1"
+env_key = "VLLM_API_KEY"
+```
+
+With neither `boa-config.json` nor a `[model_providers.<id>]` block there is no provider,
+and nothing runs: anything that loads a configuration — the TUI, `codex exec`,
+`codex app-server`, `codex exec-server`, `codex mcp`, `codex plugin …`, `codex debug …`,
+`codex migrate-*` — fails at load and prints the path to create.
+
+The rules that come with deleting upstream's built-in providers:
+
+- `openai`, `amazon-bedrock`, `amazon-bedrock-runtime` and `gcp` are **retired ids**. A
+  `[model_providers.openai]` block (or any other retired id) is a hard error that asks you
+  to rename it, rather than a silent override of something that no longer exists.
+- Upstream picked the first-party, Amazon Bedrock and Google Cloud Vertex AI code paths by
+  the provider **display name**, so a block named `OpenAI`, `Amazon Bedrock`,
+  `Amazon Bedrock Runtime` or `Google Cloud Vertex AI` was one config block away from
+  `api.openai.com`, AWS SigV4 or Vertex. Those four names are rejected in
+  `[model_providers.<id>].name` and as a `boa-config.json` endpoint name.
+- `provider.aws` is rejected on every provider: SigV4 only ever drove the Bedrock
+  providers.
+- `openai_base_url` no longer routes inference; it is still read for the credential
+  broker.
+- `model_catalog_url` on a `[model_providers.<id>]` block points the model catalog at that
+  endpoint. It used to also be supported as an override of the built-in OpenAI provider;
+  that override is gone with the provider.

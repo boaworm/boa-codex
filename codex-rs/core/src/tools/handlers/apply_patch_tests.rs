@@ -61,6 +61,24 @@ async fn invocation_for_payload(payload: ToolPayload) -> ToolInvocation {
 }
 
 #[tokio::test]
+async fn pre_tool_use_payload_uses_json_patch_input() {
+    let patch = sample_patch();
+    let payload = ToolPayload::Function {
+        arguments: json!({ "input": patch }).to_string(),
+    };
+    let invocation = invocation_for_payload(payload).await;
+    let handler = ApplyPatchHandler::default();
+
+    assert_eq!(
+        handler.pre_tool_use_payload(&invocation),
+        Some(PreToolUsePayload {
+            tool_name: HookToolName::apply_patch(),
+            tool_input: json!({ "command": patch }),
+        })
+    );
+}
+
+#[tokio::test]
 async fn pre_tool_use_payload_uses_freeform_patch_input() {
     let patch = sample_patch();
     let payload = ToolPayload::Custom {
@@ -97,6 +115,59 @@ async fn post_tool_use_payload_uses_patch_input_and_tool_output() {
             tool_input: json!({ "command": patch }),
             tool_response: json!("Success. Updated files."),
         })
+    );
+}
+
+#[test]
+fn diff_consumer_does_not_stream_json_tool_call_arguments() {
+    let mut consumer = ApplyPatchArgumentDiffConsumer::default();
+    assert!(
+        consumer
+            .push_delta("call-1".to_string(), r#"{"input":"*** Begin Patch\n"#)
+            .is_none()
+    );
+    assert!(
+        consumer
+            .push_delta(
+                "call-1".to_string(),
+                r#"*** Add File: hello.txt\n+hello\n*** End Patch\n"}"#
+            )
+            .is_none()
+    );
+}
+
+#[test]
+fn spec_follows_apply_patch_tool_type() {
+    let function_handler =
+        ApplyPatchHandler::new(ApplyPatchToolType::Function, /*multi_environment*/ false);
+    assert!(matches!(function_handler.spec(), ToolSpec::Function(_)));
+
+    let freeform_handler = ApplyPatchHandler::default();
+    assert!(matches!(freeform_handler.spec(), ToolSpec::Freeform(_)));
+}
+
+#[tokio::test]
+async fn updated_hook_input_rewrites_json_tool_arguments_in_place() {
+    let old_patch = r#"*** Begin Patch
+*** Add File: old.txt
++old
+*** End Patch"#;
+    let new_patch = sample_patch();
+    let payload = ToolPayload::Function {
+        arguments: json!({ "input": old_patch }).to_string(),
+    };
+    let invocation = invocation_for_payload(payload).await;
+    let handler = ApplyPatchHandler::default();
+
+    let invocation = handler
+        .with_updated_hook_input(invocation, json!({ "command": new_patch }))
+        .expect("apply_patch accepts the rewritten patch");
+
+    assert_eq!(
+        invocation.payload,
+        ToolPayload::Function {
+            arguments: json!({ "input": new_patch }).to_string(),
+        }
     );
 }
 

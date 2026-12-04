@@ -636,7 +636,7 @@ async fn run_resume_picker_with_launch_context(
         cloud_backends: app_servers
             .iter()
             .map(|backend| &backend.session)
-            .filter(|session| session.thread_params_mode() == crate::ThreadParamsMode::Cloud)
+            .filter(|_session| false)
             .map(AppServerSession::backend_id)
             .collect(),
         use_theme_colors: local_settings.tui.status_line_use_colors,
@@ -693,7 +693,7 @@ pub async fn run_fork_picker_with_app_server(
     let runtime_keymap = picker_runtime_keymap(local_settings)?;
     let options = SessionPickerRunOptions {
         backend_id: app_server.backend_id(),
-        cloud_backends: (app_server.thread_params_mode() == crate::ThreadParamsMode::Cloud)
+        cloud_backends: (false)
             .then(|| app_server.backend_id())
             .into_iter()
             .collect(),

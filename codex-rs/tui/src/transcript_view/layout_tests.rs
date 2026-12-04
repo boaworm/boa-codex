@@ -49,7 +49,6 @@ fn layouts_refresh_for_width_animation_and_mutable_frames() {
                     summarized: false,
                     separated: false,
                     shares_prompt_background: false,
-                    turn_tip_space: false,
                     expanded: false,
                     disclosure: false,
                     detailed: false,
@@ -108,7 +107,6 @@ fn recent_entries_are_reused_and_old_entries_are_evicted() {
                 summarized: false,
                 separated: false,
                 shares_prompt_background: false,
-                turn_tip_space: false,
                 expanded: false,
                 disclosure: false,
                 detailed: false,
@@ -131,7 +129,6 @@ fn recent_entries_are_reused_and_old_entries_are_evicted() {
                 summarized: false,
                 separated: false,
                 shares_prompt_background: false,
-                turn_tip_space: false,
                 expanded: false,
                 disclosure: false,
                 detailed: false,
@@ -155,7 +152,7 @@ fn recent_entries_are_reused_and_old_entries_are_evicted() {
 fn fullscreen_image_previews_follow_layout_without_entering_text_surfaces() {
     use crate::history_cell::new_image_generation_call;
     use crate::history_cell::new_view_image_tool_call;
-    use crate::pets::ImageProtocol;
+    use crate::terminal_image::ImageProtocol;
     use codex_utils_absolute_path::AbsolutePathBuf;
     use codex_utils_path_uri::LegacyAppPathString;
 

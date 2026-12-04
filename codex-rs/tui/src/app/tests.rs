@@ -81,10 +81,6 @@ mod history_hydration_tests;
 mod permission_shortcuts_tests;
 mod plugin_catalog;
 mod rate_limits;
-#[path = "tests/realtime_handoff_e2e.rs"]
-mod realtime_handoff_e2e;
-#[path = "tests/realtime_requests.rs"]
-mod realtime_requests;
 #[path = "tests/realtime_start.rs"]
 mod realtime_start;
 #[path = "tests/reasoning_resume_tests.rs"]
@@ -907,12 +903,10 @@ fn set_test_initial_prompt(app: &mut App, initial_prompt: String) {
         has_chatgpt_account: false,
         has_codex_backend_auth: false,
         model_catalog: app.model_catalog.clone(),
-        feedback: codex_feedback::CodexFeedback::new(),
         is_first_run: false,
         status_account_display: None,
         initial_plan_type: None,
         model: Some(model),
-        startup_tooltip_override: None,
         status_line_invalid_items_warned: app.status_line_invalid_items_warned.clone(),
         terminal_title_invalid_items_warned: app.terminal_title_invalid_items_warned.clone(),
         session_telemetry: app.session_telemetry.clone(),
@@ -4910,8 +4904,10 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
             let image_path = app.config.codex_home.join("divider.png");
             image::RgbaImage::from_pixel(8, 16, image::Rgba([80, 30, 20, 255]))
                 .save(&image_path)?;
-            app.chat_widget.set_pet_image_support_for_tests(
-                crate::pets::PetImageSupport::Supported(crate::pets::ImageProtocol::Kitty),
+            app.chat_widget.set_image_support_for_tests(
+                crate::terminal_image::ImageSupport::Supported(
+                    crate::terminal_image::ImageProtocol::Kitty,
+                ),
             );
             app.transcript_cells
                 .push(Arc::new(history_cell::new_image_generation_call(
@@ -5260,20 +5256,10 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
         1,
         "{finished}"
     );
-    // Check feedback after capturing the layout snapshots and before the clipboard toast appears.
     app.select_agent_thread(&mut tui, &mut app_server, side_thread_id)
         .await?;
     drain_app_events(&mut app, &mut tui, &mut app_server, &mut app_event_rx).await?;
     read_side_history(&mut app, &mut tui, "child")?;
-    // The upload finishes before the app event loop can park the now-inactive child.
-    app.app_event_tx.send(AppEvent::FeedbackSubmitted {
-        origin_thread_id: Some(side_thread_id),
-        category: FeedbackCategory::Bug,
-        include_logs: false,
-        result: Ok(crate::app_event::FeedbackReceipt::Uploaded {
-            thread_id: "uploaded-thread".to_string(),
-        }),
-    });
     app.select_agent_thread(&mut tui, &mut app_server, parent_thread_id)
         .await?;
     drain_app_events(&mut app, &mut tui, &mut app_server, &mut app_event_rx).await?;
@@ -5285,10 +5271,6 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
         frame.contains(child_row) && frame.contains("New activity"),
         "{frame}"
     );
-    assert!(app.transcript_cells.iter().any(|cell| {
-        lines_to_single_string(&cell.display_lines(/*width*/ 120))
-            .contains("Feedback recorded (no logs).")
-    }));
 
     // A completion restored with the parent draft must not receive the chooser's Enter.
     let child_draft = app.chat_widget.composer_text_with_pending();
@@ -8996,14 +8978,11 @@ async fn render_clear_ui_header_after_long_transcript_for_snapshot() -> String {
             rollout_path: Some(PathBuf::new()),
         };
         Arc::new(new_session_info(
-            app.chat_widget.config_ref(),
             &app.local_settings,
             app.chat_widget.current_model(),
             &session.model,
             &session,
             is_first,
-            /*tooltip_override*/ None,
-            /*auth_plan*/ None,
         )) as Arc<dyn HistoryCell>
     };
 
@@ -9219,7 +9198,6 @@ async fn make_test_app() -> Box<App> {
         file_search,
         transcript_cells: Vec::new(),
         native_history: Default::default(),
-        turn_tips: Default::default(),
         transcript_view: Default::default(),
         conversation_frame: Default::default(),
         last_rendered_history_tail: None,
@@ -9243,8 +9221,6 @@ async fn make_test_app() -> Box<App> {
         skill_load_warnings: SkillLoadWarningState::default(),
         backtrack: BacktrackState::default(),
         backtrack_render_pending: false,
-        feedback: codex_feedback::CodexFeedback::new(),
-        feedback_audience: FeedbackAudience::External,
         environment_manager: Arc::new(EnvironmentManager::default_for_tests()),
         app_server_target: crate::AppServerTarget::Embedded,
         app_server_backend_id: None,
@@ -9257,10 +9233,6 @@ async fn make_test_app() -> Box<App> {
             wsl: false,
             vscode: crate::tui::VscodeDetection::Other,
         },
-        daemon_cli_executable: None,
-        pending_update_action: None,
-        daemon_restart: None,
-        remote_control_pending: false,
         pending_shutdown_exit_thread_id: None,
         windows_sandbox: WindowsSandboxState::default(),
         thread_event_channels: HashMap::new(),
@@ -9366,7 +9338,6 @@ pub(super) async fn make_test_app_with_channels() -> (
             file_search,
             transcript_cells: Vec::new(),
             native_history: Default::default(),
-            turn_tips: Default::default(),
             transcript_view: Default::default(),
             conversation_frame: Default::default(),
             last_rendered_history_tail: None,
@@ -9390,8 +9361,6 @@ pub(super) async fn make_test_app_with_channels() -> (
             skill_load_warnings: SkillLoadWarningState::default(),
             backtrack: BacktrackState::default(),
             backtrack_render_pending: false,
-            feedback: codex_feedback::CodexFeedback::new(),
-            feedback_audience: FeedbackAudience::External,
             environment_manager: Arc::new(EnvironmentManager::default_for_tests()),
             app_server_target: crate::AppServerTarget::Embedded,
             app_server_backend_id: None,
@@ -9404,10 +9373,6 @@ pub(super) async fn make_test_app_with_channels() -> (
                 wsl: false,
                 vscode: crate::tui::VscodeDetection::Other,
             },
-            daemon_cli_executable: None,
-            pending_update_action: None,
-            daemon_restart: None,
-            remote_control_pending: false,
             pending_shutdown_exit_thread_id: None,
             windows_sandbox: WindowsSandboxState::default(),
             thread_event_channels: HashMap::new(),
@@ -9984,32 +9949,6 @@ async fn uncapped_resize_reflow_renders_all_cells_when_row_cap_absent() {
 }
 
 #[tokio::test]
-async fn resize_reflow_wraps_transcript_early_when_pet_is_enabled() {
-    let (mut app, _rx, _op_rx) = make_test_app_with_channels().await;
-    app.local_settings.tui.terminal_resize_reflow_max_rows = Some(0);
-    app.transcript_cells = vec![Arc::new(AgentMarkdownCell::new(
-        "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda".to_string(),
-        Path::new("/tmp"),
-    ))];
-
-    let without_pet = app.render_transcript_lines_for_reflow(/*width*/ 40);
-    app.chat_widget
-        .set_pet_image_support_for_tests(crate::pets::PetImageSupport::Supported(
-            crate::pets::ImageProtocol::Kitty,
-        ));
-    app.chat_widget
-        .install_test_ambient_pet_for_tests(/*animations_enabled*/ false);
-    let width = app.chat_widget.history_wrap_width(/*width*/ 40);
-    assert!(width < 40);
-    let with_pet = app.render_transcript_lines_for_reflow(width);
-
-    assert!(
-        with_pet.lines.len() > without_pet.lines.len(),
-        "expected pet-enabled transcript reflow to wrap earlier"
-    );
-}
-
-#[tokio::test]
 async fn closing_fullscreen_inline_overlay_restores_history_once() -> Result<()> {
     let (mut app, _rx, _op_rx) = make_test_app_with_channels().await;
     app.transcript_cells = vec![plain_line_cell("Previous conversation")];
@@ -10535,288 +10474,6 @@ fn request_user_input_request(thread_id: ThreadId, turn_id: &str, item_id: &str)
     }
 }
 
-#[tokio::test]
-async fn feedback_submission_stages_logs_cleans_up_and_emits_error_history_cell() -> Result<()> {
-    use base64::Engine;
-    use base64::engine::general_purpose::STANDARD;
-    use std::io::Write;
-    use tracing_subscriber::fmt::writer::MakeWriter;
-
-    let (mut app, mut app_event_rx, _op_rx) = make_test_app_with_channels().await;
-    let (server, requests, proxy) =
-        session_lifecycle_requests::start_recording_remote_app_server(&app.config).await?;
-    let diagnostic = "SQLITE LOG WRITE FAILURE: disk full\n";
-    let expected_logs = format!("{}{diagnostic}", "x".repeat(1024 * 1024 - diagnostic.len()));
-    let mut writer = app.feedback.make_writer().make_writer();
-    writer.write_all(&vec![b'x'; 1024 * 1024])?;
-    writer.write_all(diagnostic.as_bytes())?;
-    for (include_logs, staging_fails) in [(true, false), (false, false), (true, true)] {
-        let home = tempdir()?;
-        let tmp = home.path().join("tmp");
-        if staging_fails {
-            std::fs::write(&tmp, "not a directory")?;
-        }
-        let mut params = background_requests::build_feedback_params(
-            /*origin_thread_id*/ None,
-            Some(PathBuf::from("existing-rollout.jsonl")),
-            FeedbackCategory::Bug,
-            /*reason*/ None,
-            /*turn_id*/ None,
-            include_logs,
-            crate::app_event::FeedbackDestination::OpenAi,
-        );
-        // Reject before network upload, after the client has staged its diagnostics.
-        params.thread_id = Some("invalid-thread-id".into());
-        let error = feedback_upload::deliver_feedback(
-            server.request_handle(),
-            Some(AppServerPath::from_app_server(
-                home.path().display().to_string(),
-            )),
-            params,
-            app.feedback.clone(),
-            crate::app_event::FeedbackDestination::OpenAi,
-        )
-        .await
-        .unwrap_err();
-        assert!(format!("{error:#}").contains("invalid thread id"));
-        let recorded = std::mem::take(&mut *requests.lock().unwrap());
-        let upload = recorded
-            .iter()
-            .find(|r| r.method == "feedback/upload")
-            .unwrap();
-        let upload: FeedbackUploadParams = serde_json::from_value(upload.params.clone().unwrap())?;
-        if include_logs && !staging_fails {
-            let write = recorded
-                .iter()
-                .find(|r| r.method == "fs/writeFile")
-                .unwrap();
-            let write = write.params.as_ref().unwrap();
-            assert_eq!(
-                STANDARD.decode(write["dataBase64"].as_str().unwrap())?,
-                expected_logs.as_bytes()
-            );
-            assert_eq!(
-                upload.extra_log_files,
-                Some(vec![
-                    PathBuf::from("existing-rollout.jsonl"),
-                    PathBuf::from(write["path"].as_str().unwrap())
-                ])
-            );
-            assert_eq!(std::fs::read_dir(&tmp)?.count(), 0);
-        } else if staging_fails {
-            assert_eq!(
-                upload.extra_log_files,
-                Some(vec![PathBuf::from("existing-rollout.jsonl")])
-            );
-            assert!(
-                upload
-                    .reason
-                    .unwrap()
-                    .contains("TUI client logs were omitted")
-            );
-        } else {
-            assert_eq!(recorded.len(), 1);
-            assert_eq!(upload.extra_log_files, None);
-            assert!(!tmp.exists());
-        }
-    }
-    server.shutdown().await?;
-    proxy.await??;
-
-    app.handle_feedback_submitted(
-        /*origin_thread_id*/ None,
-        FeedbackCategory::Bug,
-        /*include_logs*/ true,
-        Err("Failed to upload feedback: boom".to_string()),
-    )
-    .await;
-
-    let cell = match app_event_rx.try_recv() {
-        Ok(AppEvent::InsertHistoryCell(cell)) => cell,
-        other => panic!("expected feedback error history cell, saw {other:?}"),
-    };
-    assert_eq!(
-        lines_to_single_string(&cell.display_lines(/*width*/ 120)),
-        "■ Failed to upload feedback: boom"
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn local_feedback_saves_a_zip_with_only_consented_logs_and_never_uploads() -> Result<()> {
-    use crate::app_event::FeedbackDestination;
-    use crate::app_event::FeedbackReceipt;
-
-    let (mut app, mut events, _op_rx) = make_test_app_with_channels().await;
-    let (server, requests, proxy) =
-        session_lifecycle_requests::start_recording_remote_app_server(&app.config).await?;
-    // A queued local save must also respect the connection active at dispatch.
-    app.submit_feedback(
-        &server,
-        FeedbackCategory::Bug,
-        /*reason*/ None,
-        /*turn_id*/ None,
-        /*include_logs*/ true,
-        FeedbackDestination::LocalZip,
-    );
-    assert!(next_history_message(&mut events).contains("requires a local app server"));
-
-    let home = tempdir()?;
-    let save = |directory: &std::path::Path, include_logs| {
-        let params = background_requests::build_feedback_params(
-            /*origin_thread_id*/ None,
-            Some(directory.join("rollout-not-yet-created.jsonl")),
-            FeedbackCategory::Bug,
-            Some("Review before sharing".into()),
-            /*turn_id*/ None,
-            include_logs,
-            FeedbackDestination::LocalZip,
-        );
-        feedback_upload::deliver_feedback(
-            server.request_handle(),
-            Some(AppServerPath::from_app_server(
-                directory.display().to_string(),
-            )),
-            params,
-            app.feedback.clone(),
-            FeedbackDestination::LocalZip,
-        )
-    };
-    for include_logs in [true, false] {
-        let receipt = save(home.path(), include_logs).await?;
-        let FeedbackReceipt::Saved { path } = receipt else {
-            panic!("expected a saved ZIP");
-        };
-        let path = PathBuf::from(path);
-        assert_eq!(path.parent(), Some(home.path().join("feedback").as_path()));
-        assert_eq!(path.extension().and_then(|ext| ext.to_str()), Some("zip"));
-        let name = path.file_stem().unwrap().to_str().unwrap();
-        let (timestamp, suffix) = name
-            .strip_prefix("codex-diagnostics-")
-            .unwrap()
-            .rsplit_once('-')
-            .unwrap();
-        chrono::NaiveDateTime::parse_from_str(timestamp, "%Y-%m-%dT%H-%M-%SZ")?;
-        assert_eq!(suffix.len(), 8);
-        u32::from_str_radix(suffix, 16)?;
-        assert!(std::fs::read(&path)?.starts_with(b"PK"));
-        let recorded = std::mem::take(&mut *requests.lock().unwrap());
-        let save = recorded
-            .iter()
-            .find(|r| r.method == "feedback/save")
-            .unwrap();
-        let save: codex_app_server_protocol::FeedbackSaveParams =
-            serde_json::from_value(save.params.clone().unwrap())?;
-        assert_eq!(save.feedback.include_logs, include_logs);
-        assert_eq!(
-            recorded.iter().any(|r| r.method == "fs/writeFile"),
-            include_logs
-        );
-        assert!(!recorded.iter().any(|r| r.method == "feedback/upload"));
-    }
-    // A destination this server cannot write must never turn into an upload.
-    let invalid_home = home.path().join("plain-file");
-    std::fs::write(&invalid_home, "not a directory")?;
-    let error = save(&invalid_home, /*include_logs*/ false)
-        .await
-        .unwrap_err();
-    let message = format!("{error:#}");
-    assert!(
-        message.starts_with("Failed to save feedback ZIP: Could not create the feedback directory")
-    );
-    assert!(message.contains("fs/createDirectory"));
-    let recorded = std::mem::take(&mut *requests.lock().unwrap());
-    assert!(!recorded.iter().any(|r| r.method == "feedback/upload"));
-    server.shutdown().await?;
-    proxy.await??;
-    Ok(())
-}
-
-#[tokio::test]
-async fn feedback_saved_receipt_shows_the_full_archive_path() {
-    let (mut app, mut events, _op_rx) = make_test_app_with_channels().await;
-    app.handle_feedback_submitted(
-        /*origin_thread_id*/ None,
-        FeedbackCategory::Bug,
-        /*include_logs*/ false,
-        Ok(crate::app_event::FeedbackReceipt::Saved {
-            path: "/home/dev/.codex/feedback/codex-diagnostics-2026-11-09T23-53-00Z-a1b2c3d4.zip"
-                .into(),
-        }),
-    )
-    .await;
-    insta::assert_snapshot!("feedback_saved_receipt", next_history_message(&mut events));
-}
-
-#[tokio::test]
-async fn feedback_submission_for_inactive_thread_replays_into_origin_thread() {
-    let (mut app, mut app_event_rx, _op_rx) = make_test_app_with_channels().await;
-    let origin_thread_id = ThreadId::new();
-    let active_thread_id = ThreadId::new();
-    let origin_session = test_thread_session(origin_thread_id, test_path_buf("/tmp/origin"));
-    let active_session = test_thread_session(active_thread_id, test_path_buf("/tmp/active"));
-    app.thread_event_channels.insert(
-        origin_thread_id,
-        ThreadEventChannel::new_with_session(
-            THREAD_EVENT_CHANNEL_CAPACITY,
-            origin_session.clone(),
-            Vec::new(),
-        ),
-    );
-    app.thread_event_channels.insert(
-        active_thread_id,
-        ThreadEventChannel::new_with_session(
-            THREAD_EVENT_CHANNEL_CAPACITY,
-            active_session.clone(),
-            Vec::new(),
-        ),
-    );
-    app.activate_thread_channel(active_thread_id).await;
-    app.chat_widget.handle_thread_session(active_session);
-    while app_event_rx.try_recv().is_ok() {}
-
-    app.handle_feedback_submitted(
-        Some(origin_thread_id),
-        FeedbackCategory::Bug,
-        /*include_logs*/ true,
-        Ok(crate::app_event::FeedbackReceipt::Uploaded {
-            thread_id: "uploaded-thread".to_string(),
-        }),
-    )
-    .await;
-
-    assert_matches!(
-        app_event_rx.try_recv(),
-        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
-    );
-
-    let snapshot = {
-        let channel = app
-            .thread_event_channels
-            .get(&origin_thread_id)
-            .expect("origin thread channel should exist");
-        let store = channel.store.lock().await;
-        assert!(matches!(
-            store.buffer.back(),
-            Some(ThreadBufferedEvent::FeedbackSubmission(_))
-        ));
-        store.snapshot()
-    };
-
-    app.replay_thread_snapshot(snapshot, /*resume_restored_queue*/ false);
-
-    let mut rendered_cells = Vec::new();
-    while let Ok(event) = app_event_rx.try_recv() {
-        if let AppEvent::InsertHistoryCell(cell) = event {
-            rendered_cells.push(lines_to_single_string(&cell.display_lines(/*width*/ 120)));
-        }
-    }
-    assert!(rendered_cells.iter().any(|cell| {
-        cell.contains("• Feedback uploaded. Please open an issue using the following URL:")
-            && cell.contains("uploaded-thread")
-    }));
-}
-
 fn next_history_message(events: &mut tokio::sync::mpsc::UnboundedReceiver<AppEvent>) -> String {
     let cell = std::iter::from_fn(|| events.try_recv().ok())
         .find_map(|event| match event {
@@ -10999,14 +10656,11 @@ async fn backtrack_selection_preserves_selected_prompt_and_requests_branch() {
             rollout_path: Some(PathBuf::new()),
         };
         Arc::new(new_session_info(
-            app.chat_widget.config_ref(),
             &app.local_settings,
             app.chat_widget.current_model(),
             &session.model,
             &session,
             is_first,
-            /*tooltip_override*/ None,
-            /*auth_plan*/ None,
         )) as Arc<dyn HistoryCell>
     };
 
@@ -12307,12 +11961,10 @@ async fn replace_chat_widget_reseeds_collab_agent_metadata_for_replay() {
         has_chatgpt_account: app.chat_widget.has_chatgpt_account(),
         has_codex_backend_auth: app.chat_widget.has_codex_backend_auth(),
         model_catalog: app.model_catalog.clone(),
-        feedback: app.feedback.clone(),
         is_first_run: false,
         status_account_display: app.chat_widget.status_account_display().cloned(),
         initial_plan_type: app.chat_widget.current_plan_type(),
         model: Some(app.chat_widget.current_model().to_string()),
-        startup_tooltip_override: None,
         status_line_invalid_items_warned: app.status_line_invalid_items_warned.clone(),
         terminal_title_invalid_items_warned: app.terminal_title_invalid_items_warned.clone(),
         session_telemetry: app.session_telemetry.clone(),

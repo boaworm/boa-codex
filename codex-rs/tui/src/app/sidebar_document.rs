@@ -13,13 +13,13 @@ use crate::keymap::RuntimeKeymap;
 use crate::markdown_render::FileLink;
 use crate::markdown_render::SourceLocation;
 use crate::motion::MotionMode;
-use crate::pets::ImageProtocol;
 use crate::sidebar_image::DocumentContent;
 use crate::sidebar_image::SidebarImage;
 use crate::sidebar_tab_strip::SidebarTab;
 use crate::terminal_hyperlinks::HyperlinkLine;
 use crate::terminal_hyperlinks::ReaderLink;
 use crate::terminal_hyperlinks::visible_lines;
+use crate::terminal_image::ImageProtocol;
 use crate::transcript_view::DocumentPosition;
 use crate::transcript_view::TranscriptView;
 use crate::transcript_view::ViewAction;
@@ -468,7 +468,7 @@ impl App {
     ) -> bool {
         self.conversation_focus_available(tui)
             && self.sidebar_chooser_available()
-            && server.thread_params_mode() != crate::app_server_session::ThreadParamsMode::Cloud
+            && true
             && server.app_server_platform_family() != Some("windows")
             && (server.uses_remote_workspace() || !false)
             && self.current_displayed_thread_id().is_some()
@@ -477,7 +477,7 @@ impl App {
     pub(super) fn refresh_transcript_document_links(&self) {
         crate::markdown_render::preferences::set_document_links(
             self.local_settings.workspace_enabled(&self.config)
-                && self.app_server_target.thread_params_mode() != crate::ThreadParamsMode::Cloud,
+                && true,
         );
     }
 

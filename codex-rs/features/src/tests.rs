@@ -593,7 +593,8 @@ fn remote_control_config_is_ignored() {
     let mut features = Features::with_defaults();
     features.apply_map(&entries);
 
-    assert_eq!(features.enabled(Feature::RemoteControl), false);
+    assert_eq!(feature_for_key("remote_control"), None);
+    assert_eq!(features.legacy_feature_usages().count(), 0);
 }
 
 #[test]

@@ -334,10 +334,15 @@ pub enum ConfigShellToolType {
     Disabled,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash, TS, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, Hash, TS, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ApplyPatchToolType {
+    /// Grammar-constrained `custom` tool: the model sends the raw patch body.
+    #[default]
     Freeform,
+    /// JSON function tool carrying the patch text in one `input` string argument.
+    /// Servers that reject grammar tools (for example vLLM) only accept this shape.
+    Function,
 }
 
 #[derive(

@@ -56,7 +56,6 @@ use crate::bottom_pane::ApprovalRequest;
 use crate::bottom_pane::StatusLineItem;
 use crate::bottom_pane::TerminalTitleItem;
 use crate::chatwidget::AstraModelPickerAction;
-use crate::chatwidget::ConfiguredPetLoadGeneration;
 use crate::chatwidget::ConnectorScopeGeneration;
 use crate::chatwidget::ThreadUsageOutcome;
 use crate::chatwidget::UserMessage;
@@ -68,23 +67,8 @@ use codex_features::Feature;
 use codex_plugin::PluginCapabilitySummary;
 use codex_protocol::config_types::CollaborationModeMask;
 use codex_protocol::models::ActivePermissionProfile;
-use codex_realtime_webrtc::StartedRealtimeWebrtcSession;
 
 use crate::history_cell::HistoryCell;
-
-#[derive(Debug)]
-pub(crate) struct RealtimeWebrtcStartupFailure {
-    pub message: String,
-    pub cause: codex_realtime_webrtc::ConnectionError,
-}
-
-/// Global voice controls always apply to the one call's owner.
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum VoiceControl {
-    Toggle,
-    Stop,
-    Mute,
-}
 
 /// Confirmed server lifecycle operations available from the agents dashboard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -366,20 +350,6 @@ pub(crate) enum AppEvent {
         identity: crate::security_setup::Identity,
         notice: crate::security_setup::Notice,
     },
-    OpenDaemonMenu,
-    RemoteControl(crate::app::remote_control::Action),
-    RemoteControlForBackend {
-        backend_id: crate::backend_id::BackendId,
-        action: crate::app::remote_control::Action,
-    },
-    RemoteControlFinished {
-        backend_id: crate::backend_id::BackendId,
-        result: crate::app::remote_control::Outcome,
-    },
-    ConfirmDaemonRestart,
-    RunDaemonRestart,
-    ConfirmDaemonUpdate(crate::update_action::DaemonUpdateSource),
-    RunDaemonUpdate(crate::update_action::DaemonUpdateSource),
     ReviewMisalignment(Arc<crate::chatwidget::MisalignmentReview>),
     ContinueMisalignment(Arc<crate::chatwidget::MisalignmentReview>),
     CloseMisalignmentReview,
@@ -723,15 +693,6 @@ pub(crate) enum AppEvent {
 
     /// Move an empty conversation to the next connected backend.
     CycleNewConversationBackend,
-
-    /// Show the saved environments for the empty Cloud draft.
-    ChooseCloudEnvironment,
-
-    /// Move the empty Cloud draft to the selected environment.
-    StartCloudConversation {
-        source: ThreadId,
-        saved_environment: Option<codex_app_server_client::SavedEnvironment>,
-    },
 
     /// Continue a provider-locked conversation in a fresh chat using its saved history.
     ContinueProviderChat {
@@ -1110,39 +1071,6 @@ pub(crate) enum AppEvent {
         thread_id: ThreadId,
     },
 
-    /// Persist a pet selection and reload the ambient pet.
-    PetSelected {
-        pet_id: String,
-    },
-
-    /// Persist terminal pets as disabled and remove the ambient pet.
-    PetDisabled,
-
-    /// Start loading the side preview for the pet picker.
-    PetPreviewRequested {
-        pet_id: String,
-    },
-
-    /// Result of loading the side preview for the pet picker.
-    PetPreviewLoaded {
-        request_id: u64,
-        result: Result<crate::pets::AmbientPet, String>,
-    },
-
-    /// Result of loading the selected ambient pet before config persistence.
-    PetSelectionLoaded {
-        request_id: u64,
-        pet_id: String,
-        result: Result<Option<crate::pets::AmbientPet>, String>,
-    },
-
-    /// Result of restoring the configured ambient pet during startup.
-    ConfiguredPetLoaded {
-        generation: ConfiguredPetLoadGeneration,
-        pet_id: String,
-        result: Result<Option<crate::pets::AmbientPet>, String>,
-    },
-
     /// Refresh app connector state and mention bindings.
     RefreshConnectors {
         force_refetch: bool,
@@ -1404,23 +1332,6 @@ pub(crate) enum AppEvent {
     FollowTranscript,
 
     InsertHistoryCell(Box<dyn HistoryCell>),
-    /// FIFO barrier after the completed turn's history insertions.
-    TurnTipReady {
-        thread_id: ThreadId,
-        turn_id: String,
-    },
-
-    /// Move visible completed voice captions into history in one app event.
-    CommitRealtimeTranscriptHistory,
-
-    VoiceControl {
-        thread_id: Option<ThreadId>,
-        control: VoiceControl,
-    },
-    RealtimeConversationStateChanged,
-    RealtimeSessionLockStopped {
-        thread_id: ThreadId,
-    },
     BackgroundVoiceError {
         thread_id: ThreadId,
         message: String,
@@ -1501,32 +1412,6 @@ pub(crate) enum AppEvent {
         action: AstraModelPickerAction,
     },
 
-    /// Result of creating a TUI-owned WebRTC offer for an active thread.
-    RealtimeWebrtcOfferCreated {
-        thread_id: ThreadId,
-        attempt_id: u64,
-        result: Result<StartedRealtimeWebrtcSession, RealtimeWebrtcStartupFailure>,
-    },
-
-    /// Provider negotiation completed for this local voice startup attempt.
-    RealtimeCallCreated {
-        thread_id: ThreadId,
-        attempt_id: u64,
-        result: color_eyre::Result<crate::realtime_call::CreatedCall>,
-    },
-
-    /// Result of establishing the WebRTC connection for an active voice attempt.
-    RealtimeWebrtcConnected {
-        thread_id: ThreadId,
-        attempt_id: u64,
-        result: Result<(), codex_realtime_webrtc::ConnectionError>,
-    },
-
-    /// Stop voice on its original thread after its chat widget is replaced.
-    StopRealtimeConversation {
-        thread_id: ThreadId,
-    },
-
     /// Finish a settings selection after its preceding update events have been applied.
     SettingsSelectionClosed,
     /// Run after any nested settings events emitted while handling the close event.
@@ -1566,33 +1451,7 @@ pub(crate) enum AppEvent {
     /// Show the cyber auto-review notice after the model selection confirmation.
     CyberModelAutoReviewNotice,
 
-    /// Read the owning server preference before showing the voice picker.
-    OpenRealtimeSettings,
-    OpenRealtimeSoundDevices,
-    OpenRealtimeVoices,
-    OpenRealtimeDevicePicker {
-        kind: codex_realtime_webrtc::AudioDeviceKind,
-    },
-    OpenRealtimeInputChannels {
-        device: codex_realtime_webrtc::AudioDevice,
-    },
-    RealtimeDevicesListed {
-        origin: Option<ThreadId>,
-        kind: codex_realtime_webrtc::AudioDeviceKind,
-        result: Result<Vec<codex_realtime_webrtc::AudioDevice>, String>,
-    },
-    PersistRealtimeDevice {
-        kind: codex_realtime_webrtc::AudioDeviceKind,
-        name: Option<String>,
-    },
-    PersistRealtimeInputChannel {
-        channel: Option<codex_config::config_toml::MicrophoneChannels>,
-    },
 
-    /// Save the voice for subsequent conversations through the app server.
-    PersistRealtimeVoiceSelection {
-        voice: codex_protocol::protocol::RealtimeVoice,
-    },
 
     /// Toggle the service tier staged for the next Cloud submission.
     ToggleCloudServiceTier {
@@ -1868,37 +1727,6 @@ pub(crate) enum AppEvent {
         crate::bottom_pane::user_verification::UserVerificationRequest,
     ),
 
-    /// Open feedback for the active connection.
-    OpenFeedback,
-
-    /// Open the feedback note entry overlay after the user selects a category.
-    OpenFeedbackNote {
-        category: FeedbackCategory,
-        include_logs: bool,
-    },
-
-    /// Open the attachment consent popup for feedback after selecting a category.
-    OpenFeedbackConsent {
-        category: FeedbackCategory,
-    },
-
-    /// Submit feedback for the current thread via the app-server feedback RPC.
-    SubmitFeedback {
-        category: FeedbackCategory,
-        reason: Option<String>,
-        turn_id: Option<String>,
-        include_logs: bool,
-        destination: FeedbackDestination,
-    },
-
-    /// Delivery result for the thread that requested feedback.
-    FeedbackSubmitted {
-        origin_thread_id: Option<ThreadId>,
-        category: FeedbackCategory,
-        include_logs: bool,
-        result: Result<FeedbackReceipt, String>,
-    },
-
     /// Launch the external editor after a normal draw has completed.
     LaunchExternalEditor,
 
@@ -2087,25 +1915,6 @@ pub(crate) enum RunningTaskExitAction {
     CancelTask,
     RunInBackground,
     Exit,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FeedbackCategory {
-    BadResult,
-    GoodResult,
-    Bug,
-    SafetyCheck,
-    Other,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FeedbackDestination {
-    LocalZip,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum FeedbackReceipt {
-    Saved { path: String },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

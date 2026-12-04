@@ -3,7 +3,3 @@
 //! Existing configuration, daemon, or authentication state keeps the composer visible.
 
 
-
-#[cfg(test)]
-#[path = "startup_preflight_tests.rs"]
-mod tests;

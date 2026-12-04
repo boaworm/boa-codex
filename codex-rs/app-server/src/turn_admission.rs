@@ -35,32 +35,8 @@ impl Default for TurnAdmission {
 }
 
 pub(crate) struct TurnPermit(TurnAdmission);
-pub(crate) struct TurnAdmissionPause(TurnAdmission);
 
 impl TurnAdmission {
-    pub(crate) async fn pause(&self) -> Result<TurnAdmissionPause, JSONRPCErrorError> {
-        let mut active = self.subscribe_active();
-        {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if state.closed || state.paused {
-                return Err(invalid_request("Runtime changes are already paused"));
-            }
-            state.paused = true;
-        }
-        let pause = TurnAdmissionPause(self.clone());
-        tokio::time::timeout(
-            std::time::Duration::from_secs(/*secs*/ 10),
-            active.wait_for(|active| *active == 0),
-        )
-        .await
-        .map_err(|_| invalid_request("Work is still starting; retry the workspace switch"))?
-        .map_err(|_| invalid_request("Turn admission is unavailable"))?;
-        Ok(pause)
-    }
-
     pub(crate) fn begin_drain(&self) {
         self.state
             .lock()
@@ -90,20 +66,6 @@ impl TurnAdmission {
         state.active += 1;
         self.active_tx.send_replace(state.active);
         Ok(TurnPermit(self.clone()))
-    }
-}
-
-impl Drop for TurnAdmissionPause {
-    fn drop(&mut self) {
-        let mut state = self
-            .0
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.paused = false;
-        if !state.closed {
-            self.0.resumed_tx.send_replace(());
-        }
     }
 }
 

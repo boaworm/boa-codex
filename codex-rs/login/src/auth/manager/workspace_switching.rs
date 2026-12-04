@@ -27,6 +27,7 @@ impl std::fmt::Debug for WorkspaceSwitch {
 }
 
 /// Binds a browser callback to the managed login that requested the workspace.
+#[allow(dead_code)] // fields were read by the removed login flows
 #[derive(Clone)]
 pub struct WorkspaceLogin {
     storage: Arc<dyn AuthStorageBackend>,
@@ -43,31 +44,6 @@ impl std::fmt::Debug for WorkspaceLogin {
 }
 
 impl WorkspaceLogin {
-    pub(crate) fn save(&self, mut updated: AuthDotJson) -> io::Result<()> {
-        let previous = self
-            .original
-            .tokens
-            .as_ref()
-            .ok_or_else(|| io::Error::other("Missing managed login"))?;
-        let tokens = updated
-            .tokens
-            .as_mut()
-            .ok_or_else(|| io::Error::other("Missing sign-in credentials"))?;
-        let access = parse_chatgpt_jwt_claims(&tokens.access_token).map_err(io::Error::other)?;
-        if previous.id_token.chatgpt_user_id.is_none()
-            || tokens.id_token.chatgpt_user_id != previous.id_token.chatgpt_user_id
-            || access.chatgpt_user_id != previous.id_token.chatgpt_user_id
-            || tokens.account_id.as_deref() != Some(&self.workspace_id)
-            || access.chatgpt_account_id != tokens.account_id
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "Sign-in returned a different user or workspace",
-            ));
-        }
-        tokens.login_owner_id.clone_from(&previous.login_owner_id);
-        replace_if_current(self.storage.as_ref(), &self.original, &updated)
-    }
 }
 
 impl CodexAuth {

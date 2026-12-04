@@ -401,7 +401,8 @@ impl ExecApprovalRequestEvent {
             return vec![ReviewDecision::Approved, ReviewDecision::Abort];
         }
 
-        let mut decisions = vec![ReviewDecision::Approved];
+        // Local patch (M1.7): offer "don't ask again for this session" for plain commands.
+        let mut decisions = vec![ReviewDecision::Approved, ReviewDecision::ApprovedForSession];
         if let Some(prefix) = proposed_execpolicy_amendment {
             decisions.push(ReviewDecision::ApprovedExecpolicyAmendment {
                 proposed_execpolicy_amendment: prefix.clone(),

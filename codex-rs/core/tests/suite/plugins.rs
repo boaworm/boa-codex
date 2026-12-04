@@ -1719,7 +1719,7 @@ enabled = true
         let expected_auth_mode = match fixture.target_auth {
             TargetAuth::Chatgpt => Some(AuthMode::Chatgpt),
             TargetAuth::ApiKey => {
-                codex_login::login_with_api_key(
+                codex_login::auth::login_with_api_key(
                     codex_home.path(),
                     "test-api-key",
                     codex_login::AuthCredentialsStoreMode::File,
@@ -1729,7 +1729,7 @@ enabled = true
                 Some(AuthMode::ApiKey)
             }
             TargetAuth::BedrockApiKey => {
-                codex_login::login_with_bedrock_api_key(
+                codex_login::auth::login_with_bedrock_api_key(
                     codex_home.path(),
                     "test-bedrock-api-key",
                     "us-east-1",

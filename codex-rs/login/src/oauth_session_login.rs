@@ -44,6 +44,7 @@ pub(super) struct OAuthSessionStatusSnapshot {
 }
 
 /// A credential status change scoped to the configured OAuth account.
+#[allow(dead_code)] // fields were read by the removed login flows
 #[derive(Clone, Debug)]
 pub struct OAuthSessionStatusChange {
     pub config: OAuthSessionConfig,
@@ -106,16 +107,6 @@ impl OAuthLoginControl {
     pub fn allow_automatic_login(&self) {
         self.explicit_login.store(/*val*/ false, Ordering::Relaxed);
     }
-}
-
-/// Subscribes to gateway status changes for this home and network configuration.
-/// The subscription also covers managers created after configuration changes.
-pub fn subscribe_oauth_session_status(
-    runtime: &crate::AuthRuntimeConfig,
-) -> broadcast::Receiver<OAuthSessionStatusChange> {
-    OAuthLoginControl::for_runtime(runtime)
-        .status_tx
-        .subscribe()
 }
 
 pub(super) fn status_sender_for_host(

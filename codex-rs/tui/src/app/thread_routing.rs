@@ -577,18 +577,6 @@ impl App {
         op: AppCommand,
     ) -> Result<()> {
         let Some(thread_id) = self.active_thread_id else {
-            if let AppCommand::RealtimeConversationSpeech { delivery_id, .. } = &op {
-                self.chat_widget
-                    .restore_undelivered_realtime_speech(*delivery_id);
-            }
-            if let AppCommand::RealtimeConversationStart { thread_id, .. }
-            | AppCommand::RealtimeConversationStop { thread_id } = &op
-                && self.chat_widget.thread_id() == Some(*thread_id)
-            {
-                self.chat_widget
-                    .record_realtime_failure(crate::chatwidget::RealtimeFailureCause::LocalRequest);
-                self.chat_widget.reset_realtime_conversation();
-            }
             self.chat_widget
                 .add_error_message("No active thread is available.".to_string());
             return Ok(());
@@ -604,28 +592,12 @@ impl App {
         op: AppCommand,
     ) -> Result<()> {
         if self.thread_unavailable(thread_id) {
-            if let AppCommand::RealtimeConversationSpeech { delivery_id, .. } = &op {
-                self.chat_widget
-                    .restore_undelivered_realtime_speech(*delivery_id);
-            }
-            if let AppCommand::RealtimeConversationStart { thread_id, .. }
-            | AppCommand::RealtimeConversationStop { thread_id } = &op
-                && self.chat_widget.thread_id() == Some(*thread_id)
-            {
-                self.chat_widget
-                    .record_realtime_failure(crate::chatwidget::RealtimeFailureCause::LocalRequest);
-                self.chat_widget.reset_realtime_conversation();
-            }
             self.chat_widget.add_error_message(
                 "This conversation is read-only or unavailable; no operation was sent.".into(),
             );
             return Ok(());
         }
         if self.chat_widget.rejects_misalignment_policy_op(&op) {
-            if let AppCommand::RealtimeConversationSpeech { delivery_id, .. } = &op {
-                self.chat_widget
-                    .restore_undelivered_realtime_speech(*delivery_id);
-            }
             return Ok(());
         }
 
@@ -903,80 +875,8 @@ impl App {
                     .await?;
                 Ok(true)
             }
-            AppCommand::RealtimeConversationStart {
-                thread_id: realtime_thread_id,
-                attempt_id,
-                offer_sdp,
-            } => {
-                let attempt_id = *attempt_id;
-                if *realtime_thread_id != thread_id
-                    || !self
-                        .chat_widget
-                        .is_starting_realtime_attempt(thread_id, attempt_id)
-                {
-                    return Ok(true);
-                }
-                let registration = self.chat_widget.begin_call_negotiation();
-                let mut server = app_server.request_view();
-                let config = self.config.clone();
-                let cwd = self.chat_widget.config_ref().cwd.clone();
-                let offer = String::from(offer_sdp.clone());
-                let tx = self.app_event_tx.clone();
-                tokio::spawn(async move {
-                    let create = async {
-                        let voice = Self::effective_realtime_voice(&server, &cwd).await?;
-                        let thread = server
-                            .thread_read(thread_id, /*include_turns*/ false)
-                            .await?;
-                        crate::realtime_call::create(&config, &thread, offer, voice).await
-                    };
-                    if let Ok(result) = futures::future::Abortable::new(create, registration).await
-                    {
-                        tx.send(AppEvent::RealtimeCallCreated {
-                            thread_id,
-                            attempt_id,
-                            result,
-                        });
-                    }
-                });
-                Ok(true)
-            }
-            AppCommand::RealtimeConversationStop {
-                thread_id: realtime_thread_id,
-            } => {
-                app_server.thread_realtime_stop(*realtime_thread_id).await?;
-                Ok(true)
-            }
-            AppCommand::RealtimeConversationSpeech {
-                thread_id: realtime_thread_id,
-                attempt_id,
-                input_generation,
-                delivery_id,
-                text,
-            } => {
-                if !self.chat_widget.has_pending_realtime_speech(*delivery_id) {
-                    return Ok(true);
-                }
-                if *realtime_thread_id != thread_id
-                    || !self.chat_widget.is_current_realtime_attempt(
-                        *realtime_thread_id,
-                        *attempt_id,
-                        *input_generation,
-                    )
-                {
-                    self.chat_widget
-                        .restore_undelivered_realtime_speech(*delivery_id);
-                    return Ok(true);
-                }
-                app_server
-                    .thread_realtime_append_speech(*realtime_thread_id, text.as_str().to_owned())
-                    .await?;
-                self.chat_widget.accept_realtime_speech(*delivery_id);
-                Ok(true)
-            }
             AppCommand::RunUserShellCommand { command } => {
-                if app_server.thread_params_mode()
-                    == crate::app_server_session::ThreadParamsMode::Cloud
+                if false
                 {
                     self.chat_widget.reject_user_shell_command(
                         "Shell commands starting with ! are unavailable in Cloud conversations."
@@ -1686,7 +1586,6 @@ impl App {
         self.chat_widget.replay_backend_thread_turns(
             turns,
             ReplayKind::ResumeInitialMessages,
-            &self.app_server_target,
         );
         if should_buffer_initial_replay {
             self.app_event_tx
@@ -1712,9 +1611,6 @@ impl App {
                 ThreadBufferedEvent::HistoryEntryResponse(event) => {
                     self.enqueue_thread_history_entry_response(thread_id, event)
                         .await?;
-                }
-                ThreadBufferedEvent::FeedbackSubmission(event) => {
-                    self.enqueue_thread_feedback_event(thread_id, event).await;
                 }
             }
         }
@@ -2000,7 +1896,6 @@ impl App {
             self.chat_widget.replay_backend_thread_turns(
                 snapshot.turns,
                 ReplayKind::ThreadSnapshot,
-                &self.app_server_target,
             );
         }
         for (event, changes) in snapshot.events.into_iter().zip(request_changes) {
@@ -2151,13 +2046,8 @@ impl App {
         match event {
             ThreadBufferedEvent::Notification(notification) => {
                 self.cache_collab_receiver_threads_for_notification(notification.as_ref());
-                let tip_ready = self.turn_tips.observe(&notification, Instant::now());
                 self.chat_widget
                     .handle_server_notification(*notification, /*replay_kind*/ None);
-                // History cells queued by completion must be applied before anchoring its tip.
-                if let Some(event) = tip_ready {
-                    self.app_event_tx.send(event);
-                }
             }
             ThreadBufferedEvent::Request(request) => {
                 if self
@@ -2179,9 +2069,6 @@ impl App {
             ThreadBufferedEvent::HistoryEntryResponse(event) => {
                 self.chat_widget.handle_history_entry_response(event);
             }
-            ThreadBufferedEvent::FeedbackSubmission(event) => {
-                self.handle_feedback_thread_event(event);
-            }
         }
         if needs_refresh {
             self.refresh_status_line();
@@ -2189,7 +2076,6 @@ impl App {
     }
 
     pub(super) fn handle_thread_event_replay(&mut self, event: ThreadBufferedEvent) {
-        self.turn_tips.dismiss();
         match event {
             ThreadBufferedEvent::Notification(notification) => self
                 .chat_widget
@@ -2208,9 +2094,6 @@ impl App {
             }
             ThreadBufferedEvent::HistoryEntryResponse(event) => {
                 self.chat_widget.handle_history_entry_response(event)
-            }
-            ThreadBufferedEvent::FeedbackSubmission(event) => {
-                self.handle_feedback_thread_event(event);
             }
         }
     }

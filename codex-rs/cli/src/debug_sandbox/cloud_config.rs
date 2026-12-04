@@ -1,8 +1,6 @@
 use codex_app_server::in_process::EmbeddedNetworkPolicy;
-use codex_cloud_config::chatgpt_config_bundle_loader_for_storage;
 use codex_config::CloudConfigBundleLoader;
 use codex_config::ConfigLoadOptions;
-use codex_core::config::bootstrap_auth_config;
 use codex_core::config::load_config_toml_with_layer_stack;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use toml::Value as TomlValue;
@@ -30,8 +28,8 @@ pub(super) async fn bootstrap_cloud_config_bundle(
         Some(cwd) => AbsolutePathBuf::relative_to_current_dir(cwd)?,
         None => AbsolutePathBuf::current_dir()?,
     };
-    let network_policy = EmbeddedNetworkPolicy::load(&options.loader_overrides).await;
-    let bootstrap_config = load_config_toml_with_layer_stack(
+    let _network_policy = EmbeddedNetworkPolicy::load(&options.loader_overrides).await;
+    let _bootstrap_config = load_config_toml_with_layer_stack(
         codex_home.as_path(),
         Some(&cwd),
         cli_overrides.to_vec(),
@@ -42,14 +40,7 @@ pub(super) async fn bootstrap_cloud_config_bundle(
         },
     )
     .await?;
-    Ok(chatgpt_config_bundle_loader_for_storage(
-        network_policy.bind_bootstrap_auth(bootstrap_auth_config(
-            codex_home.as_path(),
-            &bootstrap_config,
-        )?),
-        /*enable_codex_api_key_env*/ false,
-    )
-    .await?)
+    Ok(CloudConfigBundleLoader::default())
 }
 
 #[cfg(test)]

@@ -184,11 +184,6 @@ pub(crate) struct ChatKeymap {
 }
 
 impl ChatKeymap {
-    pub(crate) fn voice_mute_hint(&self) -> Option<ShortcutHint> {
-        let action = keymap_action_id("chat", "toggle_voice_mute")?;
-        self.chord_hints
-            .primary_hint(action, &self.toggle_voice_mute)
-    }
 }
 
 /// Composer-level keybindings validated in the second app-scope conflict pass.

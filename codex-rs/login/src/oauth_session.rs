@@ -44,12 +44,9 @@ mod token;
 
 pub use crate::oauth::OAuthDeviceCodePrompt;
 pub use codex_model_provider_info::OAuthSessionConfig;
-pub use login::OAuthLoginAttempt;
 pub use login::OAuthLoginControl;
 pub use login::OAuthSessionStatus;
 pub use login::OAuthSessionStatusChange;
-pub use login::subscribe_oauth_session_status;
-pub use request::OAuthRequestCredentials;
 pub use request::OAuthSessionRequest;
 
 use callback::CallbackListener;

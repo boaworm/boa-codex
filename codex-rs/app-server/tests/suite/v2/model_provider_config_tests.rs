@@ -93,7 +93,9 @@ async fn create_and_patch_gateway_providers_without_changing_the_default() -> Re
             .find(|p| p["id"] == "team-gateway"),
         Some(&expected)
     );
-    assert_eq!(after["defaultProviderId"], "openai");
+    // Local patch (M1.10 item 6): with no `boa-config.json` endpoint and no `model_provider`
+    // key there is no default to report; the app-server binary under test has no built-in.
+    assert_eq!(after["defaultProviderId"], "");
     let persisted: Value = toml::from_str(&before)?;
     assert_eq!(
         persisted["model_providers"]["team-gateway"],
@@ -162,7 +164,10 @@ async fn custom_provider_edits_preserve_other_fields_and_respect_policy() -> Res
             json!({"name": "Renamed"}),
             "configValidationError",
         ),
-        ("ollama", json!({}), "configValidationError"),
+        // Local patch (M1.10 item 6): `ollama` is only a provider when `boa-config.json`
+        // lists it, so here it is simply an unknown id.
+        ("ollama", json!({}), "configPathNotFound"),
+        // Retired built-in ids stay rejected even though no `[model_providers.gcp]` exists.
         ("gcp", json!({}), "configValidationError"),
     ] {
         patch["type"] = json!("customGateway");
@@ -199,8 +204,12 @@ async fn custom_provider_writes_reject_builtin_auth_names_and_preserve_existing_
     let config_path = home.path().join("config.toml");
     let ids = [r"team\gpu", "corp.gateway", r#"team"gpu"#];
     let mut providers = json!({});
+    // Local patch (M1.10 item 6): a stored provider can no longer carry a reserved name —
+    // config loading rejects it — so the blocks start out plainly named and the test checks
+    // that the RPC will not move them onto a reserved name.
     for id in ids {
-        providers[id] = json!({"name":"Amazon Bedrock", "base_url":"https://old.example.test"});
+        providers[id] =
+            json!({"name":"Legacy gateway", "base_url":"https://user:password@old.example.test"});
     }
     std::fs::write(
         &config_path,
@@ -221,7 +230,10 @@ async fn custom_provider_writes_reject_builtin_auth_names_and_preserve_existing_
         ),
         (Some(ids[0]), json!({"name": "Amazon Bedrock Runtime"})),
         (Some(ids[0]), json!({"name": "Google Cloud Vertex AI"})),
-        (Some(ids[0]), json!({"baseUrl": new_url})),
+        // Local patch (M1.10 item 6): the dropped case here renamed a provider whose stored
+        // name was reserved, so an omitted `name` inherited built-in authentication. A stored
+        // name can no longer be reserved, and this case keeps the remaining guard: a provider
+        // with credentials in its base URL may not have its envKey rewritten.
         (Some(ids[0]), json!({"name":"Renamed", "envKey":null})),
     ] {
         settings["type"] = json!("customGateway");
@@ -254,114 +266,5 @@ async fn custom_provider_writes_reject_builtin_auth_names_and_preserve_existing_
     }
     let saved: Value = toml::from_str(&std::fs::read_to_string(config_path)?)?;
     assert_eq!(saved["model_providers"], providers);
-    Ok(())
-}
-
-#[tokio::test]
-async fn builtin_provider_patches_preserve_auth_and_do_not_select_or_authenticate() -> Result<()> {
-    let home = TempDir::new()?;
-    let config_path = home.path().join("config.toml");
-    std::fs::write(
-        home.path().join("requirements.toml"),
-        "model_provider = 'openai'\n",
-    )?;
-    let mut server = TestAppServer::builder()
-        .with_codex_home(home.path())
-        .with_env_overrides(CLEARED_AUTH_ENV)
-        .build_initialized()
-        .await?;
-    let credential_file = home.path().join("missing-credentials.json");
-    for mut settings in [
-        json!({"type":"bedrock", "providerId":"amazon-bedrock", "profile":"work", "region":"us-east-1"}),
-        json!({"type":"bedrock", "providerId":"amazon-bedrock-runtime", "profile":null, "region":"us-west-2"}),
-        json!({"type":"gcp", "providerId":"gcp", "projectId":"test-project", "location":"global", "credentialFile":credential_file}),
-    ] {
-        let params = serde_json::from_value(json!({"settings":settings}))?;
-        let saved: Value = server
-            .request(|request_id| ClientRequest::ModelProviderConfigWrite { request_id, params })
-            .await?;
-        let id = settings
-            .as_object_mut()
-            .unwrap()
-            .remove("providerId")
-            .unwrap();
-        assert_eq!(saved["provider"]["id"], id);
-        assert_eq!(saved["provider"]["settings"], settings);
-    }
-    let refresh = json!({"command":"aws", "args":["sso", "login"]});
-    let export = json!({"command":"unused-credential-command", "args":["test-only"]});
-    let mut configured: Value = toml::from_str(&std::fs::read_to_string(&config_path)?)?;
-    configured["model_providers"]["amazon-bedrock"]["aws"]["auth_refresh"] = refresh.clone();
-    configured["model_providers"]["amazon-bedrock-runtime"]["aws"]["credential_export"] =
-        export.clone();
-    std::fs::write(&config_path, toml::to_string(&configured)?)?;
-    for settings in [
-        json!({"type":"bedrock", "providerId":"amazon-bedrock", "region":null}),
-        json!({"type":"bedrock", "providerId":"amazon-bedrock-runtime", "region":"eu-west-1"}),
-        json!({"type":"gcp", "providerId":"gcp", "location":"us-central1", "credentialFile":null}),
-        json!({"type":"gcp", "providerId":"gcp"}),
-    ] {
-        let params = serde_json::from_value(json!({"settings":settings}))?;
-        let saved: Value = server
-            .request(|request_id| ClientRequest::ModelProviderConfigWrite { request_id, params })
-            .await?;
-        assert_eq!(saved["provider"]["id"], settings["providerId"]);
-    }
-    let list: Value = server
-        .request(|request_id| ClientRequest::ModelProviderList {
-            request_id,
-            params: Default::default(),
-        })
-        .await?;
-    assert_eq!(list["defaultProviderId"], "openai");
-    assert_eq!(list["canChangeDefault"], false);
-    let before_rejections = std::fs::read_to_string(&config_path)?;
-    let actual: Value = toml::from_str(&before_rejections)?;
-    assert_eq!(
-        actual,
-        json!({"model_providers": {
-            "amazon-bedrock": {"aws":{"profile":"work", "auth_refresh":refresh}},
-            "amazon-bedrock-runtime": {"aws":{"region":"eu-west-1", "credential_export":export}},
-            "gcp":{"project_id":"test-project", "location":"us-central1"}
-        }})
-    );
-    for settings in [
-        json!({"type":"bedrock", "providerId":"amazon-bedrock-runtime", "profile":"conflicts-with-command", "region":"must-not-save"}),
-        json!({"type":"gcp", "providerId":"gcp", "credentialFile":"relative/path", "location":"must-not-save"}),
-    ] {
-        let write = server
-            .send_request(
-                "modelProvider/config/write",
-                Some(json!({"settings":settings})),
-            )
-            .await?;
-        let error = server
-            .read_stream_until_error_message(RequestId::Integer(write))
-            .await?;
-        assert_eq!(
-            error.error.data,
-            Some(json!({"config_write_error_code":"configValidationError"}))
-        );
-        assert_eq!(std::fs::read_to_string(&config_path)?, before_rejections);
-    }
-    for settings in [
-        json!({"type":"bedrock", "providerId":"gcp", "region":"must-not-save"}),
-        json!({"type":"gcp", "providerId":"amazon-bedrock", "location":"must-not-save"}),
-        json!({"type":"bedrock", "providerId":"amazon-bedrock", "envKey":"UNSUPPORTED"}),
-        json!({"type":"gcp", "providerId":"gcp", "profile":"wrong-provider-field"}),
-        json!({"type":"gcp", "location":"missing-id"}),
-    ] {
-        let write = server
-            .send_request(
-                "modelProvider/config/write",
-                Some(json!({"settings":settings})),
-            )
-            .await?;
-        let error = server
-            .read_stream_until_error_message(RequestId::Integer(write))
-            .await?;
-        assert_eq!(error.error.code, -32600);
-    }
-    assert_eq!(std::fs::read_to_string(&config_path)?, before_rejections);
     Ok(())
 }

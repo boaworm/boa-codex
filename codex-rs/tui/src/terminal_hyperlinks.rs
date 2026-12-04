@@ -1047,6 +1047,9 @@ pub(crate) fn mark_url_hyperlink(buf: &mut Buffer, area: Rect, destination: &str
     });
 }
 
+/// Exercised only by rendered-cell tests: production marks links with `mark_url_hyperlink`,
+/// which also requires the link color. This looser matcher covers the shared marking helper.
+#[cfg(test)]
 pub(crate) fn mark_underlined_hyperlink(buf: &mut Buffer, area: Rect, destination: &str) {
     mark_matching_cells(buf, area, destination, |cell| {
         cell.modifier.contains(Modifier::UNDERLINED)

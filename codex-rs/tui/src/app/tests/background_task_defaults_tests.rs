@@ -743,7 +743,6 @@ async fn command_center_new_preserves_only_selected_server_profiles() -> Result<
             /*session_start_source*/ None,
             /*remote_cwd_override*/ None,
             Some(&selection),
-            /*host_project_cwd*/ None,
         )
         .await?;
     app.enqueue_primary_thread_session(started.session, started.turns)

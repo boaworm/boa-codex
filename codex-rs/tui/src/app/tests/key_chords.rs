@@ -101,14 +101,6 @@ async fn empty_thread_backend_chord_preserves_draft_until_first_submission() -> 
     ");
 
     assert_eq!(app.route_key_chord_event(&mut tui, ctrl('x')), None);
-    let key = app
-        .route_key_chord_event(&mut tui, KeyCode::Char('e').into())
-        .expect("environment chord dispatch");
-    app.chat_widget.handle_key_event(key);
-    assert!(
-        std::iter::from_fn(|| events.try_recv().ok())
-            .any(|event| matches!(event, AppEvent::ChooseCloudEnvironment))
-    );
     assert_eq!(app.chat_widget.composer_text_with_pending(), "first draft");
 
     // Cursor movement remains available while the backend selector is visible.

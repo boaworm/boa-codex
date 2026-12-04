@@ -3,6 +3,7 @@
 //! Lightweight validation runs before acquiring the terminal. Once the draft is visible, slow
 //! configuration and app-server initialization remain responsive to safe local editing.
 
+use codex_config::CloudConfigBundleLoader;
 use super::*;
 use codex_terminal_detection::Multiplexer;
 use codex_terminal_detection::TerminalName;
@@ -53,7 +54,6 @@ pub(super) async fn run_main_inner(
         .take_auto_review_config_overrides(&mut cli.config_overrides);
 
     // Map the legacy --search flag to the canonical web_search mode.
-    let overrides_before_search = cli.config_overrides.raw_overrides.len();
     if cli.web_search {
         cli.config_overrides
             .raw_overrides
@@ -202,22 +202,10 @@ pub(super) async fn run_main_inner(
         .await;
     }
 
-    let mut daemon_exclusion = daemon_startup::exclusion(
-        &cli,
-        &cli_kv_overrides,
-        &launch_loader_overrides,
-        workload_identity_selected,
-        std::env::var_os(codex_exec_server::CODEX_EXEC_SERVER_URL_ENV_VAR).as_deref(),
-    );
-    let reuse_implicit_local_daemon = daemon_exclusion.is_none();
-    let search_forces_embedded = cli.web_search
-        && daemon_startup::config_exclusion(
-            &cli_kv_overrides[..overrides_before_search],
-            &launch_loader_overrides,
-            strict_config,
-            cli.bypass_hook_trust,
-        )
-        .is_none();
+    // Local patch: there is no background daemon; the app-server always runs embedded.
+    let daemon_exclusion: Option<&'static str> = Some("--no-daemon");
+    let reuse_implicit_local_daemon = false;
+    let search_forces_embedded = false;
     let initial_screen = if cli.resume_picker || cli.fork_picker || cli.agents_overview {
         startup_draft::StartupDraftInitialScreen::SessionPicker
     } else {
@@ -284,20 +272,6 @@ pub(super) async fn run_main_inner(
             err
         }
     })?;
-    if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
-        codex_cloud_config::ensure_config_server_login(
-            embedded_network_policy.bind_bootstrap_auth(bootstrap_auth_config(
-                &codex_home,
-                &presentation.bootstrap_config,
-            )?),
-            presentation
-                .bootstrap_config
-                .config_layer_stack
-                .requirements_toml(),
-            codex_cloud_config::ConfigServerLoginMethod::Browser,
-        )
-        .await?;
-    }
     // Keep normal terminal signals available until local configuration is ready. Once raw
     // mode begins, StartupDraft immediately takes ownership of input.
     let (initialized_terminal, terminal_restore_guard) = tokio::task::spawn_blocking(|| {
@@ -338,14 +312,13 @@ pub(super) async fn run_main_inner(
     } else {
         explicit_local_daemon_socket
     };
-    let mut app_server_target = app_server_target_for_launch(
+    let app_server_target = app_server_target_for_launch(
         explicit_remote_endpoint,
         default_daemon,
         reuse_implicit_local_daemon,
         workload_identity_selected,
         std::env::var_os(codex_exec_server::CODEX_EXEC_SERVER_URL_ENV_VAR).as_deref(),
     )?;
-    let cloud_preview_available = app_server_target.uses_embedded_network_policy();
     let remote_cwd_override = cli
         .cwd
         .clone()
@@ -512,15 +485,7 @@ pub(super) async fn run_main_inner(
     let mut cloud_config_bundle = if workload_identity_selected {
         cloud_config_bundle
     } else {
-        startup_draft
-            .run_until(managed_config_bundle_loader_for_storage(
-                embedded_network_policy.bind_bootstrap_auth(
-                    app_server_target.auth_config_for_cloud_loader(config.auth_config()),
-                ),
-                config.config_layer_stack.requirements_toml(),
-                /*enable_codex_api_key_env*/ false,
-            ))
-            .await??
+        CloudConfigBundleLoader::default()
     };
     let managed_worktree = if cli.shared.worktree {
         let (destination, bundle, worktree) = startup_draft
@@ -551,96 +516,9 @@ pub(super) async fn run_main_inner(
     } else {
         None
     };
-    let auto_start_daemon = cfg!(unix)
-        && (cli.agents_overview || config.features.enabled(Feature::DaemonAutoStart))
-        && implicit_connection
-        && !cli.no_daemon
-        && !app_server_target.uses_remote_workspace();
-    if auto_start_daemon
-        && daemon_exclusion.is_none()
-        && [Feature::GcpSetupWizard, Feature::GatewaySetupWizard]
-            .into_iter()
-            .any(|feature| {
-                should_show_provider_setup_wizard(
-                    LoginStatus::NotAuthenticated,
-                    config.model_provider.requires_openai_auth,
-                    &config,
-                    &AppServerTarget::Embedded,
-                    feature,
-                )
-            })
-        && startup_draft
-            .run_until(
-                config
-                    .auth_config()
-                    .load_auth(/*enable_codex_api_key_env*/ false),
-            )
-            .await?
-            .ok()
-            .flatten()
-            .is_none()
-    {
-        // These wizards use credentials from the launch environment and rebuild the
-        // embedded server with the selected provider after onboarding.
-        daemon_exclusion = Some(if config.features.enabled(Feature::GcpSetupWizard) {
-            "GCP sign-in"
-        } else {
-            daemon_startup::GATEWAY_SIGN_IN_EXCLUSION
-        });
-        app_server_target = AppServerTarget::Embedded;
-    }
-    if auto_start_daemon
-        && daemon_exclusion.is_none()
-        && matches!(&app_server_target, AppServerTarget::Embedded)
-        && daemon_startup::uses_wsl_drvfs(&codex_home)
-    {
-        daemon_exclusion = Some(daemon_startup::WSL_DRVFS_EXCLUSION);
-    }
-    let mut managed_daemon = false;
-    if auto_start_daemon && daemon_exclusion.is_none() {
-        let output = startup_draft
-            .run_until(async {
-                // Daemon startup needs no terminal input. Keep the composer visible and
-                // responsive while it checks the running server or prepares an installation.
-                // Preserve saved daemon settings until any mismatch is confirmed in recovery.
-                let result =
-                    codex_app_server_daemon::start_with_features_classified(&Default::default())
-                        .await;
-                daemon_telemetry::record_start(&config, &result).await;
-                match result.map_err(|err| err.error) {
-                    Ok(output) => Ok(Some(output)),
-                    Err(err) => Err(std::io::Error::other(format!(
-                        "{err:#}\n{}",
-                        daemon_startup::FAILURE_HINT
-                    ))),
-                }
-            })
-            .await??;
-        if let Some(output) = output {
-            managed_daemon = output.backend.is_some();
-            app_server_target = AppServerTarget::LocalDaemon {
-                endpoint: RemoteAppServerEndpoint::UnixSocket {
-                    socket_path: AbsolutePathBuf::from_absolute_path_checked(output.socket_path)?,
-                },
-                allow_embedded_fallback: false,
-            };
-        } else {
-            app_server_target = AppServerTarget::Embedded;
-            daemon_exclusion = Some("this Windows launcher");
-        }
-    }
-    let compatibility_warning = daemon_recovery::check(
-        &mut startup_draft,
-        &app_server_target,
-        &config,
-        &cli_kv_overrides,
-        managed_daemon,
-    )
-    .await?;
-    if compatibility_warning.is_some() {
-        app_server_target = AppServerTarget::Embedded;
-        daemon_exclusion = Some("daemon feature settings");
-    }
+    let auto_start_daemon = false;
+    let managed_daemon = false;
+    let compatibility_warning: Option<String> = None;
     if app_server_target.uses_embedded_network_policy() {
         embedded_network_policy.activate(&mut config);
     }
@@ -721,7 +599,6 @@ pub(super) async fn run_main_inner(
     }
     let selection_reason = match (&app_server_target, daemon_exclusion) {
         (AppServerTarget::Remote { .. }, _) => "explicit_remote",
-        (AppServerTarget::Cloud, _) => "cloud",
         _ if cli.agents_overview => "agents",
         _ if elevated_warning.is_some() => "elevated_windows",
         (_, Some("--no-daemon")) => "explicit_no_daemon",
@@ -730,13 +607,7 @@ pub(super) async fn run_main_inner(
         (AppServerTarget::LocalDaemon { .. }, _) => "existing_daemon",
         (AppServerTarget::Embedded, None) => "auto_start_disabled",
     };
-    let daemon_settings = if metrics.is_some() {
-        codex_app_server_daemon::telemetry::settings_tags(&config.codex_home)
-            .await
-            .to_vec()
-    } else {
-        Vec::new()
-    };
+    let daemon_settings: Vec<(&'static str, &'static str)> = Vec::new();
     let mut launch_tags = daemon_settings.to_vec();
     launch_tags.extend(terminal_size_tags);
     launch_tags.extend([
@@ -806,8 +677,6 @@ pub(super) async fn run_main_inner(
                     }
                 }
                 Some("GCP sign-in") => "gcp_sign_in",
-                Some(daemon_startup::GATEWAY_SIGN_IN_EXCLUSION) => "gateway_sign_in",
-                Some(daemon_startup::WSL_DRVFS_EXCLUSION) => "wsl_drvfs",
                 Some("this Windows launcher") => "windows_detach_restricted",
                 Some("daemon feature settings") => "daemon_compatibility",
                 None if selection_reason == "auto_start_disabled" => {
@@ -826,7 +695,7 @@ pub(super) async fn run_main_inner(
         launch_tags.retain(|(key, _)| !matches!(*key, "terminal_columns" | "terminal_rows"));
         launch_tags
     };
-    let launch_telemetry = daemon_telemetry::Launch(Some(launch_telemetry));
+    let launch_telemetry = crate::terminal_size_telemetry::Launch(Some(launch_telemetry));
     let state_db = startup_draft
         .run_until(init_state_db_for_app_server_target(
             &config,
@@ -908,7 +777,7 @@ pub(super) async fn run_main_inner(
         let (non_blocking, guard) = non_blocking(log_file);
         let env_filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
             EnvFilter::new(
-                "codex_core=info,codex_tui=info,codex_rmcp_client=info,codex_realtime_webrtc=warn",
+                "codex_core=info,codex_tui=info,codex_rmcp_client=info",
             )
         });
         let file_layer = tracing_subscriber::fmt::layer()
@@ -979,7 +848,6 @@ pub(super) async fn run_main_inner(
         state_db,
         environment_manager,
         embedded_network_policy,
-        cloud_preview_available,
         managed_worktree.clone(),
         daemon_startup_warning,
         managed_daemon,
@@ -994,26 +862,6 @@ pub(super) async fn run_main_inner(
 
     if let Some(worktree) = managed_worktree.as_ref() {
         worktree.report_startup_failure();
-    }
-
-    // The TUI owns this request's consent. The child is silent; installation remains unconfirmed.
-    if let Ok(exit) = &app_result
-        && let Some(UpdateAction::Daemon(source)) = exit.update_action
-        && let Some(metrics) = otel.as_ref().and_then(codex_otel::OtelProvider::metrics)
-    {
-        let mut tags = daemon_settings.to_vec();
-        tags.extend([
-            ("initiation_source", "tui_handoff"),
-            (
-                "update_target",
-                match source {
-                    DaemonUpdateSource::PublicStable => "public_stable",
-                    DaemonUpdateSource::ThisCli => "this_cli",
-                },
-            ),
-            ("outcome", "handoff_requested"),
-        ]);
-        let _ = metrics.counter("codex.daemon.update", /*inc*/ 1, &tags);
     }
 
     if let Some(otel) = otel

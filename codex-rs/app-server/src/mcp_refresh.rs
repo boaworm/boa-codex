@@ -20,24 +20,10 @@ pub(crate) async fn reload_mcp_config(
     .await
 }
 
-pub(crate) async fn reload_mcp_config_best_effort(
-    thread_manager: &Arc<ThreadManager>,
-    config_manager: &ConfigManager,
-) {
-    if let Err(err) = Box::pin(reload_mcp_config_with_policy(
-        thread_manager,
-        config_manager,
-        ReloadPolicy::BestEffort,
-    ))
-    .await
-    {
-        warn!(%err, "failed to reload MCP configuration");
-    }
-}
-
 #[derive(Clone, Copy)]
 enum ReloadPolicy {
     Strict,
+    #[allow(dead_code)] // only used by the removed account login flow
     BestEffort,
 }
 

@@ -39,7 +39,6 @@ use codex_core_api::ModelCatalogSettings;
 use codex_core_api::MultiAgentV2Config;
 use codex_core_api::NewThread;
 use codex_core_api::Notice;
-use codex_core_api::OPENAI_PROVIDER_ID;
 use codex_core_api::OtelConfig;
 use codex_core_api::PermissionProfile;
 use codex_core_api::Permissions;
@@ -58,14 +57,15 @@ use codex_core_api::ThreadStoreConfig;
 use codex_core_api::ToolSuggestConfig;
 use codex_core_api::TuiKeymap;
 use codex_core_api::TuiNotificationSettings;
-use codex_core_api::TuiPetAnchor;
 use codex_core_api::TurnInputRequest;
 use codex_core_api::UriBasedFileOpener;
 use codex_core_api::UserInput;
 use codex_core_api::WebSearchMode;
 use codex_core_api::arg0_dispatch_or_else;
+use codex_core_api::boa_config_path_display;
 use codex_core_api::bootstrap_auth_config;
 use codex_core_api::built_in_model_providers;
+use codex_core_api::default_local_provider_id;
 use codex_core_api::find_codex_home;
 use codex_core_api::init_state_db;
 use codex_core_api::install_image_generation_extension;
@@ -232,11 +232,20 @@ async fn new_config(
             .feature_requirements
             .as_ref(),
     )?;
-    let model_provider_id = OPENAI_PROVIDER_ID.to_string();
-    let model_providers = built_in_model_providers(/*openai_base_url*/ None);
+    // Local patch (M1.10 item 6): there is no built-in provider to assume, so the sample takes
+    // the first boa-config.json endpoint and says so when there is none.
+    let model_provider_id = default_local_provider_id()
+        .with_context(|| {
+            format!(
+                "no model provider is configured: create {}",
+                boa_config_path_display()
+            )
+        })?
+        .to_string();
+    let model_providers = built_in_model_providers();
     let model_provider = model_providers
         .get(&model_provider_id)
-        .context("OpenAI model provider should be available")?
+        .with_context(|| format!("model provider `{model_provider_id}` is not configured"))?
         .clone();
 
     let mut config = Config {
@@ -318,8 +327,6 @@ async fn new_config(
         tui_terminal_title: None,
         tui_theme: None,
         tui_raw_output_mode: false,
-        tui_pet: None,
-        tui_pet_anchor: TuiPetAnchor::Composer,
         terminal_resize_reflow: TerminalResizeReflowConfig::default(),
         tui_keymap: TuiKeymap::default(),
         tui_quick_dials: BTreeMap::new(),

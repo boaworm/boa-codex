@@ -53,9 +53,6 @@ pub(crate) type ClientRequestResult = std::result::Result<Result, JSONRPCErrorEr
 static IN_FLIGHT_REQUESTS: Gauge = Gauge::new("app.requests.in_flight");
 static PENDING_SERVER_REQUESTS: Gauge = Gauge::new("app.server_requests.pending");
 
-#[path = "account_notifications.rs"]
-mod account_notifications;
-pub(crate) use account_notifications::AccountNotification;
 
 #[path = "user_verification_auth.rs"]
 mod user_verification_auth;
@@ -478,16 +475,6 @@ impl OutgoingMessageSender {
     #[cfg(test)]
     async fn request_context_count(&self) -> usize {
         self.request_contexts.lock().await.len()
-    }
-
-    pub(crate) async fn send_request(
-        &self,
-        request: ServerRequestPayload,
-    ) -> (RequestId, oneshot::Receiver<ClientRequestResult>) {
-        self.send_request_to_connections(
-            /*connection_ids*/ None, request, /*thread_id*/ None,
-        )
-        .await
     }
 
     fn next_request_id(&self) -> RequestId {

@@ -582,8 +582,6 @@ pub enum Feature {
     /// Enable collaboration modes (Plan, Default).
     /// Kept for config backward compatibility; behavior is always collaboration-modes-enabled.
     CollaborationModes,
-    /// Removed compatibility flag for the deleted remote control feature.
-    RemoteControl,
     /// Removed compatibility flag retained as a no-op so old wrappers can
     /// still pass `--enable image_detail_original`.
     ImageDetailOriginal,
@@ -799,6 +797,8 @@ impl Features {
                 "js_repl_tools_only" => {
                     continue;
                 }
+                // Deleted feature: skipped here so old config files do not log
+                // "unknown feature key" for a feature this build no longer has.
                 "remote_control" | "remote_compaction_v2" => {
                     continue;
                 }
@@ -2436,12 +2436,6 @@ pub const FEATURES: &[FeatureSpec] = &[
         key: "realtime_conversation",
         stage: Stage::Removed,
         default_enabled: true,
-    },
-    FeatureSpec {
-        id: Feature::RemoteControl,
-        key: "remote_control",
-        stage: Stage::Removed,
-        default_enabled: false,
     },
     FeatureSpec {
         id: Feature::ImageDetailOriginal,

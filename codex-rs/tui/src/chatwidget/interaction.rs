@@ -206,16 +206,10 @@ impl ChatWidget {
         }
 
         let keymap = self.bottom_pane.keymap();
-        if let Some((cycle, choose_environment)) = self.visible_new_backend_control() {
+        if let Some((cycle, _)) = self.visible_new_backend_control() {
             if cycle.is_some() && keymap.app.change_host.is_pressed(key_event) {
                 self.app_event_tx
                     .send(AppEvent::CycleNewConversationBackend);
-                return KeyEventAction::None;
-            }
-            if choose_environment.is_some()
-                && keymap.app.choose_cloud_environment.is_pressed(key_event)
-            {
-                self.app_event_tx.send(AppEvent::ChooseCloudEnvironment);
                 return KeyEventAction::None;
             }
         }

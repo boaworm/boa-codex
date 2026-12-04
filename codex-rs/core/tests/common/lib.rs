@@ -62,6 +62,14 @@ fn enable_deterministic_unified_exec_process_ids_for_tests() {
     codex_core::test_support::set_deterministic_process_ids(/*enabled*/ true);
 }
 
+/// Local patch: `M1.10 (6)` removed the built-in `"openai"` provider and its provider-id
+/// fallback, so a `Config` built with no `model_provider` resolves the first
+/// `boa-config.json` endpoint. Test binaries do not write that file, so register one here.
+#[ctor]
+fn register_ambient_local_endpoint_for_tests() {
+    codex_model_provider_info::set_test_local_endpoints();
+}
+
 #[ctor]
 fn configure_arg0_dispatch_for_test_binaries() {
     let _ = TEST_ARG0_PATH_ENTRY.get_or_init(codex_arg0::arg0_dispatch);

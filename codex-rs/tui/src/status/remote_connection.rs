@@ -27,7 +27,6 @@ pub(crate) fn remote_connection_status_value(
 ) -> Option<RemoteConnectionStatus> {
     let address = match app_server_target {
         AppServerTarget::Embedded => return None,
-        AppServerTarget::Cloud => "Cloud".to_string(),
         AppServerTarget::LocalDaemon { endpoint, .. } | AppServerTarget::Remote { endpoint } => {
             match endpoint {
                 RemoteAppServerEndpoint::WebSocket { websocket_url, .. } => {
@@ -89,7 +88,7 @@ pub(crate) fn server_version_notice_key(
     server_version_notice(client, Some(server))?;
     let mut hasher = Sha256::new();
     let endpoint = match target {
-        AppServerTarget::Embedded | AppServerTarget::Cloud => None,
+        AppServerTarget::Embedded => None,
         AppServerTarget::LocalDaemon { endpoint, .. } | AppServerTarget::Remote { endpoint } => {
             Some(endpoint)
         }

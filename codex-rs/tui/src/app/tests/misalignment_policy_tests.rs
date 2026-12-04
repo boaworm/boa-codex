@@ -65,7 +65,7 @@ async fn misalignment_continuation_requires_current_review_and_submits_once() ->
                 HistoryCapabilities::Current,
                 /*blocked_thread_list*/ None,
                 /*failed_thread_name*/ None,
-                crate::app_server_session::ThreadParamsMode::Cloud,
+                crate::app_server_session::ThreadParamsMode::Remote,
                 codex_config::LoaderOverrides::without_managed_config_for_tests(),
             )
             .await?

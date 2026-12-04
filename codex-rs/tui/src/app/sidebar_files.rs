@@ -294,7 +294,7 @@ impl App {
         parent: ThreadId,
     ) {
         // Until replay finishes, the rendered cells can still belong to the previous thread.
-        if server.thread_params_mode() == ThreadParamsMode::Cloud
+        if false
             || self.pending_thread_switch_resets != 0
             || self.current_displayed_thread_id() != Some(parent)
         {

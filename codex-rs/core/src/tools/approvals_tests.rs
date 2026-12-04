@@ -1,9 +1,12 @@
 use super::*;
 use crate::session::tests::make_session_and_context_with_rx;
 use crate::session::tests::test_environment_id;
+use crate::session::turn_context::TurnContext;
 use codex_mcp::McpServerKey;
 use codex_models_manager::model_info::model_info_from_slug;
 use codex_protocol::approvals::NetworkPolicyAmendment;
+use codex_protocol::protocol::Event;
+use codex_protocol::protocol::EventMsg;
 use pretty_assertions::assert_eq;
 
 #[test]
@@ -304,4 +307,301 @@ fn network_hook_cwd_overrides_only_local_commands() {
             }
         );
     }
+}
+
+fn patch_action(environment_id: &str, call_id: &str, files: &[&str]) -> ApprovalAction {
+    ApprovalAction::ApplyPatch {
+        id: call_id.to_string(),
+        environment_id: environment_id.to_string(),
+        cwd: PathUri::parse("file:///repo").expect("parse patch cwd"),
+        files: files
+            .iter()
+            .map(|file| PathUri::parse(file).expect("parse patch target"))
+            .collect(),
+        patch: "*** Begin Patch\n*** End Patch".to_string(),
+        changes: Arc::new(HashMap::new()),
+        permissions_preapproved: false,
+    }
+}
+
+fn patch_context(
+    turn: &Arc<TurnContext>,
+    call_id: &str,
+    retry_reason: Option<String>,
+) -> ApprovalContext {
+    let mut review_context = GuardianReviewContext::from(turn);
+    review_context.approval_policy = AskForApproval::OnRequest;
+    ApprovalContext {
+        exec_requirement: None,
+        review_context,
+        cancellation_token: None,
+        call_id: call_id.to_string(),
+        tool_name: ToolName::plain("apply_patch"),
+        strict_auto_review: false,
+        approval_reason: None,
+        retry_reason,
+        network_approval_context: None,
+    }
+}
+
+fn probed_scopes(groups: &[Vec<ApprovalCacheKey>], file: usize) -> Vec<PathUri> {
+    groups[file]
+        .iter()
+        .map(|key| match key {
+            ApprovalCacheKey::ApplyPatch(ApplyPatchApprovalKey { path, .. }) => path.clone(),
+            ApprovalCacheKey::ExecCommand(_) => panic!("expected a patch key"),
+        })
+        .collect()
+}
+
+/// Drive one patch approval prompt to completion and report what the runtime decided.
+async fn prompt_patch_approval(
+    session: &Arc<Session>,
+    events: &async_channel::Receiver<Event>,
+    action: &ApprovalAction,
+    context: &ApprovalContext,
+    decision: ReviewDecision,
+) -> ApprovalResolution {
+    answer_patch_prompt(session, events, action, context, decision)
+        .await
+        .1
+}
+
+/// Answer the next patch prompt and return the reason it carried with the resulting decision.
+async fn answer_patch_prompt(
+    session: &Arc<Session>,
+    events: &async_channel::Receiver<Event>,
+    action: &ApprovalAction,
+    context: &ApprovalContext,
+    decision: ReviewDecision,
+) -> (Option<String>, ApprovalResolution) {
+    let prompt = session.request_user_approval(action, context);
+    tokio::pin!(prompt);
+    let reason = tokio::select! {
+        resolution = &mut prompt => {
+            panic!("expected a patch prompt, got {resolution:?}");
+        }
+        event = events.recv() => {
+            let EventMsg::ApplyPatchApprovalRequest(request) =
+                event.expect("patch approval event").msg
+            else {
+                panic!("expected a patch approval request");
+            };
+            session.notify_approval(&request.call_id, decision).await;
+            request.reason
+        }
+    };
+    (reason, prompt.await)
+}
+
+#[test]
+fn patch_cache_keys_scope_to_the_containing_directory() {
+    let action = patch_action("local", "patch-scope", &["file:///repo/src/a.rs"]);
+
+    // The grant is the directory, not the file the diff happened to name.
+    assert_eq!(
+        action.cache_keys(),
+        vec![ApprovalCacheKey::ApplyPatch(ApplyPatchApprovalKey {
+            environment_id: "local".to_string(),
+            path: PathUri::parse("file:///repo/src").expect("parse granted scope"),
+        })]
+    );
+
+    // The lookup accepts that grant for anything below it, walking up to the path root.
+    let probes = action.cache_probe_groups();
+    assert_eq!(
+        probed_scopes(&probes, /*file*/ 0),
+        vec![
+            PathUri::parse("file:///repo/src").expect("parse directory"),
+            PathUri::parse("file:///repo").expect("parse parent directory"),
+            PathUri::parse("file:///").expect("parse path root"),
+        ]
+    );
+}
+
+#[test]
+fn patch_cache_scope_never_widens_to_a_path_root() {
+    // `/a.rs` sits directly in the path root, so widening to its containing directory would
+    // cover every path the session can reach. Keep this one per-file.
+    let action = patch_action("local", "patch-root", &["file:///a.rs"]);
+
+    assert_eq!(
+        action.cache_keys(),
+        vec![ApprovalCacheKey::ApplyPatch(ApplyPatchApprovalKey {
+            environment_id: "local".to_string(),
+            path: PathUri::parse("file:///a.rs").expect("parse file"),
+        })]
+    );
+    assert_eq!(
+        probed_scopes(&action.cache_probe_groups(), /*file*/ 0),
+        vec![
+            PathUri::parse("file:///a.rs").expect("parse file"),
+            PathUri::parse("file:///").expect("parse path root"),
+        ]
+    );
+}
+
+#[test]
+fn patch_cache_scope_stays_per_file_in_protected_metadata_dirs() {
+    // Owner decision: `.git`/`.codex`/`.agents`/`.aws` stay protected, so a session answer
+    // there covers only that file, and a directory grant above it never covers it.
+    let action = patch_action("local", "patch-git", &["file:///repo/.git/config"]);
+
+    assert_eq!(
+        action.cache_keys(),
+        vec![ApprovalCacheKey::ApplyPatch(ApplyPatchApprovalKey {
+            environment_id: "local".to_string(),
+            path: PathUri::parse("file:///repo/.git/config").expect("parse file"),
+        })]
+    );
+    assert_eq!(
+        probed_scopes(&action.cache_probe_groups(), /*file*/ 0),
+        vec![PathUri::parse("file:///repo/.git/config").expect("parse file")]
+    );
+}
+
+#[test]
+fn patch_cache_scope_never_widens_to_the_home_directory() {
+    let Some(home) = dirs::home_dir() else {
+        return;
+    };
+    let file = PathUri::from_host_native_path(home.join("notes.txt")).expect("home file uri");
+    let action = patch_action("local", "patch-home", &[file.to_url().as_str()]);
+
+    assert_eq!(
+        action.cache_keys(),
+        vec![ApprovalCacheKey::ApplyPatch(ApplyPatchApprovalKey {
+            environment_id: "local".to_string(),
+            path: file,
+        })]
+    );
+}
+
+#[tokio::test]
+async fn patch_session_grant_covers_the_directory_subtree() -> anyhow::Result<()> {
+    let (session, turn, events) = make_session_and_context_with_rx().await;
+    *session.active_turn.lock().await = Some(crate::state::ActiveTurn::default());
+    let environment_id = test_environment_id(&turn).to_owned();
+
+    // A patch outside the writable roots prompts, and the owner answers "don't ask again".
+    let action = patch_action(&environment_id, "patch-1", &["file:///repo/src/a.rs"]);
+    let context = patch_context(&turn, "patch-1", /*retry_reason*/ None);
+    let resolution = prompt_patch_approval(
+        &session,
+        &events,
+        &action,
+        &context,
+        ReviewDecision::ApprovedForSession,
+    )
+    .await;
+    assert_eq!(resolution.decision, ReviewDecision::ApprovedForSession);
+    assert_eq!(resolution.source, ApprovalResolutionSource::User);
+
+    // A sibling file in the same directory is covered: no second prompt.
+    let sibling = patch_action(&environment_id, "patch-2", &["file:///repo/src/b.rs"]);
+    let sibling_context = patch_context(&turn, "patch-2", /*retry_reason*/ None);
+    let resolution = session.request_user_approval(&sibling, &sibling_context).await;
+    assert_eq!(resolution.decision, ReviewDecision::ApprovedForSession);
+    assert!(
+        events.try_recv().is_err(),
+        "a file in the granted directory must not prompt again"
+    );
+
+    // Nor is a file in a subdirectory of it, which is the subtree half of the answer.
+    let nested = patch_action(&environment_id, "patch-3", &["file:///repo/src/nested/c.rs"]);
+    let nested_context = patch_context(&turn, "patch-3", /*retry_reason*/ None);
+    let resolution = session.request_user_approval(&nested, &nested_context).await;
+    assert_eq!(resolution.decision, ReviewDecision::ApprovedForSession);
+    assert!(
+        events.try_recv().is_err(),
+        "a file below the granted directory must not prompt again"
+    );
+
+    // A patch that also touches an ungranted directory still asks: every file has to be
+    // covered before the prompt is skipped.
+    let mixed = patch_action(
+        &environment_id,
+        "patch-4",
+        &["file:///repo/src/d.rs", "file:///elsewhere/e.rs"],
+    );
+    let mixed_context = patch_context(&turn, "patch-4", /*retry_reason*/ None);
+    let resolution = prompt_patch_approval(
+        &session,
+        &events,
+        &mixed,
+        &mixed_context,
+        ReviewDecision::Approved,
+    )
+    .await;
+    assert_eq!(resolution.decision, ReviewDecision::Approved);
+
+    // Plain approval is one-time, so the next patch there asks again.
+    let outside = patch_action(&environment_id, "patch-5", &["file:///elsewhere/f.rs"]);
+    let outside_context = patch_context(&turn, "patch-5", /*retry_reason*/ None);
+    let resolution = prompt_patch_approval(
+        &session,
+        &events,
+        &outside,
+        &outside_context,
+        ReviewDecision::Approved,
+    )
+    .await;
+    assert_eq!(resolution.decision, ReviewDecision::Approved);
+    Ok(())
+}
+
+#[tokio::test]
+async fn patch_retry_uses_the_session_grant() -> anyhow::Result<()> {
+    let (session, turn, events) = make_session_and_context_with_rx().await;
+    *session.active_turn.lock().await = Some(crate::state::ActiveTurn::default());
+    let environment_id = test_environment_id(&turn).to_owned();
+
+    let action = patch_action(&environment_id, "patch-1", &["file:///repo/src/a.rs"]);
+    let context = patch_context(&turn, "patch-1", /*retry_reason*/ None);
+    let resolution = prompt_patch_approval(
+        &session,
+        &events,
+        &action,
+        &context,
+        ReviewDecision::ApprovedForSession,
+    )
+    .await;
+    assert_eq!(resolution.decision, ReviewDecision::ApprovedForSession);
+
+    // The sandbox denied the patch and the runtime retries it unsandboxed. The earlier answer
+    // already covers this file, so the retry must not prompt a second time.
+    let retry = patch_action(&environment_id, "patch-retry", &["file:///repo/src/b.rs"]);
+    let retry_context = patch_context(
+        &turn,
+        "patch-retry",
+        Some("sandbox denied: operation not permitted".to_string()),
+    );
+    let resolution = session.request_user_approval(&retry, &retry_context).await;
+    assert_eq!(resolution.decision, ReviewDecision::ApprovedForSession);
+    assert!(
+        events.try_recv().is_err(),
+        "a retry of an approved patch must not prompt again"
+    );
+
+    // A retry with nothing granted for it is still a prompt, and keeps its reason text.
+    let ungranted = patch_action(&environment_id, "patch-2", &["file:///elsewhere/c.rs"]);
+    let ungranted_context = patch_context(
+        &turn,
+        "patch-2",
+        Some("sandbox denied: operation not permitted".to_string()),
+    );
+    let (reason, resolution) = answer_patch_prompt(
+        &session,
+        &events,
+        &ungranted,
+        &ungranted_context,
+        ReviewDecision::Approved,
+    )
+    .await;
+    assert_eq!(
+        reason.as_deref(),
+        Some("sandbox denied: operation not permitted")
+    );
+    assert_eq!(resolution.decision, ReviewDecision::Approved);
+    Ok(())
 }

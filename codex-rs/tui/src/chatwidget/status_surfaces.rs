@@ -1003,11 +1003,47 @@ impl ChatWidget {
 
     fn model_with_reasoning_display_name(&self, service_tier: Option<&str>) -> String {
         let model = self.status_model_display_name();
-        let label = self.reasoning_display_name();
         let service_tier_label = service_tier
             .map(|tier| format!(" {tier}"))
             .unwrap_or_default();
-        format!("{model} {label}{service_tier_label}")
+        // Local patch (M1.9): no "default" label when no reasoning effort is set, then the
+        // endpoint host and the current context size: `qwen · gh200-1 · 22k/256k ctx`.
+        let mut text = if matches!(
+            self.status_reasoning_effort(),
+            None | Some(ReasoningEffortConfig::None)
+        ) {
+            format!("{model}{service_tier_label}")
+        } else {
+            let label = self.reasoning_display_name();
+            format!("{model} {label}{service_tier_label}")
+        };
+        if let Some(host) = endpoint_host_label(self.config.model_provider.base_url.as_deref()) {
+            text.push_str(" · ");
+            text.push_str(&host);
+        }
+        if let Some(context) = self.status_line_context_tokens_display() {
+            text.push_str(" · ");
+            text.push_str(&context);
+        }
+        text
+    }
+
+    /// `22k/256k ctx`: tokens in the context of the last request / context window.
+    fn status_line_context_tokens_display(&self) -> Option<String> {
+        if self.token_usage_pending {
+            return None;
+        }
+        let window = self.status_line_context_window_size()?;
+        let used = self
+            .token_info
+            .as_ref()
+            .map(|info| info.last_token_usage.tokens_in_context_window())
+            .unwrap_or(0);
+        Some(format!(
+            "{}/{} ctx",
+            format_tokens_compact(used),
+            format_tokens_compact(window)
+        ))
     }
 
     pub(super) fn processing_tier_display_name(&self) -> Option<&str> {
@@ -1129,7 +1165,7 @@ impl ChatWidget {
         let name = self.thread_name.as_deref().and_then(normalize_thread_name);
         let label = name.or_else(|| fallback.map(|id| id.to_string()))?;
         let style = ThreadLabelStyle::from_is_cloud(
-            self.thread_params_mode == crate::ThreadParamsMode::Cloud,
+            false,
         );
         let label = style.decorate(label);
         Some(match max_chars {
@@ -1313,4 +1349,24 @@ where
         }
     }
     (items, invalid)
+}
+
+/// Local patch (M1.9): short host label for a provider base URL: the IP address as written,
+/// otherwise the first DNS label (`https://gh200-1.labs.example/v1` -> `gh200-1`).
+fn endpoint_host_label(base_url: Option<&str>) -> Option<String> {
+    let rest = base_url?.split_once("://").map_or(base_url?, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    let host = if let Some(bracketed) = host_port.strip_prefix('[') {
+        bracketed.split_once(']')?.0
+    } else {
+        host_port.split(':').next()?
+    };
+    if host.is_empty() {
+        return None;
+    }
+    if host.parse::<std::net::IpAddr>().is_ok() {
+        return Some(host.to_string());
+    }
+    host.split('.').next().map(str::to_string)
 }

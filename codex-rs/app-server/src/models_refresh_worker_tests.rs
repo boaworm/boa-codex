@@ -209,12 +209,12 @@ async fn refreshes_immediately_periodically_and_stops_when_dropped() {
     ));
 
     // The catalog follows a new managed route without reusing the old endpoint.
-    std::fs::write(&requirements_path, "model_provider = 'openai'").unwrap();
+    std::fs::write(&requirements_path, "model_provider = 'local-test'").unwrap();
     catalog.invalidate().await;
     catalog.list_models(RefreshStrategy::Offline).await.unwrap();
     assert_eq!(
         catalog.current().await.unwrap().0.model_provider_id,
-        "openai"
+        "local-test"
     );
     std::fs::remove_file(&requirements_path).unwrap();
     catalog.invalidate().await;
@@ -358,7 +358,9 @@ async fn catalog_reload_recovers_after_cloud_failure() -> anyhow::Result<()> {
     ));
     failed.store(true, Ordering::SeqCst);
     catalog.invalidate().await;
-    assert_eq!(catalog.current().await?.0.model_provider_id, "openai");
+    // Local patch (M1.10 item 6): with no requirement and no built-in default, the route is
+    // the endpoint registered for tests.
+    assert_eq!(catalog.current().await?.0.model_provider_id, "local-test");
     assert!(catalog.list_models(RefreshStrategy::Offline).await.is_err());
     failed.store(false, Ordering::SeqCst);
     // Exercise the same online request used by the periodic background worker.

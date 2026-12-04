@@ -65,7 +65,7 @@ pub(super) async fn open_thread_link(
         // Keep the requested child on this stack until its cloud root has attached.
         let control = if thread_id != root
             && app.backend_registry.owner(root) == Some(app_server.backend_id())
-            && app_server.thread_params_mode() == crate::app_server_session::ThreadParamsMode::Cloud
+            && false
             && !app.chat_widget.fork_in_progress
         {
             app.apply_resume_picker_selection(

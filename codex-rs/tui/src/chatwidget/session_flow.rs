@@ -106,8 +106,8 @@ impl ChatWidget {
         self.daybreak_enabled = self.config.features.enabled(Feature::CliDaybreak)
             && session.daybreak_enabled
             && !matches!(display, SessionConfiguredDisplay::SideConversation);
-        self.realtime_conversation_available_for_thread =
-            codex_realtime_webrtc::RealtimeWebrtcSession::is_supported();
+        // Local patch: OpenAI realtime voice was removed.
+        self.realtime_conversation_available_for_thread = false;
         self.bottom_pane
             .set_voice_command_enabled(self.realtime_conversation_available_for_thread);
         self.bottom_pane
@@ -247,16 +247,12 @@ impl ChatWidget {
         self.refresh_plugin_mentions();
         let model_for_header = self.current_model().to_string();
         if display == SessionConfiguredDisplay::Normal {
-            let startup_tooltip_override = self.startup_tooltip_override.take();
             let session_info_cell = history_cell::new_session_info(
-                &self.config,
                 &self.local_settings,
                 &model_for_header,
                 self.model_catalog.display_name(&session.model),
                 &session,
                 self.show_welcome_banner,
-                startup_tooltip_override,
-                self.plan_type,
             );
             self.apply_session_info_cell(session_info_cell);
         } else if self

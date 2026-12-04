@@ -37,6 +37,37 @@ pub(crate) fn canonicalize_command_for_approval(command: &[String]) -> Vec<Strin
     command.to_vec()
 }
 
+/// Local patch (M1.7): the scope a "don't ask again for this session" answer covers.
+///
+/// A plain command is remembered as its program plus subcommand (`git status`, `cargo check`,
+/// `sed`), so the next `sed -i ...` with different arguments does not ask again. Scripts that
+/// cannot be tokenized and commands the dangerous-command classifier flags (forced `rm`, ...)
+/// keep the exact canonical command, so one answer never widens to them.
+pub(crate) fn session_approval_scope(command: &[String]) -> Vec<String> {
+    let canonical = canonicalize_command_for_approval(command);
+    let Some(program) = canonical.first() else {
+        return canonical;
+    };
+    if program == CANONICAL_BASH_SCRIPT_PREFIX
+        || program == CANONICAL_POWERSHELL_SCRIPT_PREFIX
+        || codex_shell_command::is_dangerous_command::dangerous_command_match(command).is_some()
+        || codex_shell_command::is_dangerous_command::dangerous_command_match(&canonical).is_some()
+    {
+        return canonical;
+    }
+    let mut scope = vec![program.clone()];
+    if let Some(subcommand) = canonical.get(1)
+        && !subcommand.is_empty()
+        && subcommand
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        && !subcommand.starts_with('-')
+    {
+        scope.push(subcommand.clone());
+    }
+    scope
+}
+
 #[cfg(test)]
 #[path = "command_canonicalization_tests.rs"]
 mod tests;

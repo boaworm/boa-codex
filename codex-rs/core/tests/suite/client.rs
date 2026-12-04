@@ -24,7 +24,6 @@ use codex_model_provider_info::AMAZON_BEDROCK_PROVIDER_ID;
 use codex_model_provider_info::AMAZON_BEDROCK_RUNTIME_PROVIDER_ID;
 use codex_model_provider_info::ModelProviderInfo;
 use codex_model_provider_info::WireApi;
-use codex_model_provider_info::built_in_model_providers;
 use codex_models_manager::bundled_models_response;
 use codex_models_manager::manager::ModelCatalogSettings;
 use codex_otel::SessionTelemetry;
@@ -239,9 +238,13 @@ async fn responses_request_uses_implicit_default_tier_for_bedrock() -> anyhow::R
             .with_config(move |config| {
                 let base_url = config.model_provider.base_url.clone();
                 config.model_provider_id = provider_id.to_string();
-                config.model_provider = built_in_model_providers(/*openai_base_url*/ None)
-                    .remove(provider_id)
-                    .expect("built-in Bedrock provider");
+                // Local patch (M1.10 item 6): the Bedrock entries are no longer built in, so
+                // build the same provider from its constructor.
+                config.model_provider = if provider_id == AMAZON_BEDROCK_PROVIDER_ID {
+                    ModelProviderInfo::create_amazon_bedrock_provider(/*aws*/ None)
+                } else {
+                    ModelProviderInfo::create_amazon_bedrock_runtime_provider(/*aws*/ None)
+                };
                 config.model_provider.base_url = base_url;
                 config.service_tier = Some("flex".to_string());
             })
@@ -315,9 +318,13 @@ async fn bedrock_function_continuation_replays_assistant_commentary(
         .with_config(move |config| {
             let base_url = config.model_provider.base_url.clone();
             config.model_provider_id = provider_id.to_string();
-            config.model_provider = built_in_model_providers(/*openai_base_url*/ None)
-                .remove(provider_id)
-                .expect("built-in Bedrock provider");
+            // Local patch (M1.10 item 6): the Bedrock entries are no longer built in, so
+            // build the same provider from its constructor.
+            config.model_provider = if provider_id == AMAZON_BEDROCK_PROVIDER_ID {
+                ModelProviderInfo::create_amazon_bedrock_provider(/*aws*/ None)
+            } else {
+                ModelProviderInfo::create_amazon_bedrock_runtime_provider(/*aws*/ None)
+            };
             config.model_provider.base_url = base_url;
             config.model_provider.supports_websockets = false;
             config.update_plan_enabled = true;
@@ -555,7 +562,7 @@ async fn non_openai_responses_requests_include_item_ids_without_passthrough_meta
     )
     .await;
     let mut provider =
-        built_in_model_providers(/* openai_base_url */ /*openai_base_url*/ None)["openai"].clone();
+        ModelProviderInfo::create_openai_provider(/*base_url*/ None);
     provider.name = "Test Responses".to_string();
     provider.base_url = Some(format!("{}/v1", server.uri()));
     provider.supports_websockets = false;
@@ -1810,9 +1817,7 @@ async fn amazon_bedrock_proxy_uses_command_auth_and_custom_headers() {
     )
     .await;
     let auth_fixture = ProviderAuthCommandFixture::new(&["command-token"]).unwrap();
-    let mut provider = built_in_model_providers(/*openai_base_url*/ None)
-        .remove(AMAZON_BEDROCK_PROVIDER_ID)
-        .expect("Amazon Bedrock provider should be built in");
+    let mut provider = ModelProviderInfo::create_amazon_bedrock_provider(/*aws*/ None);
     provider.base_url = Some(format!("{}/v1", server.uri()));
     provider.auth = Some(auth_fixture.auth());
     provider.aws = None;
@@ -2026,7 +2031,7 @@ async fn chatgpt_auth_sends_correct_request() {
     .await;
 
     let mut model_provider =
-        built_in_model_providers(/* openai_base_url */ /*openai_base_url*/ None)["openai"].clone();
+        ModelProviderInfo::create_openai_provider(/*base_url*/ None);
     model_provider.base_url = Some(format!("{}/api/codex", server.uri()));
     model_provider.supports_websockets = false;
     let mut builder = test_codex()
@@ -2122,7 +2127,7 @@ async fn prefers_apikey_when_config_prefers_apikey_even_with_chatgpt_tokens() {
     let model_provider = ModelProviderInfo {
         base_url: Some(format!("{}/v1", server.uri())),
         supports_websockets: false,
-        ..built_in_model_providers(/* openai_base_url */ /*openai_base_url*/ None)["openai"].clone()
+        ..ModelProviderInfo::create_openai_provider(/*base_url*/ None)
     };
 
     // Init session
@@ -3762,7 +3767,7 @@ async fn token_count_includes_rate_limits_snapshot() {
         .await;
 
     let mut provider =
-        built_in_model_providers(/* openai_base_url */ /*openai_base_url*/ None)["openai"].clone();
+        ModelProviderInfo::create_openai_provider(/*base_url*/ None);
     provider.base_url = Some(format!("{}/v1", server.uri()));
     provider.supports_websockets = false;
 

@@ -13,7 +13,7 @@ use ratatui::style::Stylize;
 use ratatui::text::Line;
 use ratatui::widgets::Widget;
 
-use crate::pets::ImageProtocol;
+use crate::terminal_image::ImageProtocol;
 use crate::transcript_image::ImagePlacement;
 use crate::transcript_image::TranscriptImage;
 use crate::transcript_image::terminal_cell_size;

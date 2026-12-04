@@ -16,10 +16,9 @@ async fn cloud_admission_keeps_tab_input_queued_until_the_admitted_turn_finishes
     use crate::app_command::CloudSubmissionIntent;
     use crate::app_server_session::user_message_submission::UserMessageAdmission;
 
-    for receipt in [
-        UserMessageAdmission::Started("next".into()),
-        UserMessageAdmission::Steered("next".into()),
-    ] {
+    // Local patch: the Cloud-only Started receipt is gone, so one admission path remains.
+    let receipt = UserMessageAdmission::Steered("next".into());
+    {
         let (mut app, _events, mut ops) = make_test_app_with_channels().await;
         let id = ThreadId::new();
         let session = test_thread_session(id, app.config.cwd.to_path_buf());

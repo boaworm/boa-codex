@@ -351,7 +351,7 @@ fn thumbnails_fit_after_basic_footer_rows_and_before_extra_status() {
     composer.set_status_line(Some(tree.into()));
     composer.set_collaboration_mode_indicator(Some(CollaborationModeIndicator::Plan));
     let previews = crate::transcript_image::composer::ComposerImages::for_terminal(
-        crate::pets::ImageProtocol::Kitty,
+        crate::terminal_image::ImageProtocol::Kitty,
         /*previous*/ None,
     )
     .unwrap();

@@ -158,9 +158,10 @@ pub struct ModelProviderInfo {
     /// uses the Codex backend unless `base_url` overrides the inference endpoint.
     /// The endpoint must serve the Codex catalog format, not the public `/v1/models` API.
     ///
-    /// For built-in OpenAI, set this under `[model_providers.openai]`; other non-default
-    /// provider overrides are rejected. The URL must use HTTPS and an allowed ChatGPT
-    /// host. Other hosts require a custom provider. Inference still uses `openai_base_url`.
+    /// Local patch (M1.10 item 6): read from a provider you declare under
+    /// `[model_providers.<id>]`. It also used to be accepted as an override of the
+    /// built-in OpenAI provider; that entry is deleted, so the override is gone with it.
+    /// With `gateway_oauth` configured the URL must share the gateway's origin.
     ///
     /// Catalog requests use the provider's credentials, including an API key or ChatGPT
     /// access token. Only configure an endpoint you trust with those credentials.
@@ -776,6 +777,22 @@ struct BoaConfig {
     endpoints: Vec<LocalEndpoint>,
 }
 
+/// Local patch (M1.10 item 6): display names that still switch on the first-party, AWS or
+/// Vertex code paths — `ModelProviderInfo::is_openai()`, `is_amazon_bedrock()` and `is_gcp()`
+/// all compare `self.name` against these. With the built-in entries deleted those stacks are
+/// only reachable through a name, so user configuration may not use them; otherwise a
+/// `[model_providers.whatever] name = "Amazon Bedrock"` block is one config block away from
+/// AWS SigV4 or `api.openai.com`.
+pub fn is_reserved_provider_name(name: &str) -> bool {
+    matches!(
+        name,
+        OPENAI_PROVIDER_NAME
+            | AMAZON_BEDROCK_PROVIDER_NAME
+            | AMAZON_BEDROCK_RUNTIME_PROVIDER_NAME
+            | GCP_PROVIDER_NAME
+    )
+}
+
 /// Parse the contents of `boa-config.json`.
 pub fn parse_boa_config(text: &str) -> Result<Vec<LocalEndpoint>, String> {
     let config: BoaConfig = serde_json::from_str(text).map_err(|err| err.to_string())?;
@@ -783,6 +800,13 @@ pub fn parse_boa_config(text: &str) -> Result<Vec<LocalEndpoint>, String> {
     for endpoint in &config.endpoints {
         if endpoint.id.trim().is_empty() || endpoint.base_url.trim().is_empty() {
             return Err("every endpoint needs a non-empty `id` and `base_url`".to_string());
+        }
+        if is_reserved_provider_name(&endpoint.name) {
+            return Err(format!(
+                "endpoint name `{}` is reserved; it selects a first-party or cloud provider \
+                 code path, choose a different name",
+                endpoint.name
+            ));
         }
         if !seen.insert(endpoint.id.as_str()) {
             return Err(format!("endpoint id `{}` appears more than once", endpoint.id));
@@ -833,14 +857,54 @@ fn loaded_local_endpoints() -> &'static LoadedEndpoints {
     LOADED.get_or_init(load_local_endpoints)
 }
 
+/// Provider id of the endpoint registered by [`set_test_local_endpoints`].
+pub const TEST_LOCAL_ENDPOINT_ID: &str = "local-test";
+const TEST_LOCAL_ENDPOINT_NAME: &str = "Local test endpoint";
+/// Port 9 (discard): deliberately unroutable, so a test that forgets to point its
+/// provider at its own mock server fails fast instead of reaching something real.
+const TEST_LOCAL_ENDPOINT_BASE_URL: &str = "http://127.0.0.1:9/v1";
+
+/// Local patch: endpoint set registered by a test binary, or `None` in every production
+/// process.
+///
+/// [`set_test_local_endpoints`] fills it once per process and every read of
+/// [`local_endpoints`] consults it, so registration order cannot matter and no test depends
+/// on the `boa-config.json` of the machine running it.
+static TEST_LOCAL_ENDPOINTS: std::sync::OnceLock<Option<Vec<LocalEndpoint>>> =
+    std::sync::OnceLock::new();
+
+/// Local patch: test hook that stands in for `$CODEX_HOME/boa-config.json`.
+///
+/// Registered from a `#[ctor]` in a test-support crate (see `core/tests/common/lib.rs` and
+/// `test-provider-support`). The first call wins; every production binary leaves it unset.
+#[doc(hidden)]
+pub fn set_test_local_endpoints() {
+    let _ = TEST_LOCAL_ENDPOINTS.set(Some(vec![LocalEndpoint {
+        id: TEST_LOCAL_ENDPOINT_ID.to_string(),
+        name: TEST_LOCAL_ENDPOINT_NAME.to_string(),
+        base_url: TEST_LOCAL_ENDPOINT_BASE_URL.to_string(),
+        env_key: None,
+    }]));
+}
+
+fn test_local_endpoints() -> Option<&'static Vec<LocalEndpoint>> {
+    TEST_LOCAL_ENDPOINTS.get()?.as_ref()
+}
+
 /// Endpoints from `$CODEX_HOME/boa-config.json`, read once per process.
 /// Empty when the file is missing or invalid (see [`local_endpoints_error`]).
 pub fn local_endpoints() -> &'static [LocalEndpoint] {
-    &loaded_local_endpoints().endpoints
+    match test_local_endpoints() {
+        Some(endpoints) => endpoints.as_slice(),
+        None => &loaded_local_endpoints().endpoints,
+    }
 }
 
 /// Why `boa-config.json` could not be used, if it exists but is unreadable or invalid.
 pub fn local_endpoints_error() -> Option<&'static str> {
+    if test_local_endpoints().is_some() {
+        return None;
+    }
     loaded_local_endpoints().error.as_deref()
 }
 
@@ -849,6 +913,14 @@ pub fn boa_config_path_display() -> String {
     codex_utils_home_dir::find_codex_home()
         .map(|home| home.as_path().join(BOA_CONFIG_FILE).display().to_string())
         .unwrap_or_else(|_| format!("$CODEX_HOME/{BOA_CONFIG_FILE}"))
+}
+
+/// The provider id used when nothing selects one: the first `boa-config.json` endpoint.
+///
+/// Local patch: replaces the upstream `"openai"` provider-id fallback. `None` when
+/// `boa-config.json` is missing, unreadable, invalid, or lists no endpoints.
+pub fn default_local_provider_id() -> Option<&'static str> {
+    local_endpoints().first().map(|endpoint| endpoint.id.as_str())
 }
 
 /// The provider entry for a local endpoint.
@@ -861,93 +933,31 @@ pub fn create_local_endpoint_provider(endpoint: &LocalEndpoint) -> ModelProvider
 }
 
 /// Built-in default provider list.
-pub fn built_in_model_providers(
-    openai_base_url: Option<String>,
-) -> HashMap<String, ModelProviderInfo> {
-    use ModelProviderInfo as P;
-    let openai_provider = P::create_openai_provider(openai_base_url);
-    let amazon_bedrock_provider = P::create_amazon_bedrock_provider(/*aws*/ None);
-    let amazon_bedrock_runtime_provider =
-        P::create_amazon_bedrock_runtime_provider(/*aws*/ None);
-    let gcp_provider = P::create_gcp_provider();
-
-    // Bundle OpenAI, supported cloud-hosted OpenAI backends, and local OSS providers.
-    // Other compatible providers can be added through `model_providers` in config.toml.
-    [
-        (OPENAI_PROVIDER_ID, openai_provider),
-        (AMAZON_BEDROCK_PROVIDER_ID, amazon_bedrock_provider),
-        (GCP_PROVIDER_ID, gcp_provider),
-        (
-            AMAZON_BEDROCK_RUNTIME_PROVIDER_ID,
-            amazon_bedrock_runtime_provider,
-        ),
-    ]
-    .into_iter()
-    .map(|(k, v)| (k.to_string(), v))
-    .chain(local_endpoints().iter().map(|endpoint| {
-        (endpoint.id.clone(), create_local_endpoint_provider(endpoint))
-    }))
-    .collect()
+/// Local patch (M1.10 item 6): the default provider list is the endpoints in
+/// `$CODEX_HOME/boa-config.json` and nothing else. Upstream seeded it with OpenAI plus the
+/// cloud-hosted OpenAI backends (Amazon Bedrock, Amazon Bedrock Runtime, Google Cloud Vertex
+/// AI); those entries are gone, so every provider a process can reach is one the user
+/// configured. `openai_base_url` no longer reaches provider construction either; it still
+/// feeds `credential_broker_base_url` in config loading.
+pub fn built_in_model_providers() -> HashMap<String, ModelProviderInfo> {
+    local_endpoints()
+        .iter()
+        .map(|endpoint| (endpoint.id.clone(), create_local_endpoint_provider(endpoint)))
+        .collect()
 }
 
-/// Merge configured providers into the built-in provider catalog.
+/// Merge configured providers into the provider catalog.
 ///
-/// Configured providers extend the built-in set. Built-in providers are not
-/// generally overridable. OpenAI allows a catalog URL override, while the
-/// cloud-hosted OpenAI providers allow a limited
-/// set of endpoint, authentication, header, and cloud-specific overrides.
+/// Local patch (M1.10 item 6): only local endpoints and genuinely custom providers remain.
+/// The retired built-in ids are rejected by
+/// [`codex_config::validate_model_providers`](../codex_config/fn.validate_model_providers.html)
+/// before this runs, so they never reach here.
 pub fn merge_configured_model_providers(
     mut model_providers: HashMap<String, ModelProviderInfo>,
     configured_model_providers: HashMap<String, ModelProviderInfo>,
 ) -> Result<HashMap<String, ModelProviderInfo>, String> {
-    for (key, mut provider) in configured_model_providers {
-        if key == "openai" {
-            // Keep the built-in identity, inference routing, and authentication.
-            // Only catalog routing is configurable through this provider entry.
-            if let Some(catalog_url) = provider.model_catalog_url.take()
-                && let Some(built_in_provider) = model_providers.get_mut(&key)
-            {
-                let allowed = catalog_url.parse::<http::Uri>().ok().is_some_and(|uri| {
-                    uri.scheme_str() == Some("https")
-                        && uri.host().is_some_and(|host| {
-                            codex_http_client::is_allowed_chatgpt_host(&host.to_ascii_lowercase())
-                        })
-                        && uri
-                            .authority()
-                            .is_some_and(|authority| !authority.as_str().contains('@'))
-                });
-                if !allowed {
-                    return Err("model_providers.openai.model_catalog_url must use an allowed ChatGPT host. If you need to use a 3rd party host, configure a custom model_provider".to_string());
-                }
-                built_in_provider.model_catalog_url = Some(catalog_url);
-            }
-        } else if matches!(
-            key.as_str(),
-            AMAZON_BEDROCK_PROVIDER_ID | AMAZON_BEDROCK_RUNTIME_PROVIDER_ID
-        ) {
-            provider
-                .validate_bedrock_override()
-                .map_err(|message| format!("model_providers.{key} {message}"))?;
-            let base_url_override = provider.base_url.take();
-            let auth_override = provider.auth.take();
-            let aws_override = provider.aws.take();
-            let http_headers_override = provider.http_headers.take();
-            if let Some(built_in_provider) = model_providers.get_mut(&key) {
-                built_in_provider.base_url = base_url_override;
-                built_in_provider.auth = auth_override;
-                if let Some(aws_override) = aws_override {
-                    built_in_provider.aws = Some(aws_override);
-                }
-                if let Some(http_headers_override) = http_headers_override {
-                    built_in_provider
-                        .http_headers
-                        .get_or_insert_default()
-                        .extend(http_headers_override);
-                }
-            }
-        } else if key == GCP_PROVIDER_ID {
-            merge_gcp_provider_overrides(model_providers.get_mut(&key), provider)?;
-        } else if local_endpoints().iter().any(|endpoint| endpoint.id == key) {
+    for (key, provider) in configured_model_providers {
+        if local_endpoints().iter().any(|endpoint| endpoint.id == key) {
             // Local endpoints are plain OpenAI-compatible servers: config replaces them.
             model_providers.insert(key, provider);
         } else {

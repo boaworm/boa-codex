@@ -11,8 +11,7 @@ impl ChatWidget {
         turn: &AppCommand,
         client_id: &str,
     ) {
-        if let UserMessageAdmission::Started(turn_id) | UserMessageAdmission::Steered(turn_id) =
-            &receipt
+        if let UserMessageAdmission::Steered(turn_id) = &receipt
             && (!self.turn_lifecycle.agent_turn_running
                 || self.last_turn_id() != Some(turn_id.as_str()))
         {
@@ -27,25 +26,6 @@ impl ChatWidget {
                 if !self.enqueue_rejected_steer_by_id(Some(client_id)) {
                     self.add_error_message(message);
                 }
-            }
-            UserMessageAdmission::Started(turn_id) => {
-                if let Some(pending) = self.input_queue.take_pending_steer(client_id) {
-                    let display = user_message_display_for_history(
-                        pending.user_message.clone(),
-                        &pending.history_record,
-                    );
-                    self.on_user_message_display(display);
-                    self.last_rendered_user_message_client_id = Some(pending.client_id);
-                    self.safety_buffering_prompt = Some(pending.user_message);
-                    self.safety_buffering_source = pending.source;
-                    self.refresh_pending_input_preview();
-                }
-                self.record_safety_buffering_turn(turn_id, turn);
-            }
-            // A duplicate identifies the message, but only its history event confirms
-            // whether a steer committed. Keep it out of automatic delivery until then.
-            UserMessageAdmission::Duplicate => {
-                self.hold_unconfirmed_user_message(client_id);
             }
             UserMessageAdmission::Steered(turn_id) => {
                 if let Some(pending) = self

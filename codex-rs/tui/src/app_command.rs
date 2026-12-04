@@ -1,4 +1,3 @@
-use std::fmt;
 use std::path::PathBuf;
 
 use codex_app_server_protocol::AskForApproval;
@@ -12,7 +11,6 @@ use codex_app_server_protocol::UserInput;
 use codex_app_server_protocol::UserVerificationErrorDetails;
 use codex_app_server_protocol::UserVerificationProof;
 use codex_config::types::ApprovalsReviewer;
-use codex_protocol::ThreadId;
 use codex_protocol::approvals::GuardianAssessmentEvent;
 use codex_protocol::config_types::CollaborationMode;
 use codex_protocol::config_types::ReasoningSummary as ReasoningSummaryConfig;
@@ -22,78 +20,7 @@ use codex_protocol::openai_models::ReasoningEffort as ReasoningEffortConfig;
 use codex_protocol::request_permissions::RequestPermissionsResponse;
 use codex_utils_path_uri::PathUri;
 use serde::Serialize;
-use serde::Serializer;
 use serde_json::Value;
-
-/// Keeps ICE credentials out of command diagnostics and session recordings.
-/// Convert back to a string only at the media signaling boundary.
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) struct RealtimeSdp(String);
-
-impl From<String> for RealtimeSdp {
-    fn from(value: String) -> Self {
-        Self(value)
-    }
-}
-
-impl From<RealtimeSdp> for String {
-    fn from(value: RealtimeSdp) -> Self {
-        value.0
-    }
-}
-
-impl fmt::Debug for RealtimeSdp {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("<redacted>")
-    }
-}
-
-impl Serialize for RealtimeSdp {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_str("<redacted>")
-    }
-}
-
-/// Keeps spoken answers out of command diagnostics and session recordings.
-/// Convert back to a string only at the app-server signaling boundary.
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) struct RealtimeSpeechText(String);
-
-impl From<String> for RealtimeSpeechText {
-    fn from(value: String) -> Self {
-        Self(value)
-    }
-}
-
-impl From<RealtimeSpeechText> for String {
-    fn from(value: RealtimeSpeechText) -> Self {
-        value.0
-    }
-}
-
-impl RealtimeSpeechText {
-    pub(crate) fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Debug for RealtimeSpeechText {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("<redacted>")
-    }
-}
-
-impl Serialize for RealtimeSpeechText {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_str("<redacted>")
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub(crate) enum CloudSubmissionIntent {
@@ -112,21 +39,6 @@ pub(crate) enum CloudSubmissionIntent {
 pub(crate) enum AppCommand {
     Interrupt,
     CleanBackgroundTerminals,
-    RealtimeConversationStart {
-        thread_id: ThreadId,
-        attempt_id: u64,
-        offer_sdp: RealtimeSdp,
-    },
-    RealtimeConversationStop {
-        thread_id: ThreadId,
-    },
-    RealtimeConversationSpeech {
-        thread_id: ThreadId,
-        attempt_id: u64,
-        input_generation: u64,
-        delivery_id: u64,
-        text: RealtimeSpeechText,
-    },
     RunUserShellCommand {
         command: String,
     },
@@ -388,7 +300,3 @@ impl From<&AppCommand> for AppCommand {
         value.clone()
     }
 }
-
-#[cfg(test)]
-#[path = "app_command_tests.rs"]
-mod tests;

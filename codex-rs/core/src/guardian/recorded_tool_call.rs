@@ -25,6 +25,7 @@ use crate::tools::context::ToolInvocation;
 use crate::tools::context::ToolPayload;
 use crate::tools::handlers::PreparedPermissionRequest;
 use crate::tools::handlers::ToolEnvironmentArgs;
+use crate::tools::handlers::apply_patch::patch_input_from_payload;
 use crate::tools::handlers::apply_patch::prepare_intercepted_patch;
 use crate::tools::handlers::apply_patch::prepare_patch_request;
 use crate::tools::handlers::parse_arguments;
@@ -187,11 +188,15 @@ pub(crate) async fn review_tool_call(
                         (Some(requirement), action)
                     }
                 }
-                ("apply_patch", ToolPayload::Custom { input }) => {
+                (
+                    "apply_patch",
+                    payload @ (ToolPayload::Custom { .. } | ToolPayload::Function { .. }),
+                ) => {
+                    let patch_input = patch_input_from_payload(payload).map_err(tool_error)?;
                     let environment =
                         selected_executor(&invocation.environments, &step.environments)
                             .map_err(tool_error)?;
-                    let prepared = prepare_patch_request(input, environment, step)
+                    let prepared = prepare_patch_request(&patch_input, environment, step)
                         .await
                         .map_err(tool_error)?;
                     let action = prepared.approval_action(&invocation.call_id);

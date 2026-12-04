@@ -174,7 +174,7 @@ async fn status_line_setup_popup_live_only_snapshot() {
 async fn status_line_setup_popup_cloud_hides_create() {
     let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.statusline_feature_enabled = true;
-    chat.thread_params_mode = crate::ThreadParamsMode::Cloud;
+    chat.thread_params_mode = crate::ThreadParamsMode::Remote;
     assert_chatwidget_snapshot!(
         "status_line_setup_popup_native_cloud",
         status_line_popup_snapshot(&mut chat)
@@ -567,7 +567,10 @@ async fn missing_project_root_uses_different_status_and_title_preview_sources() 
     assert_eq!(title_preview, "project");
 
     chat.remote_connection = crate::status::remote_connection::remote_connection_status_value(
-        &crate::AppServerTarget::Cloud,
+        &crate::AppServerTarget::Remote {
+            endpoint: crate::resolve_remote_addr("ws://127.0.0.1:4500")
+                .expect("remote app server endpoint"),
+        },
         /*server_version*/ None,
     );
     chat.current_cwd = PathUri::try_from(LegacyAppPathString::from_string(r"D:\workspace\remote"))

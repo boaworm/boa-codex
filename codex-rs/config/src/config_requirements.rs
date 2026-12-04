@@ -189,7 +189,6 @@ pub struct ConfigRequirements {
     pub web_search_mode: ConstrainedWithSource<WebSearchMode>,
     pub allow_managed_hooks_only: Option<Sourced<bool>>,
     pub allow_appshots: Option<Sourced<bool>>,
-    pub allow_remote_control: Option<Sourced<bool>>,
     pub computer_use: Option<Sourced<ComputerUseRequirementsToml>>,
     pub feature_requirements: Option<Sourced<FeatureRequirementsToml>>,
     pub managed_hooks: Option<ConstrainedWithSource<ManagedHooksRequirementsToml>>,
@@ -252,7 +251,6 @@ impl Default for ConfigRequirements {
             ),
             allow_managed_hooks_only: None,
             allow_appshots: None,
-            allow_remote_control: None,
             computer_use: None,
             feature_requirements: None,
             managed_hooks: None,
@@ -1249,7 +1247,6 @@ pub struct ConfigRequirementsToml {
     pub allow_managed_hooks_only: Option<bool>,
     pub allow_browser_and_computer_use: Option<bool>,
     pub allow_appshots: Option<bool>,
-    pub allow_remote_control: Option<bool>,
     pub computer_use: Option<ComputerUseRequirementsToml>,
     pub browser_use: Option<BrowserUseRequirementsToml>,
     pub in_app_browser: Option<InAppBrowserRequirementsToml>,
@@ -1451,7 +1448,6 @@ pub struct ConfigRequirementsWithSources {
     pub allow_managed_hooks_only: Option<Sourced<bool>>,
     pub allow_browser_and_computer_use: Option<Sourced<bool>>,
     pub allow_appshots: Option<Sourced<bool>>,
-    pub allow_remote_control: Option<Sourced<bool>>,
     pub computer_use: Option<Sourced<ComputerUseRequirementsToml>>,
     pub browser_use: Option<Sourced<BrowserUseRequirementsToml>>,
     pub in_app_browser: Option<Sourced<InAppBrowserRequirementsToml>>,
@@ -1537,7 +1533,6 @@ impl ConfigRequirementsWithSources {
             allow_managed_hooks_only: _,
             allow_browser_and_computer_use: _,
             allow_appshots: _,
-            allow_remote_control: _,
             computer_use: _,
             browser_use: _,
             in_app_browser: _,
@@ -1609,7 +1604,6 @@ impl ConfigRequirementsWithSources {
                 allow_managed_hooks_only,
                 allow_browser_and_computer_use,
                 allow_appshots,
-                allow_remote_control,
                 computer_use,
                 browser_use,
                 in_app_browser,
@@ -1705,7 +1699,6 @@ impl ConfigRequirementsWithSources {
             allow_managed_hooks_only,
             allow_browser_and_computer_use,
             allow_appshots,
-            allow_remote_control,
             computer_use,
             browser_use,
             in_app_browser,
@@ -1767,7 +1760,6 @@ impl ConfigRequirementsWithSources {
             allow_browser_and_computer_use: allow_browser_and_computer_use
                 .map(|sourced| sourced.value),
             allow_appshots: allow_appshots.map(|sourced| sourced.value),
-            allow_remote_control: allow_remote_control.map(|sourced| sourced.value),
             computer_use: computer_use.map(|sourced| sourced.value),
             browser_use: browser_use.map(|sourced| sourced.value),
             in_app_browser: in_app_browser.map(|sourced| sourced.value),
@@ -1884,7 +1876,6 @@ impl ConfigRequirementsToml {
             && self.allow_managed_hooks_only.is_none()
             && self.allow_browser_and_computer_use.is_none()
             && self.allow_appshots.is_none()
-            && self.allow_remote_control.is_none()
             && self
                 .computer_use
                 .as_ref()
@@ -2321,7 +2312,6 @@ impl TryFrom<ConfigRequirementsWithSources> for ConfigRequirements {
             allow_managed_hooks_only,
             allow_browser_and_computer_use: _,
             allow_appshots,
-            allow_remote_control,
             computer_use,
             browser_use: _,
             in_app_browser: _,
@@ -2717,7 +2707,6 @@ impl TryFrom<ConfigRequirementsWithSources> for ConfigRequirements {
             web_search_mode,
             allow_managed_hooks_only,
             allow_appshots,
-            allow_remote_control,
             computer_use,
             feature_requirements,
             managed_hooks,
@@ -2889,9 +2878,9 @@ headers_helper_refresh_interval_ms = 90000
 log_user_prompt = true
 environment = "user"
 log_sse_deltas = true
-exporter = "statsig"
+exporter = "none"
 trace_exporter = { otlp-grpc = { endpoint = "https://user.example" } }
-metrics_exporter = "statsig"
+metrics_exporter = "none"
 span_attributes = { "service.name" = "user", other = "preserved" }
 tracestate = { managed = { tenant = "user", region = "us" }, other = { keep = "yes" } }
 "#,
@@ -2984,7 +2973,6 @@ tracestate = { managed = { tenant = "enterprise", region = "us" }, other = { kee
             allow_managed_hooks_only,
             allow_browser_and_computer_use,
             allow_appshots,
-            allow_remote_control,
             computer_use,
             browser_use,
             in_app_browser,
@@ -3053,8 +3041,6 @@ tracestate = { managed = { tenant = "enterprise", region = "us" }, other = { kee
             allow_browser_and_computer_use: allow_browser_and_computer_use
                 .map(|value| Sourced::new(value, RequirementSource::Unknown)),
             allow_appshots: allow_appshots
-                .map(|value| Sourced::new(value, RequirementSource::Unknown)),
-            allow_remote_control: allow_remote_control
                 .map(|value| Sourced::new(value, RequirementSource::Unknown)),
             computer_use: computer_use.map(|value| Sourced::new(value, RequirementSource::Unknown)),
             browser_use: browser_use.map(|value| Sourced::new(value, RequirementSource::Unknown)),
@@ -3222,19 +3208,6 @@ tracestate = { managed = { tenant = "enterprise", region = "us" }, other = { kee
         )?;
 
         assert_eq!(requirements.allow_appshots, Some(false));
-        assert!(!requirements.is_empty());
-        Ok(())
-    }
-
-    #[test]
-    fn allow_remote_control_false_is_still_configured() -> Result<()> {
-        let requirements: ConfigRequirementsToml = from_str(
-            r#"
-                allow_remote_control = false
-            "#,
-        )?;
-
-        assert_eq!(requirements.allow_remote_control, Some(false));
         assert!(!requirements.is_empty());
         Ok(())
     }
@@ -3600,7 +3573,6 @@ tracestate = { managed = { tenant = "enterprise", region = "us" }, other = { kee
             allow_managed_hooks_only: Some(true),
             allow_browser_and_computer_use: Some(false),
             allow_appshots: Some(false),
-            allow_remote_control: Some(false),
             computer_use: Some(computer_use.clone()),
             browser_use: Some(browser_use.clone()),
             in_app_browser: None,
@@ -3691,10 +3663,6 @@ tracestate = { managed = { tenant = "enterprise", region = "us" }, other = { kee
                     enforce_source.clone(),
                 )),
                 allow_appshots: Some(Sourced::new(/*value*/ false, enforce_source.clone(),)),
-                allow_remote_control: Some(Sourced::new(
-                    /*value*/ false,
-                    enforce_source.clone(),
-                )),
                 computer_use: Some(Sourced::new(computer_use, enforce_source.clone())),
                 browser_use: Some(Sourced::new(browser_use, enforce_source.clone())),
                 in_app_browser: None,
@@ -3762,7 +3730,6 @@ tracestate = { managed = { tenant = "enterprise", region = "us" }, other = { kee
                 allowed_web_search_modes: None,
                 allow_managed_hooks_only: None,
                 allow_appshots: None,
-                allow_remote_control: None,
                 computer_use: None,
                 browser_use: None,
                 in_app_browser: None,
@@ -3830,7 +3797,6 @@ tracestate = { managed = { tenant = "enterprise", region = "us" }, other = { kee
                 allowed_web_search_modes: None,
                 allow_managed_hooks_only: None,
                 allow_appshots: None,
-                allow_remote_control: None,
                 computer_use: None,
                 browser_use: None,
                 in_app_browser: None,

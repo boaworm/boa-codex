@@ -81,8 +81,7 @@ impl App {
     ) -> Result<Option<(Config, crate::local_settings::LocalSettings)>> {
         let defaults_cwd = match app_server.thread_params_mode() {
             crate::app_server_session::ThreadParamsMode::Embedded => cwd.as_path(),
-            crate::app_server_session::ThreadParamsMode::Remote
-            | crate::app_server_session::ThreadParamsMode::Cloud => {
+            crate::app_server_session::ThreadParamsMode::Remote => {
                 app_server.remote_cwd_override().unwrap_or(Path::new("."))
             }
         };

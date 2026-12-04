@@ -41,7 +41,6 @@ use codex_http_client::NetworkPolicyController;
 use codex_login::AuthHeaders;
 use codex_login::CodexAuth;
 use codex_mcp::CODEX_APPS_MCP_SERVER_NAME;
-use codex_mcp::codex_apps_mcp_server_config;
 use codex_models_manager::bundled_models_response;
 use codex_protocol::auth::AuthMode;
 use codex_protocol::config_types::ApprovalsReviewer;
@@ -86,6 +85,7 @@ use codex_web_search_extension::install as install_web_search_extension;
 use core_test_support::apps_test_server::AppsTestServer;
 use core_test_support::apps_test_server::AppsTestToolLoading;
 use core_test_support::apps_test_server::DIRECT_CALENDAR_APP_ONLY_TOOL;
+use core_test_support::apps_test_server::apps_mcp_server_config;
 use core_test_support::apps_test_server::recorded_apps_tool_calls;
 use core_test_support::apps_test_server::search_capable_apps_builder;
 use core_test_support::assert_regex_match;
@@ -2050,11 +2050,7 @@ async fn code_mode_mcp_metadata_keeps_originating_window_after_compaction() -> R
     let (release_tx, release_rx) = oneshot::channel();
     let control = Arc::new(ResultMetadataTestControl {
         server: Mutex::new(McpServerContribution::HostedApps {
-            config: Box::new(codex_apps_mcp_server_config(
-                &apps_server.chatgpt_base_url,
-                /*apps_mcp_product_sku*/ None,
-                /*originator*/ None,
-            )),
+            config: Box::new(apps_mcp_server_config(&apps_server.chatgpt_base_url)),
             protocol_mode: None,
         }),
         gate: Mutex::new(Some((reached_tx, release_rx))),
@@ -2625,9 +2621,7 @@ impl ResultBodyCase {
     }
 
     fn apps_override(self, base_url: &str) -> Option<McpServerConfig> {
-        let mut config = codex_apps_mcp_server_config(
-            base_url, /*apps_mcp_product_sku*/ None, /*originator*/ None,
-        );
+        let mut config = apps_mcp_server_config(base_url);
         let McpServerTransportConfig::StreamableHttp {
             http_headers,
             env_http_headers,
@@ -3047,11 +3041,7 @@ async fn result_metadata_follows_call_binding(
         extensions.mcp_server_contributor(Arc::new(ResultMetadataTestControl {
             server: Mutex::new(McpServerContribution::Set {
                 name: CODEX_APPS_MCP_SERVER_NAME.to_string(),
-                config: Box::new(codex_apps_mcp_server_config(
-                    &apps_server.chatgpt_base_url,
-                    /*apps_mcp_product_sku*/ None,
-                    /*originator*/ None,
-                )),
+                config: Box::new(apps_mcp_server_config(&apps_server.chatgpt_base_url)),
             }),
             gate: Mutex::new(None),
         }));
@@ -3284,11 +3274,7 @@ async fn code_mode_result_metadata_keeps_prepared_call_binding_across_runtime_re
     let (release_tx, release_rx) = oneshot::channel();
     let control = Arc::new(ResultMetadataTestControl {
         server: Mutex::new(McpServerContribution::HostedApps {
-            config: Box::new(codex_apps_mcp_server_config(
-                &apps_server.chatgpt_base_url,
-                /*apps_mcp_product_sku*/ None,
-                /*originator*/ None,
-            )),
+            config: Box::new(apps_mcp_server_config(&apps_server.chatgpt_base_url)),
             protocol_mode: None,
         }),
         gate: Mutex::new(Some((reached_tx, release_rx))),
@@ -3353,11 +3339,7 @@ async fn code_mode_result_metadata_keeps_prepared_call_binding_across_runtime_re
     // The next call uses an extension-owned binding, but the held call keeps its host proof.
     *control.server.lock().unwrap() = McpServerContribution::Set {
         name: CODEX_APPS_MCP_SERVER_NAME.to_string(),
-        config: Box::new(codex_apps_mcp_server_config(
-            &refreshed_apps.chatgpt_base_url,
-            /*apps_mcp_product_sku*/ None,
-            /*originator*/ None,
-        )),
+        config: Box::new(apps_mcp_server_config(&refreshed_apps.chatgpt_base_url)),
     };
     let current_config = test.codex.config().await;
     let _ = test
@@ -3435,11 +3417,7 @@ async fn code_mode_late_result_metadata_with_large_arguments_survives_waits() ->
     let (release_tx, release_rx) = oneshot::channel();
     let control = Arc::new(ResultMetadataTestControl {
         server: Mutex::new(McpServerContribution::HostedApps {
-            config: Box::new(codex_apps_mcp_server_config(
-                &apps_server.chatgpt_base_url,
-                /*apps_mcp_product_sku*/ None,
-                /*originator*/ None,
-            )),
+            config: Box::new(apps_mcp_server_config(&apps_server.chatgpt_base_url)),
             protocol_mode: None,
         }),
         gate: Mutex::new(Some((reached_tx, release_rx))),

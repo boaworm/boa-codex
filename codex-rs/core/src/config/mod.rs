@@ -62,7 +62,6 @@ use codex_config::types::ToolSuggestDisabledTool;
 use codex_config::types::ToolSuggestDiscoverable;
 use codex_config::types::TuiKeymap;
 use codex_config::types::TuiNotificationSettings;
-use codex_config::types::TuiPetAnchor;
 use codex_config::types::UriBasedFileOpener;
 use codex_config::types::WindowsSandboxModeToml;
 use codex_core_plugins::PluginLoadOutcome;
@@ -107,7 +106,10 @@ use codex_model_provider_info::LEGACY_OLLAMA_CHAT_PROVIDER_ID;
 use codex_model_provider_info::ModelProviderInfo;
 use codex_model_provider_info::OLLAMA_CHAT_PROVIDER_REMOVED_ERROR;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
+use codex_model_provider_info::boa_config_path_display;
 use codex_model_provider_info::built_in_model_providers;
+use codex_model_provider_info::default_local_provider_id;
+use codex_model_provider_info::local_endpoints_error;
 use codex_model_provider_info::merge_configured_model_providers;
 use codex_models_manager::ModelsManagerConfig;
 use codex_prompts::ResolvedModelMessages;
@@ -182,6 +184,7 @@ use toml_edit::DocumentMut;
 mod auth_keyring;
 pub mod edit;
 mod guardian_policy;
+mod local_endpoint_catalog;
 mod managed_features;
 mod metrics;
 mod network_config;
@@ -917,12 +920,6 @@ pub struct Config {
 
     /// Syntax highlighting theme override (kebab-case name).
     pub tui_theme: Option<String>,
-
-    /// Pet id preselected by the terminal pet picker.
-    pub tui_pet: Option<String>,
-
-    /// Vertical anchor used by terminal pet rendering.
-    pub tui_pet_anchor: TuiPetAnchor,
 
     /// Preferred layout for resume/fork session picker results.
     pub tui_session_picker_view: SessionPickerViewMode,
@@ -3640,7 +3637,6 @@ impl Config {
             web_search_mode: mut constrained_web_search_mode,
             allow_managed_hooks_only: _,
             allow_appshots: _,
-            allow_remote_control: _,
             computer_use: _,
             feature_requirements,
             managed_hooks: _,
@@ -4258,23 +4254,43 @@ impl Config {
         let agent_roles =
             load_agent_roles(fs, &cfg, &config_layer_stack, &mut startup_warnings).await?;
 
-        let openai_base_url = cfg
-            .openai_base_url
-            .clone()
-            .filter(|value| !value.is_empty());
-
-        let mut model_providers =
-            merge_configured_model_providers(built_in_model_providers(openai_base_url), cfg.model_providers)
-                .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidData, message))?;
+        // Local patch (M1.10 item 6): the built-in list is only the boa-config.json endpoints,
+        // so `openai_base_url` no longer reaches provider construction (it still feeds the
+        // credential-broker base URL below, so the config key itself is not dead).
+        let mut model_providers = merge_configured_model_providers(
+            built_in_model_providers(),
+            cfg.model_providers,
+        )
+        .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidData, message))?;
 
         if let Some(provider) = model_providers.get_mut(GCP_PROVIDER_ID) {
             apply_default_gcp_auth(provider, &resolved_cwd);
         }
 
-        let model_provider_id = config_layer_stack.required_model_provider().map(str::to_string)
+        // Local patch (M1.10 item 6): nothing selects a provider, so take the first
+        // boa-config.json endpoint. There is deliberately no built-in provider id to fall
+        // back to: with no endpoint and no `[model_providers]` block, loading fails here.
+        let model_provider_id = config_layer_stack
+            .required_model_provider()
+            .map(str::to_string)
             .or(model_provider)
             .or(cfg.model_provider)
-            .unwrap_or_else(|| "openai".to_string());
+            .or_else(|| default_local_provider_id().map(str::to_string))
+            .ok_or_else(|| {
+                let hint = match local_endpoints_error() {
+                    Some(err) => format!("invalid endpoint config: {err}"),
+                    None => format!(
+                        "create {config_path} (see boa-config.example.json in the source tree) \
+                         or set `model_provider` with a [model_providers.<id>] block that has \
+                         a base_url",
+                        config_path = boa_config_path_display(),
+                    ),
+                };
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("no model provider is configured: {hint}"),
+                )
+            })?;
         let model_provider = model_providers
             .get(&model_provider_id)
             .ok_or_else(|| {
@@ -4571,6 +4587,15 @@ impl Config {
 
         let check_for_update_on_startup = cfg.check_for_update_on_startup.unwrap_or(true);
         let model_catalog = load_model_catalog(cfg.model_catalog_json.clone())?;
+        // Local patch (M1.8): a model served by a boa-config.json endpoint has no upstream
+        // catalog entry; build one from the probed values instead of fallback metadata.
+        let model_catalog = model_catalog.or_else(|| {
+            local_endpoint_catalog::local_endpoint_model_catalog(
+                &model_provider_id,
+                model.as_deref(),
+                cfg.model_context_window,
+            )
+        });
 
         let log_dir = cfg
             .log_dir
@@ -5090,12 +5115,6 @@ impl Config {
                 .unwrap_or(true),
             tui_terminal_title: cfg.tui.as_ref().and_then(|t| t.terminal_title.clone()),
             tui_theme: cfg.tui.as_ref().and_then(|t| t.theme.clone()),
-            tui_pet: cfg.tui.as_ref().and_then(|t| t.pet.clone()),
-            tui_pet_anchor: cfg
-                .tui
-                .as_ref()
-                .map(|t| t.pet_anchor)
-                .unwrap_or_default(),
             tui_session_picker_view: cfg
                 .tui
                 .as_ref()

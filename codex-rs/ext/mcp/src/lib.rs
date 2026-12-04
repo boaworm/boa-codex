@@ -5,7 +5,6 @@ use codex_extension_api::McpServerContribution;
 use codex_extension_api::McpServerContributionContext;
 use codex_extension_api::McpServerContributor;
 use codex_mcp::CODEX_APPS_MCP_SERVER_NAME;
-use codex_mcp::hosted_plugin_runtime_mcp_server_config;
 
 mod catalog_observability;
 mod cloud_plugin;
@@ -39,19 +38,10 @@ impl McpServerContributor<Config> for HostedPluginRuntimeExtension {
         context: McpServerContributionContext<'a, Config>,
     ) -> ExtensionFuture<'a, Vec<McpServerContribution>> {
         Box::pin(async move {
-            let config = context.config();
-            let name = CODEX_APPS_MCP_SERVER_NAME.to_string();
-            if !config.features.enabled(codex_features::Feature::Apps) {
-                return vec![McpServerContribution::Remove { name }];
-            }
-
-            vec![McpServerContribution::HostedApps {
-                config: Box::new(hosted_plugin_runtime_mcp_server_config(
-                    &config.chatgpt_base_url,
-                    config.apps_mcp_product_sku.as_deref(),
-                    context.originator(),
-                )),
-                protocol_mode: None,
+            // Local patch: never contribute the ChatGPT-hosted apps/plugin MCP server.
+            let _ = context;
+            vec![McpServerContribution::Remove {
+                name: CODEX_APPS_MCP_SERVER_NAME.to_string(),
             }]
         })
     }

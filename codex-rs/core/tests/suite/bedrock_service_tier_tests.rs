@@ -4,7 +4,7 @@ use codex_login::CodexAuth;
 use codex_login::auth::BedrockApiKeyAuth;
 use codex_model_provider_info::AMAZON_BEDROCK_PROVIDER_ID;
 use codex_model_provider_info::AMAZON_BEDROCK_RUNTIME_PROVIDER_ID;
-use codex_model_provider_info::built_in_model_providers;
+use codex_model_provider_info::ModelProviderInfo;
 use codex_protocol::openai_models::ModelServiceTier;
 use core_test_support::responses;
 use core_test_support::skip_if_no_network;
@@ -41,9 +41,13 @@ async fn bedrock_ultrafast_can_be_configured_and_toggled(
         .with_config(move |config| {
             let base_url = config.model_provider.base_url.clone();
             config.model_provider_id = provider_id.to_string();
-            config.model_provider = built_in_model_providers(/*openai_base_url*/ None)
-                .remove(provider_id)
-                .expect("built-in Bedrock provider");
+            // Local patch (M1.10 item 6): the Bedrock entries are no longer built in, so
+            // build the same provider from its constructor.
+            config.model_provider = if provider_id == AMAZON_BEDROCK_PROVIDER_ID {
+                ModelProviderInfo::create_amazon_bedrock_provider(/*aws*/ None)
+            } else {
+                ModelProviderInfo::create_amazon_bedrock_runtime_provider(/*aws*/ None)
+            };
             config.model_provider.base_url = base_url;
             config.service_tier = Some("ultrafast".to_string());
         })
@@ -119,9 +123,13 @@ async fn bedrock_custom_catalog_controls_service_tiers(
         .with_config(move |config| {
             let base_url = config.model_provider.base_url.clone();
             config.model_provider_id = provider_id.to_string();
-            config.model_provider = built_in_model_providers(/*openai_base_url*/ None)
-                .remove(provider_id)
-                .expect("built-in Bedrock provider");
+            // Local patch (M1.10 item 6): the Bedrock entries are no longer built in, so
+            // build the same provider from its constructor.
+            config.model_provider = if provider_id == AMAZON_BEDROCK_PROVIDER_ID {
+                ModelProviderInfo::create_amazon_bedrock_provider(/*aws*/ None)
+            } else {
+                ModelProviderInfo::create_amazon_bedrock_runtime_provider(/*aws*/ None)
+            };
             config.model_provider.base_url = base_url;
             config.service_tier = tier.map(str::to_string);
         })

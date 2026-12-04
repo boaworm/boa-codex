@@ -266,7 +266,7 @@ pub(crate) struct InterruptionNotice(pub(crate) Option<String>);
 impl HistoryCell for InterruptionNotice {
     fn display_lines(&self, _width: u16) -> Vec<Line<'static>> {
         vec![
-            Line::from("■ Conversation interrupted - use /feedback if something went wrong")
+            Line::from("■ Conversation interrupted")
                 .style(crate::style::secondary_text_style()),
         ]
     }

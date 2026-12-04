@@ -185,7 +185,7 @@ async fn pending_mcp_action_uses_the_configured_reviewer(case: ReviewCase) -> Re
             serde_json::to_string(&catalog_path)?
         ))
         .with_model_provider("openai-custom")
-        .with_provider_name("OpenAI")
+        .with_provider_name("OpenAI (test)")
         .with_provider_config("requires_openai_auth = true")
         .with_root_config(&format!("chatgpt_base_url = \"{}\"", server.uri()))
         .enable_feature(Feature::Apps)

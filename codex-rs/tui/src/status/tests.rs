@@ -1766,17 +1766,6 @@ async fn status_snapshot_uses_default_reasoning_when_config_empty() {
     for (remote_connection, snapshot) in connections.into_iter().chain([
         (
             remote_connection_status_value(
-                &crate::AppServerTarget::Cloud,
-                /*server_version*/ None,
-            ),
-            "status_snapshot_cloud_server",
-        ),
-        (
-            remote_connection_status_value(&crate::AppServerTarget::Cloud, Some("0.133.0")),
-            "status_snapshot_cloud_server_with_version",
-        ),
-        (
-            remote_connection_status_value(
                 &crate::AppServerTarget::Remote {
                     endpoint: crate::resolve_remote_addr("ws://devbox.example.com:4500").unwrap(),
                 },

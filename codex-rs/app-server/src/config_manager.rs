@@ -1,11 +1,9 @@
 use codex_app_server_protocol::ModelProviderError;
 use codex_arg0::Arg0DispatchPaths;
-use codex_cloud_config::managed_config_bundle_loader;
 use codex_config::CloudConfigBundleLoader;
 use codex_config::ConfigLayerStack;
 use codex_config::LoaderOverrides;
 use codex_config::ThreadConfigLoader;
-use codex_config::apply_default_gcp_auth;
 use codex_config::loader::load_config_layers_state;
 use codex_config::loader::load_managed_requirements_state;
 use codex_core::GuardianPolicyLoader;
@@ -17,12 +15,7 @@ use codex_exec_server::LOCAL_FS;
 use codex_features::feature_for_key;
 use codex_login::AuthManager;
 use codex_login::default_client::set_default_client_residency_requirement;
-use codex_model_provider_info::AMAZON_BEDROCK_PROVIDER_ID;
-use codex_model_provider_info::AMAZON_BEDROCK_RUNTIME_PROVIDER_ID;
-use codex_model_provider_info::GCP_PROVIDER_ID;
-use codex_model_provider_info::OPENAI_PROVIDER_ID;
 use codex_model_provider_info::built_in_model_providers;
-use codex_model_provider_info::merge_configured_model_providers;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_json_to_toml::json_to_toml;
 use futures::future::BoxFuture;
@@ -203,8 +196,8 @@ impl ConfigManager {
 
     pub(crate) async fn update_managed_config_loader(
         &self,
-        auth_manager: Arc<AuthManager>,
-        config: &Config,
+        _auth_manager: Arc<AuthManager>,
+        _config: &Config,
     ) {
         // Keep config-server settings and their refresh worker when only
         // ChatGPT/API-key credentials change.
@@ -216,33 +209,12 @@ impl ConfigManager {
             self.revoke_mcp_ema();
             return;
         }
-        let loader = managed_config_bundle_loader(
-            auth_manager,
-            config.chatgpt_base_url.clone(),
-            self.codex_home.clone(),
-            config
-                .http_client_factory()
-                .with_network_policy(self.local_network_policy.policy()),
-            config.config_layer_stack.requirements_toml(),
-        )
-        .await;
+        let loader = CloudConfigBundleLoader::default();
         if let Ok(mut guard) = self.cloud_config_bundle.write() {
             guard.retire_ema_policy();
             *guard = loader;
         } else {
             warn!("failed to update cloud config bundle loader");
-        }
-        self.revoke_mcp_ema();
-    }
-
-    pub(crate) fn clear_chatgpt_config_loader(&self) {
-        if let Ok(mut guard) = self.cloud_config_bundle.write() {
-            if guard.config_server().is_none() {
-                guard.retire_ema_policy();
-                *guard = CloudConfigBundleLoader::default();
-            }
-        } else {
-            warn!("failed to clear cloud config bundle loader");
         }
         self.revoke_mcp_ema();
     }
@@ -327,35 +299,6 @@ impl ConfigManager {
         Ok(config)
     }
 
-    /// Refreshes global settings and managed requirements using already fetched session layers.
-    pub(crate) async fn load_retained_session_config(
-        &self,
-        session_layers: &ConfigLayerStack,
-        cwd: &Path,
-    ) -> std::io::Result<Config> {
-        let mcp_ema_cancellation = self.capture_mcp_ema_cancellation();
-        let mut manager = self.clone();
-        manager.thread_config_loader = Arc::new(codex_config::NoopThreadConfigLoader);
-        let refreshed_layers = manager
-            .load_config_layers_for_cwd(AbsolutePathBuf::from_absolute_path(cwd)?)
-            .await?;
-        // Merge the retained provider definitions before resolving managed provider selection.
-        let mut config = Config::rebuild_with_session_layers(
-            session_layers,
-            cwd.to_path_buf(),
-            &refreshed_layers,
-            AbsolutePathBuf::from_absolute_path(&self.codex_home)?,
-        )
-        .await?;
-        self.apply_network_policy(&mut config);
-        self.apply_runtime_feature_enablement(&mut config);
-        self.apply_process_settings(&mut config);
-        config.config_layer_stack = config
-            .config_layer_stack
-            .with_mcp_ema_cancellation(mcp_ema_cancellation);
-        Ok(config)
-    }
-
     /// Checks the retained session route against current managed provider requirements.
     pub(crate) async fn check_thread_model_provider(
         &self,
@@ -384,34 +327,10 @@ impl ConfigManager {
             .as_ref()
             .and_then(|providers| providers.get(&current.model_provider_id))
             .cloned();
-        let required_provider = match required_provider {
-            Some(provider)
-                if matches!(
-                    current.model_provider_id.as_str(),
-                    AMAZON_BEDROCK_PROVIDER_ID
-                        | AMAZON_BEDROCK_RUNTIME_PROVIDER_ID
-                        | GCP_PROVIDER_ID
-                        | OPENAI_PROVIDER_ID
-                ) =>
-            {
-                // Managed overrides must receive the same built-in defaults as startup config.
-                // OpenAI's inference URL belongs to the retained session, not the catalog override.
-                let mut provider = merge_configured_model_providers(
-                    built_in_model_providers(current.model_provider.base_url.clone()),
-                    HashMap::from([(current.model_provider_id.clone(), provider)]),
-                )
-                .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidData, message))?
-                .remove(&current.model_provider_id);
-                if current.model_provider_id == GCP_PROVIDER_ID
-                    && let Some(provider) = provider.as_mut()
-                {
-                    apply_default_gcp_auth(provider, &current.cwd);
-                }
-                provider
-            }
-            Some(provider) => Some(provider),
-            None => None,
-        };
+        // Local patch (M1.10 item 6): a managed override used to be merged onto the built-in
+        // definition for openai/amazon-bedrock/amazon-bedrock-runtime/gcp. Those ids are
+        // retired (config validation rejects them), and nothing else had a built-in definition
+        // to merge into, so `required_provider` above is the provider as written.
         let definition_changed = required_provider
             .as_ref()
             .is_some_and(|provider| provider != &current.model_provider);
@@ -530,6 +449,8 @@ impl ConfigManager {
     }
 
     /// Validates saved and requested providers before resume overrides or policy can replace them.
+    /// A resume may name a different provider: every configured endpoint speaks the same
+    /// OpenAI-compatible API, so the picked route replaces the saved one instead of being refused.
     pub(crate) async fn load_for_resume(
         &self,
         saved_provider: Option<&str>,
@@ -544,7 +465,11 @@ impl ConfigManager {
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_owned)
         });
-        if let Some(saved) = saved_provider {
+        // Only a resume that omits a route inherits the saved one. Harness overrides outrank the
+        // launch-time layers, so restoring here would also discard a caller's explicit choice.
+        if requested_provider.is_none()
+            && let Some(saved) = saved_provider
+        {
             typesafe_overrides.model_provider = Some(saved.to_owned());
         }
         self.load_with_validation(
@@ -553,11 +478,17 @@ impl ConfigManager {
             typesafe_overrides,
             cwd,
             |config, _overrides, layers| {
-                let requested_provider = requested_provider
+                // Local patch (M1.10 item 6): the third `"openai"` fallback. Nothing was
+                // requested and nothing is saved, so there is no route to validate; the
+                // first boa-config.json endpoint stands in for the removed built-in default.
+                let Some(requested_provider) = requested_provider
                     .as_deref()
                     .or(saved_provider)
                     .or(config.model_provider.as_deref())
-                    .unwrap_or("openai");
+                    .or_else(|| codex_model_provider_info::default_local_provider_id())
+                else {
+                    return Ok(());
+                };
                 // Validate the saved route even when a client sends a provider override.
                 for provider in [
                     saved_provider.unwrap_or(requested_provider),
@@ -574,9 +505,10 @@ impl ConfigManager {
                             },
                         ));
                     }
+                    // Local patch (M1.10 item 6): the built-in set is the boa-config.json
+                    // endpoints; a retired built-in id is rejected by config validation.
                     if !config.model_providers.contains_key(provider)
-                        && !built_in_model_providers(config.openai_base_url.clone())
-                            .contains_key(provider)
+                        && !built_in_model_providers().contains_key(provider)
                     {
                         return Err(std::io::Error::new(
                             std::io::ErrorKind::NotFound,
@@ -585,14 +517,6 @@ impl ConfigManager {
                             },
                         ));
                     }
-                }
-                if let Some(saved) = saved_provider
-                    && saved != requested_provider
-                {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidInput,
-                        format!("Cannot change this thread's model provider from `{saved}` to `{requested_provider}` on resume."),
-                    ));
                 }
                 Ok(())
             },

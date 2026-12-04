@@ -560,28 +560,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "async-stream"
-version = "0.3.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0b5a71a6f37880a80d1d7f19efd781e4b5de42c88f0722cc13bcb6cc2cfe8476"
-dependencies = [
- "async-stream-impl",
- "futures-core",
- "pin-project-lite",
-]
-
-[[package]]
-name = "async-stream-impl"
-version = "0.3.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c7c24de15d275a1ecfd47a380fb4d5ec9bfe0933f309ed5e705b775596a3574d"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.117",
-]
-
-[[package]]
 name = "async-task"
 version = "4.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1908,7 +1886,6 @@ dependencies = [
  "clap",
  "codex-agent-message-board-host",
  "codex-analytics",
- "codex-app-server-daemon",
  "codex-app-server-protocol",
  "codex-app-server-remote-client",
  "codex-app-server-transport",
@@ -1916,7 +1893,6 @@ dependencies = [
  "codex-aws-auth",
  "codex-backend-client",
  "codex-chatgpt",
- "codex-cloud-config",
  "codex-code-mode",
  "codex-config",
  "codex-connectors",
@@ -2028,7 +2004,6 @@ dependencies = [
  "codex-app-server-remote-client",
  "codex-arg0",
  "codex-backend-client",
- "codex-cloud-client",
  "codex-config",
  "codex-core",
  "codex-exec-server",
@@ -2037,6 +2012,7 @@ dependencies = [
  "codex-login",
  "codex-model-provider",
  "codex-protocol",
+ "codex-test-provider-support",
  "codex-uds",
  "codex-utils-absolute-path",
  "color-eyre",
@@ -2052,37 +2028,6 @@ dependencies = [
  "tracing",
  "url",
  "wiremock",
-]
-
-[[package]]
-name = "codex-app-server-daemon"
-version = "0.173.0"
-dependencies = [
- "anyhow",
- "blake3",
- "codex-app-server-protocol",
- "codex-app-server-transport",
- "codex-config",
- "codex-exec-server",
- "codex-features",
- "codex-http-client",
- "codex-install-context",
- "codex-uds",
- "codex-utils-cargo-bin",
- "codex-utils-home-dir",
- "codex-utils-process",
- "futures",
- "libc",
- "pretty_assertions",
- "semver",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tokio-tungstenite",
- "tracing",
- "tracing-appender",
- "tracing-subscriber",
 ]
 
 [[package]]
@@ -2376,6 +2321,7 @@ dependencies = [
  "codex-plugin",
  "codex-protocol",
  "codex-runtime-agent-instance",
+ "codex-test-provider-support",
  "codex-utils-cargo-bin",
  "codex-utils-cli",
  "pretty_assertions",
@@ -2399,15 +2345,12 @@ dependencies = [
  "chrono",
  "clap",
  "clap_complete",
- "codex-api",
  "codex-app-server",
  "codex-app-server-client",
- "codex-app-server-daemon",
  "codex-app-server-protocol",
  "codex-app-server-test-client",
  "codex-arg0",
  "codex-build-info",
- "codex-cloud-config",
  "codex-config",
  "codex-core",
  "codex-core-plugins",
@@ -2418,15 +2361,11 @@ dependencies = [
  "codex-extension-api",
  "codex-features",
  "codex-git-attribution",
- "codex-git-utils",
- "codex-history",
  "codex-home",
  "codex-http-client",
- "codex-install-context",
  "codex-login",
  "codex-mcp",
  "codex-memories-write",
- "codex-model-provider",
  "codex-models-manager",
  "codex-multi-env-copy-file",
  "codex-plugin",
@@ -2437,7 +2376,6 @@ dependencies = [
  "codex-sandboxing",
  "codex-skills-extension",
  "codex-state",
- "codex-tcp-tunnel",
  "codex-terminal-detection",
  "codex-thread-store",
  "codex-tui",
@@ -2445,7 +2383,6 @@ dependencies = [
  "codex-utils-absolute-path",
  "codex-utils-cargo-bin",
  "codex-utils-cli",
- "codex-utils-path",
  "codex-utils-path-uri",
  "codex-utils-process",
  "codex-utils-pty",
@@ -2459,7 +2396,6 @@ dependencies = [
  "insta",
  "jsonwebtoken",
  "libc",
- "os_info",
  "owo-colors",
  "predicates",
  "pretty_assertions",
@@ -2469,7 +2405,6 @@ dependencies = [
  "sha2 0.10.9",
  "sqlx",
  "supports-color 3.0.2",
- "sys-locale",
  "tar",
  "tempfile",
  "tikv-jemallocator",
@@ -2477,12 +2412,9 @@ dependencies = [
  "tokio-tungstenite",
  "toml 0.9.11+spec-1.1.0",
  "tracing",
- "unicode-segmentation",
  "url",
  "vt100",
- "which",
  "wiremock",
- "zstd 0.13.3",
 ]
 
 [[package]]
@@ -2497,62 +2429,6 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
-]
-
-[[package]]
-name = "codex-cloud-client"
-version = "0.173.0"
-dependencies = [
- "anyhow",
- "async-stream",
- "bytes",
- "codex-http-client",
- "futures",
- "http 1.4.0",
- "http-body-util",
- "hyper",
- "hyper-util",
- "pretty_assertions",
- "prost",
- "serde",
- "serde_json",
- "thiserror 2.0.18",
- "tokio",
- "tokio-rustls",
- "tonic",
- "tonic-prost",
- "tower",
- "url",
-]
-
-[[package]]
-name = "codex-cloud-config"
-version = "0.173.0"
-dependencies = [
- "base64 0.22.1",
- "chrono",
- "codex-agent-identity",
- "codex-async-utils",
- "codex-backend-client",
- "codex-config",
- "codex-core",
- "codex-exec-server",
- "codex-http-client",
- "codex-keyring-store",
- "codex-login",
- "codex-otel",
- "codex-protocol",
- "codex-rmcp-client",
- "hmac 0.12.1",
- "pretty_assertions",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "thiserror 2.0.18",
- "tokio",
- "tracing",
- "wiremock",
 ]
 
 [[package]]
@@ -2986,7 +2862,6 @@ dependencies = [
  "codex-app-server-protocol",
  "codex-apply-patch",
  "codex-arg0",
- "codex-cloud-config",
  "codex-config",
  "codex-core",
  "codex-exec-server",
@@ -2999,6 +2874,7 @@ dependencies = [
  "codex-otel",
  "codex-protocol",
  "codex-rollout",
+ "codex-test-provider-support",
  "codex-utils-absolute-path",
  "codex-utils-cargo-bin",
  "codex-utils-cli",
@@ -3111,7 +2987,6 @@ dependencies = [
  "codex-arg0",
  "codex-aws-auth",
  "codex-build-info",
- "codex-cloud-config",
  "codex-config",
  "codex-core",
  "codex-exec-server",
@@ -3267,6 +3142,7 @@ dependencies = [
  "codex-plugin",
  "codex-protocol",
  "codex-rollout",
+ "codex-test-provider-support",
  "codex-thread-store",
  "codex-utils-output-truncation",
  "linkify",
@@ -3602,6 +3478,7 @@ dependencies = [
  "codex-model-provider",
  "codex-model-provider-info",
  "codex-protocol",
+ "codex-test-provider-support",
  "codex-tools",
  "codex-utils-output-truncation",
  "core_test_support",
@@ -4419,25 +4296,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "codex-realtime-webrtc"
-version = "0.173.0"
-dependencies = [
- "anyhow",
- "codex-build-info",
- "codex-install-context",
- "codex-utils-cargo-bin",
- "codex-utils-pty",
- "ctor 0.6.3",
- "futures",
- "libc",
- "pretty_assertions",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
-]
-
-[[package]]
 name = "codex-response-debug-context"
 version = "0.173.0"
 dependencies = [
@@ -4736,30 +4594,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "codex-tcp-tunnel"
-version = "0.173.0"
-dependencies = [
- "anyhow",
- "bytes",
- "clap",
- "h2",
- "h3",
- "h3-quinn",
- "http 1.4.0",
- "hyper-rustls",
- "hyper-util",
- "pretty_assertions",
- "quinn",
- "rcgen",
- "rustls",
- "rustls-native-certs",
- "tokio",
- "tokio-rustls",
- "tower-service",
- "url",
-]
-
-[[package]]
 name = "codex-terminal-detection"
 version = "0.173.0"
 dependencies = [
@@ -4773,6 +4607,14 @@ version = "0.173.0"
 dependencies = [
  "codex-arg0",
  "tempfile",
+]
+
+[[package]]
+name = "codex-test-provider-support"
+version = "0.173.0"
+dependencies = [
+ "codex-model-provider-info",
+ "ctor 0.6.3",
 ]
 
 [[package]]
@@ -4878,12 +4720,10 @@ dependencies = [
  "codex-ansi-escape",
  "codex-api",
  "codex-app-server-client",
- "codex-app-server-daemon",
  "codex-app-server-protocol",
  "codex-arg0",
  "codex-backend-client",
  "codex-build-info",
- "codex-cloud-config",
  "codex-config",
  "codex-connectors",
  "codex-context-fragments",
@@ -4908,7 +4748,6 @@ dependencies = [
  "codex-prompts",
  "codex-protocol",
  "codex-protocol-test-support",
- "codex-realtime-webrtc",
  "codex-rollout",
  "codex-sandboxing",
  "codex-shell-command",
@@ -5358,6 +5197,7 @@ dependencies = [
  "codex-model-provider-info",
  "codex-otel",
  "codex-protocol",
+ "codex-test-provider-support",
  "codex-tools",
  "http 1.4.0",
  "pretty_assertions",
@@ -8129,32 +7969,6 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
-]
-
-[[package]]
-name = "h3"
-version = "0.0.8"
-source = "git+https://github.com/hyperium/h3?rev=e07e69412876f7e26f026bd75a48b2704d8c8283#e07e69412876f7e26f026bd75a48b2704d8c8283"
-dependencies = [
- "bytes",
- "fastrand",
- "futures-util",
- "http 1.4.0",
- "pin-project-lite",
- "tokio",
-]
-
-[[package]]
-name = "h3-quinn"
-version = "0.0.10"
-source = "git+https://github.com/hyperium/h3?rev=e07e69412876f7e26f026bd75a48b2704d8c8283#e07e69412876f7e26f026bd75a48b2704d8c8283"
-dependencies = [
- "bytes",
- "futures",
- "h3",
- "quinn",
- "tokio",
- "tokio-util",
 ]
 
 [[package]]
@@ -11348,7 +11162,6 @@ checksum = "b9e20a958963c291dc322d98411f541009df2ced7b5a4f2bd52337638cfccf20"
 dependencies = [
  "bytes",
  "cfg_aliases 0.2.1",
- "futures-io",
  "pin-project-lite",
  "quinn-proto",
  "quinn-udp",

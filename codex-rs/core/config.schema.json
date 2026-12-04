@@ -1309,9 +1309,6 @@
             "remote_compaction_v2": {
               "type": "boolean"
             },
-            "remote_control": {
-              "type": "boolean"
-            },
             "remote_models": {
               "type": "boolean"
             },
@@ -3413,7 +3410,7 @@
           "type": "string"
         },
         "model_catalog_url": {
-          "description": "Optional full URL for a Codex-native model catalog. When unset, OpenAI discovery uses the Codex backend unless `base_url` overrides the inference endpoint. The endpoint must serve the Codex catalog format, not the public `/v1/models` API.\n\nFor built-in OpenAI, set this under `[model_providers.openai]`; other non-default provider overrides are rejected. The URL must use HTTPS and an allowed ChatGPT host. Other hosts require a custom provider. Inference still uses `openai_base_url`.\n\nCatalog requests use the provider's credentials, including an API key or ChatGPT access token. Only configure an endpoint you trust with those credentials. Setting this URL does not grant catalog access or guarantee that the endpoint accepts a regional API key. Existing discovery gates and entitlement checks apply.",
+          "description": "Optional full URL for a Codex-native model catalog. When unset, OpenAI discovery uses the Codex backend unless `base_url` overrides the inference endpoint. The endpoint must serve the Codex catalog format, not the public `/v1/models` API.\n\nLocal patch (M1.10 item 6): read from a provider you declare under `[model_providers.<id>]`. It also used to be accepted as an override of the built-in OpenAI provider; that entry is deleted, so the override is gone with it. With `gateway_oauth` configured the URL must share the gateway's origin.\n\nCatalog requests use the provider's credentials, including an API key or ChatGPT access token. Only configure an endpoint you trust with those credentials. Setting this URL does not grant catalog access or guarantee that the endpoint accepts a regional API key. Existing discovery gates and entitlement checks apply.",
           "type": "string"
         },
         "name": {
@@ -4165,8 +4162,7 @@
       "oneOf": [
         {
           "enum": [
-            "none",
-            "statsig"
+            "none"
           ],
           "type": "string"
         },
@@ -5820,20 +5816,6 @@
           "default": true,
           "description": "Enable desktop notifications from the TUI. Defaults to `true`."
         },
-        "pet": {
-          "default": null,
-          "description": "Pet id to preselect in the terminal pet picker.\n\nCustom pet ids resolve against CODEX_HOME/pets/<pet-id>/pet.json.",
-          "type": "string"
-        },
-        "pet_anchor": {
-          "allOf": [
-            {
-              "$ref": "#/definitions/TuiPetAnchor"
-            }
-          ],
-          "default": "composer",
-          "description": "Where the terminal pet should anchor vertically.\n\nDefaults to `composer`, which follows the current TUI composer viewport."
-        },
         "presets": {
           "additionalProperties": {
             "$ref": "#/definitions/Preset"
@@ -7258,24 +7240,6 @@
       },
       "type": "object"
     },
-    "TuiPetAnchor": {
-      "oneOf": [
-        {
-          "description": "Anchor the pet to the bottom of the current TUI composer viewport.",
-          "enum": [
-            "composer"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "Anchor the pet to the physical bottom of the terminal screen.",
-          "enum": [
-            "screen-bottom"
-          ],
-          "type": "string"
-        }
-      ]
-    },
     "TuiRendering": {
       "additionalProperties": false,
       "description": "Optional rich renderers. Disabled renderers preserve the original source.",
@@ -8684,9 +8648,6 @@
         "remote_compaction_v2": {
           "type": "boolean"
         },
-        "remote_control": {
-          "type": "boolean"
-        },
         "remote_models": {
           "type": "boolean"
         },
@@ -9024,6 +8985,13 @@
       "description": "System instructions.",
       "type": "string"
     },
+    "local_endpoints": {
+      "description": "Local patch: provider ids probed by the startup endpoint picker, in display order. Defaults to every endpoint in `$CODEX_HOME/boa-config.json`. Other ids must be defined under `[model_providers.<id>]`.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "log_dir": {
       "allOf": [
         {
@@ -9190,7 +9158,7 @@
       "description": "Orchestrator-owned feature settings."
     },
     "oss_provider": {
-      "description": "Preferred OSS provider for local models, e.g. \"lmstudio\" or \"ollama\".",
+      "description": "Local endpoint (provider id) to use without showing the startup picker.",
       "type": "string"
     },
     "otel": {

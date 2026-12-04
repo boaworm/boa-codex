@@ -29,7 +29,6 @@ impl AppServerSession {
     /// profile from disk before /new, so only invocation flags can pin its provider.
     pub(crate) fn client_provider_override_for_new_chats(&self, config: &Config) -> Option<String> {
         match self.thread_params_mode() {
-            ThreadParamsMode::Cloud => None,
             ThreadParamsMode::Remote => self.explicit_model_provider(config),
             ThreadParamsMode::Embedded => {
                 let launch_flag = self.model_provider_override.is_some()
@@ -71,16 +70,25 @@ impl AppServerSession {
         ) else {
             return Ok(None);
         };
-        Ok(crate::config_update::read_effective_config_if_supported(
+        let effective = crate::config_update::read_effective_config_if_supported(
             self.request_handle(),
             std::path::Path::new(&cwd),
         )
-        .await?
-        .map(|config| {
-            config
-                .config
-                .model_provider
-                .unwrap_or_else(|| "openai".to_string())
-        }))
+        .await?;
+        let Some(config) = effective.map(|effective| effective.config) else {
+            return Ok(None);
+        };
+        // Local patch (M1.10 item 6): there is no built-in provider to assume when the server
+        // has no `model_provider`; the first boa-config.json endpoint stands in for it.
+        let provider = config
+            .model_provider
+            .or_else(|| codex_model_provider_info::default_local_provider_id().map(str::to_string))
+            .ok_or_else(|| {
+                color_eyre::eyre::Report::msg(format!(
+                    "no model provider is configured: create {}",
+                    codex_model_provider_info::boa_config_path_display(),
+                ))
+            })?;
+        Ok(Some(provider))
     }
 }

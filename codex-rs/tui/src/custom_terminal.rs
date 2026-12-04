@@ -403,7 +403,7 @@ where
         let cursor_style = frame.cursor_style;
         let mut images = std::mem::take(&mut frame.image_placements);
         let first_id = if let Some(base) = self.tmux_kitty_image_base {
-            images.truncate(254); // The last two pane IDs belong to the pet and picker.
+            images.truncate(254); // Leave the highest two pane image IDs unused.
             base
         } else {
             crate::transcript_image::FIRST_IMAGE_ID
@@ -429,7 +429,7 @@ where
         {
             for (index, image) in images.iter_mut().enumerate() {
                 if image.terminal_id.is_none()
-                    && image.image.protocol != crate::pets::ImageProtocol::Sixel
+                    && image.image.protocol != crate::terminal_image::ImageProtocol::Sixel
                     && let Some(previous) = retained_images.iter().position(|old| {
                         std::sync::Arc::ptr_eq(&old.image, &image.image)
                             && old.first_row == image.first_row
@@ -445,13 +445,14 @@ where
         }
         for old in retained_images.drain(..) {
             match old.image.protocol {
-                crate::pets::ImageProtocol::Kitty | crate::pets::ImageProtocol::KittyLocalFile => {
+                crate::terminal_image::ImageProtocol::Kitty
+                | crate::terminal_image::ImageProtocol::KittyLocalFile => {
                     if let Some(id) = old.terminal_id {
                         self.backend
-                            .write_all(crate::pets::kitty_delete_image(id).as_bytes())?;
+                            .write_all(crate::terminal_image::kitty_delete_image(id).as_bytes())?;
                     }
                 }
-                crate::pets::ImageProtocol::Sixel => self.invalidate_viewport(),
+                crate::terminal_image::ImageProtocol::Sixel => self.invalidate_viewport(),
             }
         }
 
@@ -498,7 +499,7 @@ where
                 MoveTo(image.area.x, image.area.y)
             )?;
             self.backend
-                .write_all(crate::pets::kitty_move_image(id, image.area).as_bytes())?;
+                .write_all(crate::terminal_image::kitty_move_image(id, image.area).as_bytes())?;
             queue!(self.backend, RestorePosition)?;
         }
         for index in redraw {
@@ -507,9 +508,9 @@ where
                 .terminal_id
                 .ok_or_else(|| io::Error::other("missing terminal ID for placement"))?;
             let kitty_placement = if tmux {
-                crate::pets::KittyPlacement::Virtual(id)
+                crate::terminal_image::KittyPlacement::Virtual(id)
             } else {
-                crate::pets::KittyPlacement::Cursor(id)
+                crate::terminal_image::KittyPlacement::Cursor(id)
             };
             placement.file = placement
                 .image
@@ -596,18 +597,6 @@ where
         // Reset the back buffer to make sure the next update will redraw everything.
         self.invalidate_viewport();
         Ok(())
-    }
-
-    // The pet draws after the text frame. Mark its placeholder cells so the next diff
-    // restores the underlying text when the sprite moves or disappears.
-    pub(crate) fn mark_pet_placeholders(&mut self, request: Option<&crate::pets::AmbientPetDraw>) {
-        if self.tmux_kitty_image_base.is_some()
-            && let Some(sprite) = request
-        {
-            for pos in sprite.area().intersection(self.viewport_area).positions() {
-                self.previous_buffer_mut()[pos].set_diff_option(CellDiffOption::AlwaysUpdate);
-            }
-        }
     }
 
     /// Force the next draw pass to repaint the entire viewport after raw terminal
@@ -1009,9 +998,9 @@ mod tests {
             .save(&path)
             .unwrap();
         for (protocol, tmux_base) in [
-            (crate::pets::ImageProtocol::Kitty, None),
-            (crate::pets::ImageProtocol::KittyLocalFile, None),
-            (crate::pets::ImageProtocol::Kitty, Some(0x80_0100)),
+            (crate::terminal_image::ImageProtocol::Kitty, None),
+            (crate::terminal_image::ImageProtocol::KittyLocalFile, None),
+            (crate::terminal_image::ImageProtocol::Kitty, Some(0x80_0100)),
         ] {
             let image = std::sync::Arc::new(
                 crate::transcript_image::TranscriptImage::load(
@@ -1075,7 +1064,7 @@ mod tests {
                     grid.replace('\x1b', "\nESC").trim()
                 );
             }
-            if protocol == crate::pets::ImageProtocol::KittyLocalFile {
+            if protocol == crate::terminal_image::ImageProtocol::KittyLocalFile {
                 assert!(output.contains("t=f") && output.contains("C=1"));
                 assert!(retained[0].file.as_ref().unwrap().path().exists());
             } else {
@@ -1091,7 +1080,7 @@ mod tests {
 
     #[test]
     fn native_kitty_moves_an_image_without_resending_other_visible_images() {
-        use crate::pets::ImageProtocol;
+        use crate::terminal_image::ImageProtocol;
         use crate::transcript_image::ImagePlacement;
         use crate::transcript_image::TranscriptImage;
         use std::sync::Arc;

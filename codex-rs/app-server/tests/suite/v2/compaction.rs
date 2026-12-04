@@ -313,7 +313,7 @@ async fn compaction_error_window_reaches_analytics(
         .with_root_config(&format!("chatgpt_base_url = \"{}\"", server.uri()));
     if let CompactionRoute::Remote = route {
         config = config
-            .with_provider_name("OpenAI")
+            .with_provider_name("OpenAI (test)")
             .with_provider_config("requires_openai_auth = true");
     }
     config.write(codex_home.path())?;
@@ -404,7 +404,7 @@ async fn auto_compaction_emits_started_and_completed_items(route: CompactionRout
     let mut config = compaction_config(&server.uri(), /*auto_compact_limit*/ 200_000);
     if let CompactionRoute::Remote = route {
         config = config
-            .with_provider_name("OpenAI")
+            .with_provider_name("OpenAI (test)")
             .with_provider_config("requires_openai_auth = true");
         write_chatgpt_auth(
             codex_home.path(),

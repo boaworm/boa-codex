@@ -782,7 +782,7 @@ async fn external_auth_refreshes_on_unauthorized(model_path: &str) -> Result<()>
         CreateConfigTomlParams {
             model_provider_id: Some("routing".into()),
             extra_provider_config: Some(format!(
-                "[model_providers.routing]\nname = \"OpenAI\"\nrequires_openai_auth = true\nbase_url = \"{}{model_path}\"\nrequest_max_retries = 0\nstream_max_retries = 0\n",
+                "[model_providers.routing]\nname = \"OpenAI (test)\"\nrequires_openai_auth = true\nbase_url = \"{}{model_path}\"\nrequest_max_retries = 0\nstream_max_retries = 0\n",
                 mock_server.uri(),
             )),
             chatgpt_base_url: Some(format!("{}/backend-api", backend.uri())),

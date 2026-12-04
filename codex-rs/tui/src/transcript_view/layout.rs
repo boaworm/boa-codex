@@ -141,11 +141,10 @@ pub(super) struct CellPresentation {
     summarized: bool,
     separated: bool,
     shares_prompt_background: bool,
-    turn_tip_space: bool,
     expanded: bool,
     disclosure: bool,
     detailed: bool,
-    image_protocol: Option<crate::pets::ImageProtocol>,
+    image_protocol: Option<crate::terminal_image::ImageProtocol>,
 }
 
 impl TranscriptView {
@@ -166,7 +165,6 @@ impl TranscriptView {
             summarized: false,
             separated: false,
             shares_prompt_background: false,
-            turn_tip_space: false,
             expanded: disclosure && (full_content || manually_expanded),
             disclosure,
             detailed: full_content,
@@ -309,7 +307,6 @@ impl TranscriptView {
         presentation.separated =
             index > 0 && !cell.is_stream_continuation() && !shares_prompt_background;
         presentation.shares_prompt_background = shares_prompt_background;
-        presentation.turn_tip_space = self.turn_tip_key == Some(EntryKey::cell(cell));
         Some(self.cache.get(cell, width, presentation, || {
             let mut layout =
                 cell_content_layout(cell.as_ref(), width, mode, presentation, shortcut);
@@ -380,11 +377,7 @@ impl LayoutCache {
         } else {
             layout
         };
-        let layout = Arc::new(if presentation.turn_tip_space {
-            layout.with_leading_spacer()
-        } else {
-            layout
-        });
+        let layout = Arc::new(layout);
         self.entries.retain(|entry| !entry.source.ptr_eq(&source));
         self.entries.push(CachedLayout {
             source,

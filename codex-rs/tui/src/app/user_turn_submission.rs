@@ -40,16 +40,6 @@ pub(super) async fn try_submit_user_turn(
     }
     let intent = if *turn_trigger == "user" {
         match (*cloud_submission, app_server.thread_params_mode()) {
-            (
-                CloudSubmissionIntent::QuestionAnswer { during_turn },
-                crate::ThreadParamsMode::Cloud,
-            ) => {
-                if during_turn {
-                    CloudSubmissionIntent::StartOrSteer
-                } else {
-                    CloudSubmissionIntent::StartIfIdle
-                }
-            }
             (CloudSubmissionIntent::QuestionAnswer { .. }, _) => {
                 CloudSubmissionIntent::UseKnownTurn
             }

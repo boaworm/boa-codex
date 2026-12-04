@@ -82,7 +82,7 @@ impl App {
         app_server: &AppServerSession,
         lifecycle: Option<&ServerNotification>,
     ) {
-        if app_server.thread_params_mode() != crate::app_server_session::ThreadParamsMode::Cloud {
+        if true {
             return;
         }
         let owner = app_server.backend_id();
@@ -120,24 +120,6 @@ impl App {
                 .chat_widget
                 .selected_index_for_present_view(AGENTS_OVERVIEW_VIEW_ID)
                 .is_some()
-    }
-
-    pub(super) fn poll_cloud_inventory(&mut self, app_server: &AppServerSession, attached: bool) {
-        let owner = app_server.backend_id();
-        if self.agents_overview.active_refresh.is_some() || !self.cloud_inventory_visible(owner) {
-            return;
-        }
-        let overview = &mut self.agents_overview;
-        if !overview.cloud_refresh_pending(owner)
-            && !overview.cloud_inventory_dirty.remove(&owner)
-            && !overview.refresh_recent_backends.contains(&owner)
-            && overview.initialized.contains(&owner)
-            && attached
-        {
-            return;
-        }
-        overview.refresh_recent_backends.insert(owner);
-        self.start_agents_overview_refresh_for_backend(owner, app_server.request_handle());
     }
 
     pub(super) async fn handle_backend_event(

@@ -1,7 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
 use anyhow::Result;
-use codex_config::McpServerTransportConfig;
 use codex_core::config::ConfigBuilder;
 use codex_core::config::Constrained;
 use codex_core::plugins_manager_for_config;
@@ -23,6 +22,7 @@ use codex_mcp::McpToolStartup;
 use codex_protocol::mcp::ClientMcpExtensions;
 use codex_protocol::protocol::AskForApproval;
 use core_test_support::apps_test_server::AppsTestServer;
+use core_test_support::apps_test_server::apps_mcp_server_config;
 use core_test_support::responses::start_mock_server;
 use core_test_support::skip_if_no_network;
 use pretty_assertions::assert_eq;
@@ -65,21 +65,7 @@ async fn hosted_plugin_runtime_ps_mcp_tool_calls_use_current_auth_manager_token(
     // Build the hosted-plugin config directly so the local test origin can
     // exercise the connection-manager auth path. Effective server resolution
     // correctly strips ChatGPT auth from untrusted localhost origins.
-    let mut hosted_plugin_runtime_config = codex_mcp::hosted_plugin_runtime_mcp_server_config(
-        &apps_server.chatgpt_base_url,
-        /*apps_mcp_product_sku*/ None,
-        /*originator*/ None,
-    );
-    let McpServerTransportConfig::StreamableHttp {
-        bearer_token_env_var,
-        ..
-    } = &mut hosted_plugin_runtime_config.transport
-    else {
-        panic!("hosted plugin runtime should use streamable HTTP");
-    };
-    // Keep the test on the AuthManager path even if the developer has the
-    // debug bearer override in their environment.
-    *bearer_token_env_var = None;
+    let hosted_plugin_runtime_config = apps_mcp_server_config(&apps_server.chatgpt_base_url);
     let mcp_servers = HashMap::from([(
         codex_mcp::McpServerKey::unscoped(CODEX_APPS_MCP_SERVER_NAME),
         EffectiveMcpServer::from_host_config(hosted_plugin_runtime_config),

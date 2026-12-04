@@ -89,8 +89,6 @@ mod empty_state_policy;
 mod hook_status;
 mod mcp_server_elicitation;
 mod multi_select_picker;
-pub(crate) use multi_select_picker::MultiSelectItem;
-pub(crate) use multi_select_picker::MultiSelectPicker;
 #[cfg(test)]
 #[path = "questions_tests.rs"]
 mod question_tests;
@@ -102,7 +100,6 @@ mod status_line_style;
 mod status_surface_preview;
 mod title_setup;
 pub(crate) mod user_verification;
-mod voice_strip;
 mod warnings;
 mod warnings_view;
 pub(crate) use action_required_title::ACTION_REQUIRED_PREVIEW_PREFIX;
@@ -128,8 +125,6 @@ pub(crate) use mcp_server_elicitation::McpServerElicitationOverlay;
 pub(crate) use request_user_input::RequestUserInputOverlay;
 pub(crate) use status_line_style::StatusLineAccent;
 pub(crate) use status_line_style::status_line_from_segments;
-pub(crate) use voice_strip::VoiceStripPhase;
-pub(crate) use voice_strip::VoiceStripState;
 mod bottom_pane_view;
 mod composer_gap;
 mod effort_ignition;
@@ -184,7 +179,6 @@ pub(crate) use footer::GoalStatusIndicator;
 pub(crate) use footer::goal_status_indicator_line;
 pub(crate) use list_selection_view::ColumnWidthMode;
 pub(crate) use list_selection_view::ListSelectionView;
-pub(crate) use list_selection_view::OnSelectionChangedCallback;
 pub(crate) use list_selection_view::PickerSurface;
 pub(crate) use list_selection_view::SearchMode;
 pub(crate) use list_selection_view::SelectionDescriptionLayout;
@@ -197,13 +191,7 @@ pub(crate) use list_selection_view::popup_content_width;
 pub(crate) use list_selection_view::side_by_side_layout_widths;
 pub(crate) use memories_settings_view::MemoriesSettingsView;
 use slash_commands::ServiceTierCommand;
-mod feedback_note_view;
-mod feedback_view;
 mod hooks_browser_view;
-pub(crate) use feedback_view::FeedbackAudience;
-pub(crate) use feedback_view::feedback_classification;
-pub(crate) use feedback_view::feedback_consent_params;
-pub(crate) use feedback_view::feedback_selection_params;
 pub(crate) use skills_toggle_view::SkillsToggleItem;
 pub(crate) use skills_toggle_view::SkillsToggleView;
 pub(crate) use status_line_setup::StatusLineItem;
@@ -234,7 +222,6 @@ mod textarea;
 pub(crate) use textarea::TextArea;
 pub(crate) use textarea::TextAreaState;
 mod unified_exec_footer;
-pub(crate) use feedback_note_view::FeedbackNoteView;
 pub(crate) use hooks_browser_view::HooksBrowserView;
 pub(crate) use selection_tabs::SelectionTab;
 
@@ -1310,12 +1297,6 @@ impl BottomPane {
             view.pending_hint = items.clone();
         }
         self.composer.set_footer_hint_override(items);
-        self.request_redraw();
-    }
-
-    pub(crate) fn set_voice_strip(&mut self, state: Option<VoiceStripState>) {
-        self.composer
-            .set_voice_strip(state, self.frame_requester.clone());
         self.request_redraw();
     }
 
@@ -2555,12 +2536,6 @@ impl BottomPane {
                 || self.hook_status_message.is_some()
                 || !self.unified_exec_footer.is_empty();
             let has_inline_previews = has_pending_thread_approvals || has_pending_input;
-            if !has_inline_previews
-                && self.status_widget().is_some()
-                && let Some(tip) = options.working_tip
-            {
-                flex.push(/*flex*/ 1, RenderableItem::Borrowed(tip));
-            }
             if has_inline_previews && has_status_or_footer {
                 flex.push(/*flex*/ 0, RenderableItem::Owned("".into()));
             }
@@ -3274,13 +3249,11 @@ mod tests {
                 "warning open" => pane.show_warnings(
                     Vec::new(),
                     Default::default(),
-                    /*daemon_restart_hint_at*/ None,
                 ),
                 "warning navigation" => {
                     pane.show_warnings(
                         Vec::new(),
                         Default::default(),
-                        /*daemon_restart_hint_at*/ None,
                     );
                     pane.last_composer_activity_at = None;
                     pane.handle_key_event(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
@@ -3289,7 +3262,6 @@ mod tests {
                     pane.show_warnings(
                         Vec::new(),
                         Default::default(),
-                        /*daemon_restart_hint_at*/ None,
                     );
                     pane.last_composer_activity_at = None;
                     pane.handle_paste("query".into());

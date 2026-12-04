@@ -16,7 +16,6 @@ use codex_config::types::McpServerConfig;
 use codex_otel::RuntimeMetricTotals;
 use codex_otel::RuntimeMetricsSummary;
 use codex_protocol::ThreadId;
-use codex_protocol::account::PlanType;
 use codex_protocol::error::UnexpectedResponseError;
 use codex_protocol::parse_command::ParsedCommand;
 use codex_utils_absolute_path::AbsolutePathBuf;
@@ -415,25 +414,6 @@ fn proposed_plan_cell_preserves_wrapped_table_web_links() {
 }
 
 #[test]
-fn composite_cell_preserves_child_web_links() {
-    let destination = "https://chatgpt.com/settings/usage";
-    let cell = CompositeHistoryCell::new(vec![
-        Box::new(PlainHistoryCell::new(vec![Line::from("/status")])),
-        Box::new(WebHyperlinkHistoryCell::new(vec![Line::from(destination)])),
-    ]);
-
-    let lines = cell.display_hyperlink_lines(/*width*/ 80);
-
-    assert_eq!(
-        lines[2].hyperlinks,
-        vec![crate::terminal_hyperlinks::TerminalHyperlink::web(
-            /*columns*/ 0..destination.len(),
-            destination.to_string(),
-        )]
-    );
-}
-
-#[test]
 fn empty_mcp_output_preserves_docs_hyperlink() {
     let destination = "https://developers.openai.com/codex/mcp";
     let cell: Box<dyn HistoryCell> = Box::new(empty_mcp_output());
@@ -785,134 +765,23 @@ fn ps_output_empty_snapshot() {
 }
 
 #[tokio::test]
-async fn session_info_uses_availability_nux_tooltip_override() {
-    let config = test_config().await;
-    let cell = new_session_info(
-        &config,
-        &crate::local_settings::LocalSettings::from(&config),
-        "gpt-5",
-        "gpt-5",
-        &session_configured_event("gpt-5"),
-        /*is_first_event*/ false,
-        Some("Model just became available".to_string()),
-        Some(PlanType::Free),
-    );
-
-    let rendered = render_transcript(&cell).join("\n");
-    assert!(rendered.contains("Model just became available"));
-}
-
-#[tokio::test]
-async fn session_info_availability_nux_tooltip_snapshot() {
-    let config = test_config().await;
-    let cell = new_session_info(
-        &config,
-        &crate::local_settings::LocalSettings::from(&config),
-        "gpt-5",
-        "gpt-5",
-        &session_configured_event("gpt-5"),
-        /*is_first_event*/ false,
-        Some("Model just became available".to_string()),
-        Some(PlanType::Free),
-    );
-
-    let rendered = render_transcript(&cell).join("\n");
-    insta::assert_snapshot!(rendered);
-}
-
-#[tokio::test]
-async fn session_info_preserves_styled_tooltip_links() {
-    let config = test_config().await;
-    let cell = new_session_info(
-        &config,
-        &crate::local_settings::LocalSettings::from(&config),
-        "gpt-5",
-        "gpt-5",
-        &session_configured_event("gpt-5"),
-        /*is_first_event*/ false,
-        Some(
-            "Use **/copy** or `ctrl+y`; visit the [Codex community forum](https://example.com)."
-                .to_string(),
-        ),
-        Some(PlanType::Free),
-    );
-
-    let lines = cell.transcript_hyperlink_lines(/*width*/ 30);
-    assert_eq!(lines, cell.display_hyperlink_lines(/*width*/ 30));
-    assert_eq!(lines, cell.compact_hyperlink_lines(/*width*/ 30));
-    assert_eq!(
-        visible_lines(lines.clone()),
-        cell.transcript_lines(/*width*/ 30)
-    );
-    let tip_start = lines
-        .iter()
-        .position(|line| line.line.to_string().starts_with("  Tip:"))
-        .unwrap();
-    let tip_lines = &lines[tip_start..];
-    let command = tip_lines
-        .iter()
-        .flat_map(|line| &line.line.spans)
-        .find(|span| span.content == "/copy")
-        .unwrap();
-    assert!(command.style.add_modifier.contains(Modifier::BOLD));
-    let mut rendered = Vec::new();
-    for line in tip_lines {
-        let text = line.line.to_string();
-        rendered.push(text.clone());
-        for link in &line.hyperlinks {
-            // This ASCII fixture makes byte offsets equal to terminal columns.
-            rendered.push(format!(
-                "    link {:?}: {} -> {}",
-                link.columns,
-                &text[link.columns.clone()],
-                link.destination,
-            ));
-        }
-    }
-    insta::assert_snapshot!(rendered.join("\n"));
-}
-
-#[tokio::test]
 async fn session_info_first_event_respects_tooltip_preference() {
     let config = test_config().await;
     let mut local_settings = crate::local_settings::LocalSettings::from(&config);
     for show_tooltips in [true, false] {
         local_settings.tui.show_tooltips = show_tooltips;
         let cell = new_session_info(
-            &config,
             &local_settings,
             "requested-model",
             "gpt-5",
             &session_configured_event("gpt-5"),
             /*is_first_event*/ true,
-            Some("Model just became available".to_string()),
-            Some(PlanType::Free),
         );
 
         let rendered = render_transcript(&cell).join("\n");
         assert_eq!(rendered.contains("To get started"), show_tooltips);
-        assert!(!rendered.contains("Model just became available"));
         assert!(!rendered.contains("model changed:"));
     }
-}
-
-#[tokio::test]
-async fn session_info_hides_tooltips_when_disabled() {
-    let mut config = test_config().await;
-    config.show_tooltips = false;
-    let cell = new_session_info(
-        &config,
-        &crate::local_settings::LocalSettings::from(&config),
-        "gpt-5",
-        "gpt-5",
-        &session_configured_event("gpt-5"),
-        /*is_first_event*/ false,
-        Some("Model just became available".to_string()),
-        Some(PlanType::Free),
-    );
-
-    let rendered = render_transcript(&cell).join("\n");
-    assert!(!rendered.contains("Model just became available"));
 }
 
 #[test]
@@ -1425,32 +1294,6 @@ fn web_search_history_cell_snapshot() {
     insta::assert_snapshot!(rendered);
 }
 
-#[test]
-fn standalone_unix_update_available_history_cell_snapshot() {
-    let cell =
-        UpdateAvailableHistoryCell::new("9.9.9".to_string(), Some(UpdateAction::StandaloneUnix));
-    let rendered = render_lines(&cell.display_lines(/*width*/ 110)).join("\n");
-
-    insta::assert_snapshot!(rendered);
-}
-
-#[test]
-fn standalone_windows_update_available_history_cell_snapshot() {
-    let cell =
-        UpdateAvailableHistoryCell::new("9.9.9".to_string(), Some(UpdateAction::StandaloneWindows));
-    let rendered = render_lines(&cell.display_lines(/*width*/ 110)).join("\n");
-
-    insta::assert_snapshot!(rendered);
-}
-
-#[test]
-fn pnpm_update_available_history_cell_snapshot() {
-    let cell =
-        UpdateAvailableHistoryCell::new("9.9.9".to_string(), Some(UpdateAction::PnpmGlobalLatest));
-    let rendered = render_lines(&cell.display_lines(/*width*/ 110)).join("\n");
-
-    insta::assert_snapshot!(rendered);
-}
 
 #[test]
 fn web_search_history_cell_without_detail_snapshot() {

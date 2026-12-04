@@ -63,6 +63,19 @@ async fn registration_bearer_rejects_plaintext_remote_registry() -> anyhow::Resu
 async fn registration_uses_its_bearer_before_and_after_desktop_sign_in() -> anyhow::Result<()> {
     let binary = cargo_bin("codex-exec-server")?;
     let home = tempfile::tempdir()?;
+    // Local patch: the built-in "openai" provider is gone, and this path hard-fails when
+    // config load cannot resolve a provider, so give the spawned executor one endpoint.
+    // Nothing connects to it.
+    std::fs::write(
+        home.path().join("boa-config.json"),
+        serde_json::to_vec(&json!({
+            "endpoints": [{
+                "id": "standalone-test",
+                "name": "Standalone test endpoint",
+                "base_url": "http://127.0.0.1:9/v1"
+            }]
+        }))?,
+    )?;
     for (desktop_token, account_id) in [
         ("access_token_initial", None),
         ("signed-in-token", Some("desktop-account")),

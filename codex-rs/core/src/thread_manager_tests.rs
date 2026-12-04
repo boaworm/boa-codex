@@ -69,6 +69,7 @@ use codex_user_input::ResolvedUserInput;
 use codex_utils_path_uri::PathUri;
 use core_test_support::PathBufExt;
 use core_test_support::PathExt;
+use core_test_support::apps_test_server::apps_mcp_server_config;
 use core_test_support::responses::mount_models_once;
 use core_test_support::responses::strip_response_item_ids_from_json;
 use pretty_assertions::assert_eq;
@@ -482,7 +483,7 @@ async fn resumed_analytics_validates_openai_destination(
         &format!("{}/codex/analytics-events/events", config.chatgpt_base_url),
         proxy.uri(),
     );
-    codex_login::login_with_api_key(
+    codex_login::auth::login_with_api_key(
         &config.codex_home,
         "resumed-key",
         codex_login::AuthCredentialsStoreMode::File,
@@ -2347,11 +2348,7 @@ async fn start_thread_seeds_extension_data_for_mcp_and_lifecycle_contributors() 
                             .clone(),
                         context.thread_store().is_some(),
                     ));
-                let mut server = codex_mcp::codex_apps_mcp_server_config(
-                    "https://selected.invalid",
-                    /*apps_mcp_product_sku*/ None,
-                    /*originator*/ None,
-                );
+                let mut server = apps_mcp_server_config("https://selected.invalid");
                 let CapabilityRootLocation::Environment { environment_id, .. } =
                     &selected_root.location;
                 let source_environment_id = environment_id.clone();

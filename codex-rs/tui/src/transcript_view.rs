@@ -24,7 +24,6 @@ mod selection;
 mod snapshot;
 mod text;
 mod turn_details;
-mod turn_tip;
 
 use std::sync::Arc;
 
@@ -94,7 +93,7 @@ struct VisibleRow {
 
 /// Shared scrolling and interaction state for compact and detailed transcript presentations.
 pub(crate) struct TranscriptView {
-    pub(crate) image_protocol: Option<crate::pets::ImageProtocol>,
+    pub(crate) image_protocol: Option<crate::terminal_image::ImageProtocol>,
     pub(crate) agent_links: Option<crate::backend_id::BackendId>,
     pub(crate) document_links: bool,
     pub(crate) mouse_scroll_speed: f64,
@@ -107,7 +106,6 @@ pub(crate) struct TranscriptView {
     pub(crate) show_follow_control: bool,
     copy_feedback: Option<composer_gap::CopyFeedback>,
     composer_tip: Option<(Rect, HyperlinkLine)>,
-    turn_tip_key: Option<EntryKey>,
     cache: LayoutCache,
     live: Option<Arc<TextLayout>>,
     live_separated: Option<Arc<TextLayout>>,
@@ -151,7 +149,6 @@ impl Default for TranscriptView {
             show_follow_control: true,
             copy_feedback: None,
             composer_tip: None,
-            turn_tip_key: None,
             cache: LayoutCache::default(),
             live: None,
             live_separated: None,
@@ -211,7 +208,12 @@ impl TranscriptView {
         self.finish_collapse_layout(cells);
     }
 
-    fn paint_rows(&mut self, area: Rect, buf: &mut Buffer, cells: &[Arc<dyn HistoryCell>]) {
+    pub(crate) fn paint_rows(
+        &mut self,
+        area: Rect,
+        buf: &mut Buffer,
+        cells: &[Arc<dyn HistoryCell>],
+    ) {
         self.composer_tip = None;
         self.prompt_header_target = None;
         self.cache.begin_frame();

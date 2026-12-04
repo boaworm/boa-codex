@@ -15,16 +15,10 @@ use codex_app_server_protocol::ProviderSettings;
 use codex_config::ConfigLayerEntry;
 use codex_config::ConfigLayerStack;
 use codex_config::LoaderOverrides;
-use codex_model_provider_info::AMAZON_BEDROCK_PROVIDER_ID;
-use codex_model_provider_info::AMAZON_BEDROCK_PROVIDER_NAME;
-use codex_model_provider_info::AMAZON_BEDROCK_RUNTIME_PROVIDER_ID;
-use codex_model_provider_info::AMAZON_BEDROCK_RUNTIME_PROVIDER_NAME;
-use codex_model_provider_info::GCP_PROVIDER_ID;
-use codex_model_provider_info::GCP_PROVIDER_NAME;
 use codex_model_provider_info::ModelProviderInfo;
-use codex_model_provider_info::OPENAI_PROVIDER_ID;
-use codex_model_provider_info::OPENAI_PROVIDER_NAME;
 use codex_model_provider_info::built_in_model_providers;
+use codex_model_provider_info::default_local_provider_id;
+use codex_model_provider_info::is_reserved_provider_name;
 use std::collections::BTreeSet;
 
 fn string_field(config: Option<&TomlValue>, key: &str) -> Option<String> {
@@ -80,7 +74,7 @@ impl ConfigManager {
                 )
             })?;
         let provider_id = params.provider_id;
-        if !built_in_model_providers(/*openai_base_url*/ None).contains_key(&provider_id)
+        if !built_in_model_providers().contains_key(&provider_id)
             && layers
                 .effective_config()
                 .get("model_providers")
@@ -117,7 +111,7 @@ impl ConfigManager {
             .await
             .map_err(|e| ConfigManagerError::io("failed to read providers", e))?;
         let effective = layers.effective_config();
-        let builtins = built_in_model_providers(/*openai_base_url*/ None);
+        let builtins = built_in_model_providers();
         let writable_user_layer = writable_user_layer(&layers, self.loader_overrides());
         let configured = effective
             .get("model_providers")
@@ -125,7 +119,10 @@ impl ConfigManager {
         let default_id = layers
             .required_model_provider()
             .or_else(|| effective.get("model_provider").and_then(TomlValue::as_str))
-            .unwrap_or(OPENAI_PROVIDER_ID);
+            .or_else(|| default_local_provider_id())
+            // Local patch (M1.10 item 6): no built-in default. `""` tells the client that
+            // nothing is selected yet; the protocol field stays a required string.
+            .unwrap_or_default();
         let selection_layer = layers
             .layers_high_to_low()
             .find(|layer| layer.config.get("model_provider").is_some());
@@ -137,7 +134,9 @@ impl ConfigManager {
         let ids: BTreeSet<_> = configured
             .into_iter()
             .flat_map(|table| table.keys().map(String::as_str))
-            .chain([OPENAI_PROVIDER_ID])
+            // Local patch (M1.10 item 6): the always-listed rows are the boa-config.json
+            // endpoints, not a hard-coded first-party provider.
+            .chain(builtins.keys().map(String::as_str))
             .collect();
         let data = ids
             .into_iter()
@@ -146,7 +145,6 @@ impl ConfigManager {
                     id,
                     configured.and_then(|table| table.get(id)),
                     builtins.get(id),
-                    &effective,
                     &layers,
                     writable_user_layer,
                 )
@@ -164,53 +162,35 @@ pub(super) fn summarize_provider(
     id: &str,
     config: Option<&TomlValue>,
     builtin: Option<&ModelProviderInfo>,
-    effective: &TomlValue,
     layers: &ConfigLayerStack,
     writable_user_layer: Option<&ConfigLayerEntry>,
 ) -> ModelProviderSummary {
     let display_name = match builtin {
-        Some(_) if id == AMAZON_BEDROCK_PROVIDER_ID => "Amazon Bedrock Mantle",
         Some(provider) => &provider.name,
         None => config.and_then(|c| c.get("name")?.as_str()).unwrap_or(id),
     };
     let builtin_auth = uses_builtin_auth(display_name);
     let requires_rename = builtin.is_none() && (display_name.trim().is_empty() || builtin_auth);
     let external_auth = builtin_auth || config.is_some_and(has_external_auth);
-    let base_url = if id == OPENAI_PROVIDER_ID {
-        effective.get("openai_base_url")
+    let base_url = config
+        .and_then(|config| config.get("base_url"))
+        .and_then(TomlValue::as_str)
+        .filter(|url| valid_endpoint(url))
+        .map(str::to_owned);
+    // Local patch (M1.10 item 6): every provider a client can list is a local endpoint or a
+    // user-defined block, so only the custom-gateway shape is produced. The `openai`, `bedrock`
+    // and `gcp` ProviderSettings variants stay in the protocol for wire compatibility; config
+    // validation rejects the ids that would have selected them.
+    let env_key = string_field(config, "env_key");
+    let auth = if external_auth {
+        GatewayAuth::ExternallyConfigured { env_key }
+    } else if let Some(env_key) = env_key {
+        GatewayAuth::EnvironmentVariable { env_key }
     } else {
-        config.and_then(|config| config.get("base_url"))
-    }
-    .and_then(TomlValue::as_str)
-    .filter(|url| valid_endpoint(url))
-    .map(str::to_owned);
-    let settings = match id {
-        OPENAI_PROVIDER_ID => ProviderSettings::OpenAi,
-        AMAZON_BEDROCK_PROVIDER_ID | AMAZON_BEDROCK_RUNTIME_PROVIDER_ID => {
-            let aws = config.and_then(|provider| provider.get("aws"));
-            ProviderSettings::Bedrock {
-                profile: string_field(aws, "profile"),
-                region: string_field(aws, "region"),
-            }
-        }
-        GCP_PROVIDER_ID => ProviderSettings::Gcp {
-            project_id: string_field(config, "project_id"),
-            location: string_field(config, "location"),
-            credential_file: string_field(config, "credential_file"),
-        },
-        _ => {
-            let env_key = string_field(config, "env_key");
-            let auth = if external_auth {
-                GatewayAuth::ExternallyConfigured { env_key }
-            } else if let Some(env_key) = env_key {
-                GatewayAuth::EnvironmentVariable { env_key }
-            } else {
-                GatewayAuth::None
-            };
-            ProviderSettings::CustomGateway { auth }
-        }
+        GatewayAuth::None
     };
-    let can_edit = supported_fields(id, config, builtin).iter().any(|&field| {
+    let settings = ProviderSettings::CustomGateway { auth };
+    let can_edit = supported_fields(builtin).iter().any(|&field| {
         (field == "name" || !requires_rename)
             && (field != "env_key" || !external_auth)
             && field_is_writable(layers, writable_user_layer, id, field)
@@ -225,13 +205,7 @@ pub(super) fn summarize_provider(
 }
 
 pub(super) fn uses_builtin_auth(name: &str) -> bool {
-    matches!(
-        name,
-        OPENAI_PROVIDER_NAME
-            | AMAZON_BEDROCK_PROVIDER_NAME
-            | AMAZON_BEDROCK_RUNTIME_PROVIDER_NAME
-            | GCP_PROVIDER_NAME
-    )
+    is_reserved_provider_name(name)
 }
 
 pub(super) fn writable_user_layer<'a>(
@@ -243,25 +217,13 @@ pub(super) fn writable_user_layer<'a>(
         .filter(|user| !user.is_disabled() && !overrides.ignore_user_config)
 }
 
-pub(super) fn supported_fields(
-    id: &str,
-    config: Option<&TomlValue>,
-    builtin: Option<&ModelProviderInfo>,
-) -> &'static [&'static str] {
-    let aws_config = config.and_then(|config| config.get("aws"));
-    match (builtin, id) {
-        (Some(_), AMAZON_BEDROCK_PROVIDER_ID | AMAZON_BEDROCK_RUNTIME_PROVIDER_ID) => {
-            if config.is_some_and(|config| config.get("auth").is_some()) {
-                &[]
-            } else if aws_config.is_some_and(|aws| aws.get("credential_export").is_some()) {
-                &["aws.region"]
-            } else {
-                &["aws.profile", "aws.region"]
-            }
-        }
-        (Some(_), GCP_PROVIDER_ID) => &["project_id", "location", "credential_file"],
-        (Some(_), _) => &[],
-        (None, _) => &["name", "base_url", "env_key"],
+pub(super) fn supported_fields(builtin: Option<&ModelProviderInfo>) -> &'static [&'static str] {
+    // Local patch (M1.10 item 6): a listed built-in is a boa-config.json endpoint, which this
+    // RPC cannot write; only user-defined blocks are editable.
+    if builtin.is_some() {
+        &[]
+    } else {
+        &["name", "base_url", "env_key"]
     }
 }
 

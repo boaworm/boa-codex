@@ -121,17 +121,6 @@ pub(super) fn render_failure(
             history_cell::new_cyber_policy_error_event(notice)
         }
     };
-    if chat.config.feedback_enabled {
-        items.push(SelectionItem {
-            name: "Give feedback".into(),
-            actions: vec![Box::new(move |tx| {
-                tx.send(AppEvent::OpenFeedbackConsent {
-                    category: crate::app_event::FeedbackCategory::SafetyCheck,
-                })
-            })],
-            ..Default::default()
-        });
-    }
     cell.explanation = Some(result.explanation);
     chat.input_queue.submit_pending_steers_after_interrupt = false;
     chat.finalize_turn();

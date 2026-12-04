@@ -17,19 +17,17 @@ const CLEARED_AUTH_ENV: &[(&str, Option<&str>)] = &[
 ];
 
 #[tokio::test]
-async fn list_without_provider_definitions_only_returns_openai() -> Result<()> {
-    for (config, default_id, base_url) in [
-        ("", "openai", None),
-        ("model_provider = 'ollama'", "ollama", None),
-        (
-            "openai_base_url = 'https://proxy.example.test/v1'",
-            "openai",
-            Some("https://proxy.example.test/v1"),
-        ),
+async fn list_without_provider_definitions_has_no_rows() -> Result<()> {
+    // Local patch (M1.10 item 6): the list always carried a built-in "openai" row and used
+    // `openai_base_url` as its endpoint. There is no built-in provider now, so an empty
+    // `CODEX_HOME` lists nothing and `openai_base_url` no longer reaches the provider rows.
+    for (config, default_id) in [
+        ("", ""),
+        ("model_provider = 'ollama'", "ollama"),
+        ("openai_base_url = 'https://proxy.example.test/v1'", ""),
         (
             "openai_base_url = 'https://proxy.example.test/v1?token=test-only'",
-            "openai",
-            None,
+            "",
         ),
     ] {
         let home = TempDir::new()?;
@@ -46,8 +44,7 @@ async fn list_without_provider_definitions_only_returns_openai() -> Result<()> {
         assert_eq!(
             list,
             json!({
-                "data": [{"id":"openai", "name":"OpenAI", "canEdit":false,
-                    "baseUrl":base_url, "settings":{"type":"openai"}}],
+                "data": [],
                 "defaultProviderId":default_id, "canChangeDefault":true,
             })
         );
@@ -56,19 +53,18 @@ async fn list_without_provider_definitions_only_returns_openai() -> Result<()> {
 }
 
 #[tokio::test]
-async fn list_builtin_and_custom_providers_with_editable_settings() -> Result<()> {
+async fn list_local_endpoint_and_custom_providers_with_editable_settings() -> Result<()> {
     let home = TempDir::new()?;
+    // Local patch (M1.10 item 6): a `boa-config.json` endpoint is the row that is always
+    // present; the retired `openai` / `amazon-bedrock` / `gcp` blocks are rejected by config
+    // loading, so they cannot appear here.
+    std::fs::write(
+        home.path().join("boa-config.json"),
+        r#"{"endpoints":[{"id":"office","name":"Office gateway","base_url":"http://127.0.0.1:9/v1"}]}"#,
+    )?;
     std::fs::write(
         home.path().join("config.toml"),
         r#"
-[model_providers.amazon-bedrock]
-base_url = "https://bedrock.example.test/v1"
-[model_providers.amazon-bedrock.aws]
-profile = "work"
-region = "us-east-1"
-[model_providers.amazon-bedrock-runtime.aws]
-region = "us-east-1"
-[model_providers.gcp]
 [model_providers.basic]
 name = "Basic auth gateway"
 base_url = "https://user:password@basic.example.test/v1"
@@ -111,14 +107,6 @@ base_url = "https://managed.example.test"
             "defaultProviderId":"corp.gateway", "canChangeDefault":false,
             "data": [
                 {
-                    "id":"amazon-bedrock", "name":"Amazon Bedrock Mantle", "canEdit":true,
-                    "baseUrl":"https://bedrock.example.test/v1", "settings":{"type":"bedrock", "profile":"work", "region":"us-east-1"},
-                },
-                {
-                    "id":"amazon-bedrock-runtime", "name":"Amazon Bedrock Runtime", "canEdit":true,
-                    "baseUrl":null, "settings":{"type":"bedrock", "profile":null, "region":"us-east-1"},
-                },
-                {
                     "id":"basic", "name":"Basic auth gateway", "canEdit":true, "baseUrl":null,
                     "settings":{"type":"customGateway", "auth":{"mode":"externallyConfigured", "envKey":null}},
                 },
@@ -131,12 +119,8 @@ base_url = "https://managed.example.test"
                     "baseUrl":null, "settings":{"type":"customGateway", "auth":{"mode":"externallyConfigured", "envKey":"EXTERNAL_KEY"}},
                 },
                 {
-                    "id":"gcp", "name":"Google Cloud Vertex AI", "canEdit":true,
-                    "baseUrl":null, "settings":{"type":"gcp", "projectId":null, "location":null, "credentialFile":null},
-                },
-                {
-                    "id":"openai", "name":"OpenAI", "canEdit":false,
-                    "baseUrl":null, "settings":{"type":"openai"},
+                    "id":"office", "name":"Office gateway", "canEdit":false,
+                    "baseUrl":null, "settings":{"type":"customGateway", "auth":{"mode":"none"}},
                 },
                 {
                     "id":"query", "name":"Query gateway", "canEdit":true,

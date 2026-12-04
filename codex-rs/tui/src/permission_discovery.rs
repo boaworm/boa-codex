@@ -99,7 +99,7 @@ pub(crate) fn fetch(
     let cwd = thread_cwd
         .or_else(|| match mode {
             ThreadParamsMode::Embedded => Some(config.cwd.as_path()),
-            ThreadParamsMode::Remote | ThreadParamsMode::Cloud => app_server.remote_cwd_override(),
+            ThreadParamsMode::Remote => app_server.remote_cwd_override(),
         })
         .map(|cwd| cwd.to_string_lossy().into_owned());
     tokio::spawn(async move {

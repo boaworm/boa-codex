@@ -162,7 +162,7 @@ async fn workspace_routed_http_rejects_redirects_without_a_routing_header(
     use codex_client::HttpTransport;
     use codex_login::WorkspaceRouting;
     use codex_login::WorkspaceRoutingRequest;
-    use codex_login::WorkspaceRoutingResolver;
+    use codex_login::auth::WorkspaceRoutingResolver;
 
     struct Routing(Option<&'static str>);
     impl WorkspaceRoutingResolver for Routing {

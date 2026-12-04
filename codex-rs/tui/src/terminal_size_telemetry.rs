@@ -61,3 +61,23 @@ pub(crate) fn record(context: &LaunchTags, config: &Config, reason: &'static str
         );
     }
 }
+
+/// Record the connection mode once. Other early exits are recorded as unconfirmed.
+pub(crate) struct Launch<F: FnOnce(&'static str) -> LaunchTags>(pub(crate) Option<F>);
+
+impl<F: FnOnce(&'static str) -> LaunchTags> Launch<F> {
+    pub(crate) fn record(mut self, app_server_mode: &'static str) -> LaunchTags {
+        self.0
+            .take()
+            .map(|record| record(app_server_mode))
+            .unwrap_or_default()
+    }
+}
+
+impl<F: FnOnce(&'static str) -> LaunchTags> Drop for Launch<F> {
+    fn drop(&mut self) {
+        if let Some(record) = self.0.take() {
+            record("unconfirmed");
+        }
+    }
+}

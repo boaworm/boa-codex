@@ -86,7 +86,7 @@ async fn api_key_model_discovery_startup_enablement_respects_user_config(
 model_provider = "catalog-test"
 {feature_config}
 [model_providers.catalog-test]
-name = "OpenAI"
+name = "OpenAI (test)"
 base_url = "{server_uri}/v1"
 requires_openai_auth = true
 {catalog_config}
@@ -420,7 +420,7 @@ model_provider = "catalog-test"
 [features]
 api_key_model_discovery = true
 [model_providers.catalog-test]
-name = "OpenAI"
+name = "OpenAI (test)"
 base_url = "{server_uri}/v1"
 requires_openai_auth = true
 model_catalog_url = "{server_uri}/v1/models"

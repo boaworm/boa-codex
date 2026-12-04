@@ -2214,7 +2214,6 @@ fn config_requirements_granular_allowed_approval_policy_is_marked_experimental()
             allow_managed_hooks_only: None,
             allow_browser_and_computer_use: None,
             allow_appshots: None,
-            allow_remote_control: None,
             computer_use: None,
             browser_use: None,
             in_app_browser: None,

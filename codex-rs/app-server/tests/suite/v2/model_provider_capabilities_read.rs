@@ -11,35 +11,16 @@ use tokio::time::timeout;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[tokio::test]
-async fn read_default_provider_capabilities() -> Result<()> {
-    let codex_home = TempDir::new()?;
-    let mut mcp = TestAppServer::builder()
-        .with_codex_home(codex_home.path())
-        .without_auto_env()
-        .build_initialized_with_timeout(DEFAULT_TIMEOUT)
-        .await?;
-
-    let request_id = mcp
-        .send_model_provider_capabilities_read_request(ModelProviderCapabilitiesReadParams {})
-        .await?;
-    let received: ModelProviderCapabilitiesReadResponse =
-        timeout(DEFAULT_TIMEOUT, mcp.read_response(request_id)).await??;
-
-    let expected = ModelProviderCapabilitiesReadResponse {
-        image_generation: true,
-        web_search: true,
-    };
-    assert_eq!(received, expected);
-    Ok(())
-}
-
-#[tokio::test]
-async fn read_amazon_bedrock_provider_capabilities() -> Result<()> {
+async fn read_local_endpoint_provider_capabilities() -> Result<()> {
+    // Local patch (M1.10 item 6): with no `boa-config.json` endpoint and no
+    // `[model_providers]` block there is no provider to read capabilities for, and the
+    // first-party capabilities came from the removed built-in `openai` provider. The
+    // `amazon-bedrock` / `amazon-bedrock-runtime` cases that lived here are retired ids, so a
+    // configured local endpoint stands in: an OpenAI-compatible server gets neither capability.
     let codex_home = TempDir::new()?;
     std::fs::write(
-        codex_home.path().join("config.toml"),
-        r#"model_provider = "amazon-bedrock"
-"#,
+        codex_home.path().join("boa-config.json"),
+        r#"{"endpoints":[{"id":"office","name":"Office gateway","base_url":"http://127.0.0.1:9/v1"}]}"#,
     )?;
     let mut mcp = TestAppServer::builder()
         .with_codex_home(codex_home.path())
@@ -55,37 +36,8 @@ async fn read_amazon_bedrock_provider_capabilities() -> Result<()> {
 
     let expected = ModelProviderCapabilitiesReadResponse {
         image_generation: false,
-        web_search: true,
+        web_search: false,
     };
     assert_eq!(received, expected);
-    Ok(())
-}
-
-#[tokio::test]
-async fn read_amazon_bedrock_runtime_provider_capabilities() -> Result<()> {
-    let codex_home = TempDir::new()?;
-    std::fs::write(
-        codex_home.path().join("config.toml"),
-        r#"model_provider = "amazon-bedrock-runtime"
-"#,
-    )?;
-    let mut mcp = TestAppServer::builder()
-        .with_codex_home(codex_home.path())
-        .build_initialized_with_timeout(DEFAULT_TIMEOUT)
-        .await?;
-
-    let request_id = mcp
-        .send_model_provider_capabilities_read_request(ModelProviderCapabilitiesReadParams {})
-        .await?;
-    let received: ModelProviderCapabilitiesReadResponse =
-        timeout(DEFAULT_TIMEOUT, mcp.read_response(request_id)).await??;
-
-    assert_eq!(
-        received,
-        ModelProviderCapabilitiesReadResponse {
-            image_generation: false,
-            web_search: false,
-        }
-    );
     Ok(())
 }

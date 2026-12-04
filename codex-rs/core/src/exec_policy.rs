@@ -894,7 +894,21 @@ fn render_decision_for_unmatched_command_for_platform(
     // We prefer to prompt the user rather than outright forbid the command,
     // but if the user has explicitly disabled prompts, we must
     // forbid the command.
-    if dangerous_command_match.is_some() || windows_managed_fs_restrictions_without_sandbox_backend
+    // Local patch (M1.7): a forced `rm` that runs inside the restricted platform sandbox
+    // without asking to leave it is confined to the writable roots (the session CWD subtree)
+    // by the sandbox itself, which is the boundary the prompt would protect. Outside the
+    // sandbox (danger-full-access, external sandbox) or when escalation is requested it still
+    // prompts, and other dangerous commands always do.
+    let sandbox_confined_forced_rm = dangerous_command_match == Some(DangerousCommandMatch::ForcedRm)
+        && matches!(approval_policy, AskForApproval::OnRequest)
+        && matches!(
+            file_system_sandbox_policy.kind,
+            FileSystemSandboxKind::Restricted
+        )
+        && !sandbox_permissions.requests_sandbox_override();
+
+    if (dangerous_command_match.is_some() && !sandbox_confined_forced_rm)
+        || windows_managed_fs_restrictions_without_sandbox_backend
     {
         return match approval_policy {
             AskForApproval::Never => Decision::Forbidden,

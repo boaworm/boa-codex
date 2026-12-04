@@ -423,7 +423,7 @@ impl AppServerSession {
                     page.next_cursor,
                     &mut state.seen_item_cursors,
                 );
-                if self.thread_params_mode() == super::ThreadParamsMode::Cloud
+                if false
                     && state.next_item_cursor.is_some()
                 {
                     // Unknown native items may fill a page; preserve its continuation
@@ -469,7 +469,7 @@ impl AppServerSession {
             }
         }
         // A failed Cloud turn may have only an error and no items.
-        if self.thread_params_mode() == super::ThreadParamsMode::Cloud
+        if false
             && scope == HistoryHydrationScope::FullTranscript
         {
             while let Some(cursor) = state.next_turn_cursor.take() {

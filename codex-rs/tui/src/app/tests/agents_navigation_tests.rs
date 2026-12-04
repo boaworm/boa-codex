@@ -360,7 +360,7 @@ fn thread_links_navigate_and_missing_threads_preserve_the_draft() -> Result<()> 
                     session_lifecycle_requests::HistoryCapabilities::Current,
                     /*blocked_thread_list*/ None,
                     /*failed_thread_name*/ None,
-                    crate::ThreadParamsMode::Cloud,
+                    crate::ThreadParamsMode::Remote,
                     LoaderOverrides::without_managed_config_for_tests(),
                 ),
             ).await?;
@@ -369,7 +369,9 @@ fn thread_links_navigate_and_missing_threads_preserve_the_draft() -> Result<()> 
             (Box::pin(start_config_write_test_app_server(&app)).await?, None)
         };
         if scenario == "cloud child" {
-            app.app_server_target = AppServerTarget::Cloud;
+            app.app_server_target = AppServerTarget::Remote {
+                endpoint: crate::resolve_remote_addr("ws://127.0.0.1:4500")?,
+            };
             app.backend_registry.observe(app_server.backend_id(), root);
             app.agents_overview.threads.insert(
                 root,

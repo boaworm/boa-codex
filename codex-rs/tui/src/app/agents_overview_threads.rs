@@ -112,9 +112,6 @@ impl App {
                 | ServerNotification::ThreadDeleted(_)
         ) {
             self.agents_overview.blank_sessions.remove(&thread_id);
-            self.agents_overview
-                .draft_cloud_environments
-                .remove(&thread_id);
         }
         self.track_agents_overview_activity(thread_id, notification);
         let thread = self
@@ -336,7 +333,7 @@ impl App {
             }
             return;
         }
-        let cloud = matches!(&request_handle, AppServerRequestHandle::Cloud(_));
+        let cloud = false;
         let refill = overview.refill_count(backend_id);
         let page_requested = source_has_more
             && !overview.refresh_failed_backends.contains(&backend_id)

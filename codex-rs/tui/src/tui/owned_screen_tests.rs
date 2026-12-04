@@ -208,11 +208,12 @@ async fn owned_screen_lifecycle_child() {
 
     // A fresh fullscreen launch defers terminal entry until its first frame.
     tui.terminal.tmux_kitty_image_base = Some(0x80_0100);
-    let support =
-        crate::pets::PetImageSupport::Unsupported(crate::pets::PetImageUnsupportedReason::Tmux);
+    let support = crate::terminal_image::ImageSupport::Unsupported(
+        crate::terminal_image::ImageUnsupportedReason::Tmux,
+    );
     tui.prepare_owned_screen(/*owned*/ true)
         .expect("prepare fullscreen");
-    assert_eq!(support.protocol(), Some(crate::pets::ImageProtocol::Kitty));
+    assert_eq!(support.protocol(), Some(crate::terminal_image::ImageProtocol::Kitty));
     tui.set_owned_screen(/*owned*/ false)
         .expect("return to scrollback");
     assert_eq!(support.protocol(), None);

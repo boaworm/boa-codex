@@ -105,6 +105,10 @@ impl TurnCostWorker {
         auth_manager: Arc<AuthManager>,
         runtime_auth: Option<(Arc<RuntimeAuthManager>, RuntimeAuthMode)>,
     ) -> Option<Self> {
+        // Local patch (M1.4): never post turn ids to a provider's turn-cost endpoint.
+        if true {
+            return None;
+        }
         let has_otel_log_exporter = matches!(
             config.otel.exporter,
             OtelExporterKind::OtlpHttp { .. } | OtelExporterKind::OtlpGrpc { .. }

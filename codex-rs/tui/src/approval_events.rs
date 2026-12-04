@@ -98,7 +98,11 @@ impl ExecApprovalRequestEvent {
             ];
         }
 
-        let mut decisions = vec![CommandExecutionApprovalDecision::Accept];
+        // Local patch (M1.7): offer "don't ask again for this session" for plain commands.
+        let mut decisions = vec![
+            CommandExecutionApprovalDecision::Accept,
+            CommandExecutionApprovalDecision::AcceptForSession,
+        ];
         if let Some(prefix) = proposed_execpolicy_amendment {
             decisions.push(
                 CommandExecutionApprovalDecision::AcceptWithExecpolicyAmendment {

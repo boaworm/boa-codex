@@ -62,12 +62,21 @@ use serde::Serialize;
 use serde::de::Error as SerdeError;
 use serde_json::Value as JsonValue;
 
-const RESERVED_MODEL_PROVIDER_IDS: [&str; 4] = [
+/// Local patch (M1.10 item 6): ids that used to seed the built-in provider map. They are no
+/// longer built in, and a block with one of these ids must not be silently promoted to a
+/// custom provider, so configuration using them is a hard error.
+const RETIRED_MODEL_PROVIDER_IDS: [&str; 4] = [
     AMAZON_BEDROCK_PROVIDER_ID,
     AMAZON_BEDROCK_RUNTIME_PROVIDER_ID,
     GCP_PROVIDER_ID,
     OPENAI_PROVIDER_ID,
 ];
+
+/// Local patch (M1.10 item 6): `true` for the ids above, so anything that writes
+/// `[model_providers.<id>]` can avoid producing a block that config loading now rejects.
+pub fn is_retired_model_provider_id(id: &str) -> bool {
+    RETIRED_MODEL_PROVIDER_IDS.contains(&id)
+}
 
 pub const DEFAULT_PROJECT_DOC_MAX_BYTES: usize = 32 * 1024;
 
@@ -958,25 +967,13 @@ impl ConfigToml {
     }
 }
 
+/// Rejects `[model_providers.<id>]` blocks whose id is a retired built-in provider id.
 pub fn validate_reserved_model_provider_ids(
     model_providers: &HashMap<String, ModelProviderInfo>,
 ) -> Result<(), String> {
     let mut conflicts = model_providers
         .keys()
-        .filter(|key| {
-            if key.as_str() == "openai" {
-                let provider = &model_providers[*key];
-                return provider
-                    != &ModelProviderInfo {
-                        model_catalog_url: provider.model_catalog_url.clone(),
-                        ..Default::default()
-                    };
-            }
-            !matches!(
-                key.as_str(),
-                AMAZON_BEDROCK_PROVIDER_ID | AMAZON_BEDROCK_RUNTIME_PROVIDER_ID | GCP_PROVIDER_ID
-            ) && RESERVED_MODEL_PROVIDER_IDS.contains(&key.as_str())
-        })
+        .filter(|key| RETIRED_MODEL_PROVIDER_IDS.contains(&key.as_str()))
         .map(|key| format!("`{key}`"))
         .collect::<Vec<_>>();
     conflicts.sort_unstable();
@@ -984,8 +981,9 @@ pub fn validate_reserved_model_provider_ids(
         Ok(())
     } else {
         Err(format!(
-            "model_providers contains reserved built-in provider IDs: {}. \
-Built-in providers cannot be overridden. Rename your custom provider (for example, `openai-custom`).",
+            "model_providers contains retired built-in provider IDs: {}. These providers are no \
+longer built in, so their configuration is ignored rather than overridden. Rename your provider \
+(for example, `openai-custom`) and point its `base_url` at the endpoint you actually want.",
             conflicts.join(", ")
         ))
     }
@@ -996,33 +994,29 @@ pub fn validate_model_providers(
 ) -> Result<(), String> {
     validate_reserved_model_provider_ids(model_providers)?;
     for (key, provider) in model_providers {
-        if matches!(
-            key.as_str(),
-            AMAZON_BEDROCK_PROVIDER_ID | AMAZON_BEDROCK_RUNTIME_PROVIDER_ID
-        ) {
-            provider
-                .validate_bedrock_override()
-                .map_err(|message| format!("model_providers.{key} {message}"))?;
-        } else if provider.aws.is_some() {
+        // Local patch (M1.10 item 6): the provider display name is what `is_openai()`,
+        // `is_amazon_bedrock()` and `is_gcp()` switch on, so a custom provider may not borrow
+        // one of those names — otherwise the AWS/Vertex/first-party stacks stay one config
+        // block away even with the built-in entries deleted.
+        if codex_model_provider_info::is_reserved_provider_name(&provider.name) {
             return Err(format!(
-                "model_providers.{key}: provider aws is only supported for \
-`{AMAZON_BEDROCK_PROVIDER_ID}` or `{AMAZON_BEDROCK_RUNTIME_PROVIDER_ID}`"
+                "model_providers.{key}: provider name `{name}` is reserved for a removed \
+built-in provider and selects its code path; choose a different name",
+                name = provider.name
             ));
         }
-        if !matches!(
-            key.as_str(),
-            AMAZON_BEDROCK_PROVIDER_ID | AMAZON_BEDROCK_RUNTIME_PROVIDER_ID | GCP_PROVIDER_ID
-        ) && key != "openai"
-            && provider.name.trim().is_empty()
-        {
+        // Local patch (M1.10 item 6): AWS SigV4 only ever drove the removed Bedrock providers.
+        // Reject it on a custom provider until the Bedrock stack itself is deleted (C7).
+        if provider.aws.is_some() {
+            return Err(format!(
+                "model_providers.{key}: provider aws is no longer supported; it only worked for \
+the removed `{AMAZON_BEDROCK_PROVIDER_ID}` and `{AMAZON_BEDROCK_RUNTIME_PROVIDER_ID}` providers"
+            ));
+        }
+        if provider.name.trim().is_empty() {
             return Err(format!(
                 "model_providers.{key}: provider name must not be empty"
             ));
-        }
-        if key == GCP_PROVIDER_ID {
-            provider
-                .validate_gcp_credential_file()
-                .map_err(|message| format!("model_providers.{key}: {message}"))?;
         }
         provider
             .validate()
@@ -1043,8 +1037,8 @@ where
 }
 
 #[cfg(test)]
-#[path = "bedrock_runtime_tests.rs"]
-mod bedrock_runtime_tests;
+#[path = "model_provider_validation_tests.rs"]
+mod model_provider_validation_tests;
 
 pub fn validate_oss_provider(provider: &str) -> std::io::Result<()> {
     match provider {
@@ -1154,62 +1148,50 @@ mod tests {
     }
 
     #[test]
-    fn amazon_bedrock_auth_command_must_not_be_empty() {
+    fn provider_auth_command_must_not_be_empty() {
+        // Local patch (M1.10 item 6): this used to be written as a `[model_providers.amazon-
+        // bedrock]` block, an id that config loading now rejects before field validation.
         let err = toml::from_str::<ConfigToml>(
             r#"
-[model_providers.amazon-bedrock.auth]
+[model_providers.custom]
+name = "Custom"
+
+[model_providers.custom.auth]
 command = "   "
 "#,
         )
-        .expect_err("empty Amazon Bedrock auth command should be rejected");
+        .expect_err("empty provider auth command should be rejected");
 
         assert!(
-            err.to_string().contains(
-                "model_providers.amazon-bedrock: provider auth.command must not be empty"
-            )
+            err.to_string()
+                .contains("model_providers.custom: provider auth.command must not be empty")
         );
     }
 
     #[test]
-    fn gcp_provider_accepts_partial_endpoint_and_auth_overrides() {
+    fn provider_accepts_partial_endpoint_and_auth_overrides() {
         let config = toml::from_str::<ConfigToml>(
             r#"
-[model_providers.gcp]
-base_url = "https://vertex.example.com/v1"
+[model_providers.custom]
+name = "Custom"
+base_url = "https://gateway.example.test/v1"
 
-[model_providers.gcp.auth]
+[model_providers.custom.auth]
 command = "print-token"
 "#,
         )
-        .expect("partial GCP provider overrides should deserialize");
+        .expect("partial provider overrides should deserialize");
 
         let provider = config
             .model_providers
-            .get(GCP_PROVIDER_ID)
-            .expect("GCP overrides should be retained");
+            .get("custom")
+            .expect("provider overrides should be retained");
         assert_eq!(
             (
                 provider.base_url.as_deref(),
                 provider.auth.as_ref().map(|auth| auth.command.as_str()),
             ),
-            (Some("https://vertex.example.com/v1"), Some("print-token"))
+            (Some("https://gateway.example.test/v1"), Some("print-token"))
         );
-    }
-
-    #[test]
-    fn gcp_provider_rejects_relative_credential_file() {
-        for credential_file in ["", "adc.json", "../adc.json"] {
-            let error = toml::from_str::<ConfigToml>(&format!(
-                r#"
-[model_providers.gcp]
-credential_file = "{credential_file}"
-"#,
-            ))
-            .expect_err("GCP overrides must validate credential paths before merging defaults");
-
-            assert!(error.to_string().contains(
-                "model_providers.gcp: provider credential_file must be an absolute path"
-            ));
-        }
     }
 }

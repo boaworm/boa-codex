@@ -1,10 +1,8 @@
-//! Exercise dynamic tag collection, upload serialization, and bounded updates.
+//! Exercise dynamic tag collection, report serialization, and bounded updates.
 
 use crate::CodexFeedback;
 use crate::*;
 use pretty_assertions::assert_eq;
-use sentry::protocol::Envelope;
-use sentry::protocol::EnvelopeItem;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
@@ -35,7 +33,7 @@ fn refreshing_logs_preserves_captured_metadata() {
 }
 
 #[test]
-fn dynamic_tags_survive_upload_alongside_static_fields() {
+fn dynamic_tags_survive_the_report_alongside_static_fields() {
     let feedback = CodexFeedback::new();
     let _guard = tracing_subscriber::registry()
         .with(feedback.metadata_layer())
@@ -68,11 +66,17 @@ fn dynamic_tags_survive_upload_alongside_static_fields() {
             env!("CARGO_PKG_VERSION").to_string(),
         ),
     ]);
-    assert_eq!(event.tags, expected);
-    let mut envelope = Envelope::new();
-    envelope.add_item(EnvelopeItem::Event(event));
-    let (_, size) = crate::upload::encode_envelope(&envelope).unwrap();
-    assert!(size < crate::MAX_EVENT_BYTES);
+    assert_eq!(
+        event["tags"],
+        serde_json::to_value(&expected).expect("tags should serialize")
+    );
+    // The JSON report body is what the local ZIP export writes, so it must stay bounded.
+    assert!(
+        serde_json::to_vec(&event)
+            .expect("report should serialize")
+            .len()
+            < crate::MAX_EVENT_BYTES
+    );
 }
 
 #[test]

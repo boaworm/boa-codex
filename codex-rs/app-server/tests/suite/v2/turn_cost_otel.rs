@@ -87,8 +87,7 @@ async fn chatgpt_turn_cost_reaches_otlp_on_success() -> Result<()> {
         format!(
             r#"
 model = "mock-model"
-model_provider = "openai"
-openai_base_url = "{}/v1"
+model_provider = "cost-test"
 chatgpt_base_url = "{}"
 approval_policy = "never"
 [features]
@@ -100,10 +99,18 @@ enabled = true
 [otel]
 exporter = "none"
 metrics_exporter = {{ otlp-http = {{ endpoint = "{}/metrics", protocol = "json" }} }}
+
+# Local patch (M1.10 item 6): the built-in `openai` provider is gone, so the mock endpoint is
+# a declared provider; `openai_base_url` no longer routes inference.
+[model_providers.cost-test]
+name = "Cost test"
+base_url = "{}/v1"
+wire_api = "responses"
+requires_openai_auth = true
 "#,
             server.uri(),
-            server.uri(),
-            collector.uri()
+            collector.uri(),
+            server.uri()
         ),
     )?;
     write_chatgpt_auth(

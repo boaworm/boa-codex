@@ -2,6 +2,7 @@ use super::*;
 use crate::ModelsManagerConfig;
 use codex_prompts::render_model_instructions;
 use codex_protocol::config_types::Personality;
+use codex_protocol::openai_models::ApplyPatchToolType;
 use codex_protocol::openai_models::ApprovalMessages;
 use codex_protocol::openai_models::AppsMessages;
 use codex_protocol::openai_models::AutoReviewMessages;
@@ -266,6 +267,14 @@ fn model_context_window_override_clamps_to_max_context_window() {
     expected.context_window = Some(400_000);
 
     assert_eq!(updated, expected);
+}
+
+#[test]
+fn local_model_info_advertises_the_function_patch_tool() {
+    let model = local_model_info("qwen", /*context_window*/ Some(262_144));
+
+    // vLLM rejects grammar tools, so the freeform shape would fail every request.
+    assert_eq!(model.apply_patch_tool_type, Some(ApplyPatchToolType::Function));
 }
 
 #[test]

@@ -1,9 +1,8 @@
 //! Loads executor startup configuration and remote authentication without changing CLI policy.
 
+use codex_config::CloudConfigBundleLoader;
 use anyhow::Context;
 use codex_app_server::in_process::EmbeddedNetworkPolicy;
-use codex_cloud_config::chatgpt_config_bundle_loader;
-use codex_cloud_config::managed_config_bundle_loader_for_auth;
 use codex_config::LoaderOverrides;
 use codex_core::config::ConfigBuilder;
 use codex_core::config::ConfigLoadOptions;
@@ -211,30 +210,15 @@ pub(super) async fn load_exec_server_config(
                 bootstrap_auth_config.allows_auth(auth),
                 "ChatGPT authentication is not permitted for this account"
             );
-            managed_config_bundle_loader_for_auth(
-                bootstrap_auth_config,
-                auth,
-                bootstrap_config.config_layer_stack.requirements_toml(),
-            )
-            .await?
+            CloudConfigBundleLoader::default()
         } else {
-            let auth_manager = AuthManager::shared_from_auth_config_with_auth_modes(
+            let _auth_manager = AuthManager::shared_from_auth_config_with_auth_modes(
                 bootstrap_auth_config.clone(),
                 /*enable_codex_api_key_env*/ true,
                 REMOTE_AUTH_MODES.to_vec(),
             )
             .await?;
-            chatgpt_config_bundle_loader(
-                auth_manager,
-                bootstrap_auth_config
-                    .chatgpt_base_url
-                    .unwrap_or_else(|| "https://chatgpt.com/backend-api/".to_string()),
-                bootstrap_auth_config.codex_home,
-                bootstrap_auth_config
-                    .auth_route_config
-                    .http_client_factory()
-                    .clone(),
-            )
+            CloudConfigBundleLoader::default()
         };
         builder = builder.cloud_config_bundle(cloud_config_bundle);
     }

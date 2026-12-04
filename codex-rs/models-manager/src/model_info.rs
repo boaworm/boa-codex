@@ -1,5 +1,6 @@
 use codex_protocol::config_types::Personality;
 use codex_protocol::config_types::ReasoningSummary;
+use codex_protocol::openai_models::ApplyPatchToolType;
 use codex_protocol::openai_models::ConfigShellToolType;
 use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ModelMessages;
@@ -97,6 +98,38 @@ fn is_h1_heading(line: &str) -> bool {
 /// Build a minimal fallback model descriptor for missing/unknown slugs.
 pub fn model_info_from_slug(slug: &str) -> ModelInfo {
     warn!("Unknown model {slug} is used. This will use fallback model metadata.");
+    fallback_model_info(slug)
+}
+
+/// Metadata for a model served by a local OpenAI-compatible endpoint (`boa-config.json`).
+///
+/// Local patch: the startup probe only learns the served model id and, for vLLM,
+/// `max_model_len`. Every other field keeps the fallback default, so a newly added
+/// `ModelInfo` field needs no change here.
+pub fn local_model_info(slug: &str, context_window: Option<i64>) -> ModelInfo {
+    let mut model = fallback_model_info(slug);
+    model.visibility = ModelVisibility::List;
+    model.priority = 0;
+    model.description = Some("Served by a local OpenAI-compatible endpoint".to_string());
+    // `with_config_overrides` clamps `context_window` to `max_context_window`, so both ends
+    // must come from the server or a larger window is silently lost.
+    if let Some(context_window) = context_window.filter(|limit| *limit > 0) {
+        model.context_window = Some(context_window);
+        model.max_context_window = Some(context_window);
+    }
+    // vLLM rejects grammar tools ("only free-form text custom tools are accepted"), so
+    // local models get the JSON function shape, which every OpenAI-compatible server parses.
+    model.apply_patch_tool_type = Some(ApplyPatchToolType::Function);
+    // Bundled catalog convention: 10k tokens of tool output, not 10 KB.
+    model.truncation_policy = TruncationPolicyConfig::tokens(/*limit*/ 10_000);
+    // Unknown for third-party servers, so do not send the reasoning summary parameter.
+    model.supports_reasoning_summary_parameter = false;
+    model.default_reasoning_summary = ReasoningSummary::None;
+    model
+}
+
+/// Fallback metadata without the "unknown model" diagnostic.
+fn fallback_model_info(slug: &str) -> ModelInfo {
     ModelInfo {
         slug: slug.to_string(),
         display_name: slug.to_string(),

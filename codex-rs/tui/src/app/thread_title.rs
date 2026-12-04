@@ -14,7 +14,6 @@ use crate::temporary_structured_request::TemporaryThreadKind;
 use crate::temporary_structured_request::run_temporary_structured_turn;
 use crate::temporary_structured_request::start_temporary_thread;
 use crate::temporary_structured_request::unsubscribe_temporary_thread;
-use codex_app_server_client::AppServerRequestHandle;
 use codex_app_server_protocol::ServerNotification;
 use codex_app_server_protocol::ThreadItemPayload;
 use codex_app_server_protocol::Turn;
@@ -73,13 +72,6 @@ impl App {
         expected_name: Option<String>,
     ) {
         let request_handle = app_server.request_handle();
-        if let AppServerRequestHandle::Cloud(_) = &request_handle
-            && let ThreadTitleDestination::RenameSuggestion { request_id } = destination
-        {
-            self.chat_widget
-                .apply_thread_name_suggestion(thread_id, request_id, /*suggestion*/ None);
-            return;
-        }
         let std::collections::hash_map::Entry::Vacant(entry) =
             self.pending_thread_titles.entry((thread_id, destination))
         else {
@@ -101,7 +93,7 @@ impl App {
                 (recent_conversation_thread_title_prompt(source_text), None)
             }
         };
-        let model = if (matches!(&request_handle, AppServerRequestHandle::Cloud(_))
+        let model = if (false
             || self.chat_widget.config_ref().model_provider_id == "openai")
             && self.chat_widget.has_chatgpt_account()
             && self
@@ -116,34 +108,7 @@ impl App {
         };
         let effort = (model == THREAD_TITLE_MODEL).then_some(ReasoningEffort::Low);
         let event_sender = self.app_event_tx.clone();
-        if let AppServerRequestHandle::Cloud(handle) = request_handle {
-            let writer = app_server.automatic_thread_name_writer(thread_id, expected_name);
-            let mut shutdown = self.cloud_title_shutdown.subscribe();
-            tokio::spawn(async move {
-                let result = tokio::select! {
-                    biased;
-                    _ = cancellation.cancelled() => return,
-                    _ = shutdown.changed() => Err(color_eyre::eyre::eyre!("shutting down")),
-                    result = handle.generate_thread_title(&model, effort, prompt, thread_title_output_schema()) => result,
-                };
-                if let Some(title) = result
-                    .as_deref()
-                    .ok()
-                    .and_then(parse_thread_title)
-                    .or(fallback_title)
-                {
-                    writer.save(title, &cancellation).await;
-                }
-                event_sender.send(AppEvent::GeneratedThreadTitle {
-                    cancellation,
-                    thread_id,
-                    temporary_thread_id: None,
-                    destination,
-                    result: result.map_err(|error| error.to_string()),
-                });
-            });
-            return;
-        }
+        {}
         let config = self.chat_widget.config_ref();
         let options = TemporaryStructuredThreadOptions {
             kind: TemporaryThreadKind::Title,

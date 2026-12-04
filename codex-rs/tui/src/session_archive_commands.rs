@@ -270,15 +270,8 @@ pub(super) async fn start_app_server_for_session_command(
     }
 
     let workload_identity_selected = codex_login::is_workload_identity_selected();
-    let reuse_implicit_local_daemon = !cli.no_daemon
-        && !workload_identity_selected
-        && super::daemon_startup::config_exclusion(
-            &cli_kv_overrides,
-            &launch_loader_overrides,
-            strict_config,
-            cli.bypass_hook_trust,
-        )
-        .is_none();
+    let reuse_implicit_local_daemon = false;
+    let _ = workload_identity_selected;
     let default_daemon = if explicit_remote_endpoint.is_none() && reuse_implicit_local_daemon {
         super::maybe_probe_default_daemon_socket(codex_home.as_path()).await
     } else {

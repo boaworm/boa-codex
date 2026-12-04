@@ -37,8 +37,6 @@ pub use guardian::GuardianReviewRecord;
 pub use guardian::guardian_review_failures;
 pub use guardian::record_guardian_review_failure;
 
-/// Filename used for the redacted `codex doctor --json` feedback attachment.
-pub const DOCTOR_REPORT_ATTACHMENT_FILENAME: &str = "codex-doctor-report.json";
 /// Filename used for the raw Codex Apps MCP tools cache feedback attachment.
 pub const CODEX_APPS_TOOLS_CACHE_ATTACHMENT_FILENAME: &str = "codex-apps-tools-cache.json";
 /// Filename used for the raw connector directory cache feedback attachment.
@@ -491,10 +489,9 @@ impl FeedbackAttachmentPath {
 
 /// In-memory attachment to include in a feedback upload.
 ///
-/// Use this for generated diagnostics that should not be materialized on disk,
-/// such as the redacted doctor report. File-backed artifacts should use
-/// `FeedbackAttachmentPath` so upload-time read failures can be logged and
-/// skipped independently.
+/// Use this for generated diagnostics that should not be materialized on disk.
+/// File-backed artifacts should use `FeedbackAttachmentPath` so upload-time
+/// read failures can be logged and skipped independently.
 pub struct FeedbackAttachment {
     /// Attachment filename shown in Sentry and in the feedback consent UI.
     pub filename: String,

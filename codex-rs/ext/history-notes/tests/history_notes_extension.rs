@@ -1,5 +1,9 @@
 use std::sync::Arc;
 
+// Local patch: registers a local endpoint for this test binary, which builds a `Config` with
+// no provider. See `test-provider-support`.
+use codex_test_provider_support as _;
+
 use codex_config::LoaderOverrides;
 use codex_core::config::Config;
 use codex_core::config::ConfigBuilder;

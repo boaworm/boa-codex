@@ -56,6 +56,7 @@ pub(crate) struct CallbackParameters {
     pub error_description: Option<String>,
 }
 
+#[allow(dead_code)] // fields were read by the removed login flows
 pub(crate) enum CallbackError<'a> {
     StateMismatch,
     Provider {

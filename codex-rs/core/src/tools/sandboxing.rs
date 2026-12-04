@@ -84,19 +84,49 @@ pub(crate) async fn with_cached_approval<K, F, Fut>(
     fetch: F,
 ) -> ReviewDecision
 where
+    K: Serialize + Clone,
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = ReviewDecision>,
+{
+    let store_keys = keys.clone();
+    let probe_groups = keys.into_iter().map(|key| vec![key]).collect();
+    with_cached_approval_scoped(services, tool_name, probe_groups, store_keys, fetch).await
+}
+
+/// [`with_cached_approval`] with a probe scope wider than the grant it stores.
+///
+/// `probe_groups` holds one group per thing the request needs approved. A group is satisfied
+/// when any of its keys was approved for the session, and the prompt is skipped only when
+/// every group is satisfied. `apply_patch` uses this to honour a grant stored for a
+/// directory when the new patch targets a file below it (M1.7 c2).
+///
+/// An `ApprovedForSession` verdict is remembered under `store_keys`, so the answer can be
+/// recorded at a different granularity than the lookup tries.
+pub(crate) async fn with_cached_approval_scoped<K, F, Fut>(
+    services: &SessionServices,
+    // Name of the tool, used for metrics collection.
+    tool_name: &str,
+    probe_groups: Vec<Vec<K>>,
+    store_keys: Vec<K>,
+    fetch: F,
+) -> ReviewDecision
+where
     K: Serialize,
     F: FnOnce() -> Fut,
     Fut: Future<Output = ReviewDecision>,
 {
-    // To be defensive here, don't bother with checking the cache if keys are empty.
-    if keys.is_empty() {
+    // To be defensive here, don't bother with checking the cache if there is nothing to probe.
+    if probe_groups.is_empty() {
         return fetch().await;
     }
 
     let already_approved = {
         let store = services.tool_approvals.lock().await;
-        keys.iter()
-            .all(|key| matches!(store.get(key), Some(ReviewDecision::ApprovedForSession)))
+        probe_groups.iter().all(|group| {
+            group
+                .iter()
+                .any(|key| matches!(store.get(key), Some(ReviewDecision::ApprovedForSession)))
+        })
     };
 
     if already_approved {
@@ -116,7 +146,7 @@ where
 
     if matches!(decision, ReviewDecision::ApprovedForSession) {
         let mut store = services.tool_approvals.lock().await;
-        for key in keys {
+        for key in store_keys {
             store.put(key, ReviewDecision::ApprovedForSession);
         }
     }

@@ -127,7 +127,6 @@ pub(crate) async fn cancel_session_start(app_server: AppServerSession) -> AppExi
         resume_hint: None,
         archive_warnings: Vec::new(),
         disconnect_info: None,
-        update_action: None,
         exit_reason: ExitReason::UserRequested,
     }
 }

@@ -1498,7 +1498,7 @@ fn create_config_toml(
 ) -> std::io::Result<()> {
     let mut config = MockResponsesConfig::new(server_uri)
         .with_model_provider("openai-custom")
-        .with_provider_name("OpenAI")
+        .with_provider_name("OpenAI (test)")
         .with_provider_base_url(&format!("{server_uri}/api/codex"))
         .with_root_config(&format!("chatgpt_base_url = \"{server_uri}\""))
         .with_provider_config("supports_websockets = false\nrequires_openai_auth = true");

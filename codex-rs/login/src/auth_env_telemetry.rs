@@ -3,7 +3,7 @@ use codex_otel::AuthEnvTelemetryMetadata;
 
 use crate::CODEX_API_KEY_ENV_VAR;
 use crate::OPENAI_API_KEY_ENV_VAR;
-use crate::REFRESH_TOKEN_URL_OVERRIDE_ENV_VAR;
+use crate::auth::REFRESH_TOKEN_URL_OVERRIDE_ENV_VAR;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AuthEnvTelemetry {

@@ -2,6 +2,7 @@ use crate::PathExt;
 use crate::test_codex::TestCodexBuilder;
 use crate::test_codex::test_codex;
 use anyhow::Result;
+use codex_config::McpServerConfig;
 use codex_config::types::AppToolApproval;
 use codex_core::config::Config;
 use codex_extension_api::ExtensionFuture;
@@ -65,6 +66,18 @@ pub const DOCUMENT_EXTRACT_TEXT_RESOURCE_URI: &str =
     "connector://calendar/tools/calendar_extract_text";
 
 type AppsStartupInitializeGate = Arc<Mutex<VecDeque<mpsc::Receiver<()>>>>;
+
+/// Builds the Codex Apps MCP server config that production no longer registers,
+/// so Apps MCP contributors can still be exercised against a mock server.
+pub fn apps_mcp_server_config(chatgpt_base_url: &str) -> McpServerConfig {
+    let base_url = chatgpt_base_url.trim_end_matches('/');
+    serde_json::from_value(json!({
+        "url": format!("{base_url}/api/codex/ps/mcp"),
+        "auth": "chatgpt",
+        "startup_timeout_sec": 30,
+    }))
+    .expect("Apps MCP test server config should be valid")
+}
 
 pub struct HostedMessagingServer(pub String);
 

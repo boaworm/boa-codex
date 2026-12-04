@@ -5,7 +5,6 @@
 
 mod account;
 pub(crate) use account::SessionAccount;
-mod cloud_project;
 mod daybreak_api_key_compat;
 mod events;
 mod external_agent_config;
@@ -43,7 +42,6 @@ pub(crate) use startup_launch::StartupLaunchChoices;
 
 use crate::app_event::PermissionProfileSelection;
 use crate::app_event_sender::AppEventSender;
-use crate::bottom_pane::FeedbackAudience;
 use crate::dynamic_tools_mcp::DynamicToolMcpServer;
 use crate::dynamic_tools_mcp::ThreadToolTransport;
 use crate::legacy_core::config::Config;
@@ -260,18 +258,6 @@ fn bootstrap_request_error(context: &'static str, err: TypedRequestError) -> col
     color_eyre::Report::new(err).wrap_err(message)
 }
 
-pub(crate) fn is_method_not_found(error: &TypedRequestError) -> bool {
-    let TypedRequestError::Server { method, source } = error else {
-        return false;
-    };
-    // Older servers report an unknown method as an invalid request during deserialization.
-    source.code == JSONRPC_METHOD_NOT_FOUND
-        || (source.code == JSONRPC_INVALID_REQUEST
-            && source.message.contains(method.as_str())
-            && (source.message.contains("unknown variant")
-                || source.message.contains("unknown method")))
-}
-
 pub(crate) fn is_history_pagination_unsupported(source: &JSONRPCErrorError) -> bool {
     if source.code == JSONRPC_METHOD_NOT_FOUND {
         return true;
@@ -378,7 +364,6 @@ pub(crate) struct AppServerBootstrap {
     pub(crate) requires_openai_auth: bool,
     /// Cloud supplies its model when it starts or resumes a thread.
     pub(crate) default_model: Option<String>,
-    pub(crate) feedback_audience: FeedbackAudience,
     pub(crate) has_chatgpt_account: bool,
     pub(crate) available_models: Vec<ModelPreset>,
     pub(crate) collaboration_modes: Vec<codex_protocol::config_types::CollaborationModeMask>,
@@ -445,13 +430,7 @@ pub(crate) struct AutomaticThreadName {
 impl AutomaticThreadName {
     pub(crate) async fn save(mut self, title: String, cancellation: &CancellationToken) {
         let read = async {
-            if let AppServerRequestHandle::Cloud(handle) = &self.session.request_handle
-                && let Some(result) = handle
-                    .read_native_thread_name(&self.thread_id.to_string())
-                    .await
-            {
-                return Ok(result?);
-            }
+            {}
             let thread = self
                 .session
                 .thread_read(self.thread_id, /*include_turns*/ false)
@@ -470,16 +449,7 @@ impl AutomaticThreadName {
         if cancellation.is_cancelled() {
             return;
         }
-        let result = if let AppServerRequestHandle::Cloud(handle) = &self.session.request_handle
-            && let Some(result) = handle
-                .save_native_thread_name(ThreadSetNameParams {
-                    thread_id: self.thread_id.to_string(),
-                    name: title.clone(),
-                })
-                .await
-        {
-            result
-        } else {
+        let result = {
             self.session.thread_set_name(self.thread_id, title).await
         };
         if let Err(error) = result {
@@ -492,8 +462,6 @@ impl AutomaticThreadName {
 pub(crate) enum ThreadParamsMode {
     Embedded,
     Remote,
-    /// Native hosted sessions own their execution settings and workspace.
-    Cloud,
 }
 
 /// Identifies which side supplies execution settings for a conversation.
@@ -522,7 +490,6 @@ impl ThreadParamsMode {
     pub(crate) fn settings_owner(self) -> ThreadSettingsOwner {
         match self {
             Self::Embedded | Self::Remote => ThreadSettingsOwner::Client,
-            Self::Cloud => ThreadSettingsOwner::Server,
         }
     }
 
@@ -538,7 +505,7 @@ impl ThreadParamsMode {
         // A remote server owns its workspace roots. A client config can only hold local paths.
         match self {
             Self::Embedded => Some(roots),
-            Self::Remote | Self::Cloud => None,
+            Self::Remote => None,
         }
     }
 }
@@ -622,12 +589,6 @@ pub(crate) enum TurnPermissionsOverride {
     "the selected permission profile cannot be safely represented by the legacy app-server sandbox policy; select a named or legacy-compatible permission profile"
 )]
 pub(crate) struct UnsupportedLegacyPermissionProfile;
-
-/// The environment choice for a new Cloud thread.
-pub(crate) enum CloudThreadStart<'a> {
-    Project(Option<&'a std::path::Path>),
-    Saved(String),
-}
 
 impl AppServerSession {
     pub(crate) fn path_convention(&self) -> Option<PathConvention> {
@@ -775,7 +736,7 @@ impl AppServerSession {
         app_event_tx: AppEventSender,
         status_updates: tokio::sync::broadcast::Sender<ThreadStatusChangedNotification>,
     ) -> std::io::Result<()> {
-        if self.thread_params_mode == ThreadParamsMode::Cloud {
+        if false {
             return Ok(());
         }
         let worktrees = if !self.uses_remote_workspace() && !config.active_project.is_untrusted() {
@@ -882,7 +843,7 @@ impl AppServerSession {
     pub(crate) fn uses_remote_workspace(&self) -> bool {
         matches!(
             self.thread_params_mode,
-            ThreadParamsMode::Remote | ThreadParamsMode::Cloud
+            ThreadParamsMode::Remote
         )
     }
 
@@ -943,15 +904,14 @@ impl AppServerSession {
     }
 
     fn request_model_list(&mut self) -> impl Future<Output = Result<Vec<ModelPreset>>> + use<> {
-        let mode = self.thread_params_mode;
         let handle = self.request_handle();
         let request_id = self.next_request_id();
         async move {
-            if mode == ThreadParamsMode::Cloud {
+            if false {
                 // Cloud activation supplies the model. Fetch the catalog on picker demand.
                 return Ok(Vec::new());
             }
-            models::list(mode, handle, request_id).await.map_err(|err| {
+            models::list(handle, request_id).await.map_err(|err| {
                 bootstrap_request_error("model/list failed during TUI bootstrap", err)
             })
         }
@@ -1020,7 +980,7 @@ impl AppServerSession {
                     // exposing the conventional requirements catalog. Keep that absence
                     // distinct from an authoritative response with no requirements.
                     Err(TypedRequestError::Server { source, .. })
-                        if self.thread_params_mode == ThreadParamsMode::Cloud
+                        if false
                             && source.code == -32601 =>
                     {
                         Ok(None)
@@ -1077,7 +1037,7 @@ impl AppServerSession {
                     .as_ref()
                     .and_then(|defaults| defaults.model.clone()),
             });
-        if default_model.is_none() && self.thread_params_mode != ThreadParamsMode::Cloud {
+        if default_model.is_none() && true {
             color_eyre::eyre::bail!(
                 "No models are available. Set `model` explicitly or check your model catalog configuration."
             );
@@ -1090,7 +1050,6 @@ impl AppServerSession {
             duration: started_at.elapsed(),
             account_email: account.email().map(str::to_owned),
             auth_mode: account.auth_mode(),
-            feedback_audience: account.feedback_audience(),
             has_chatgpt_account: account.has_chatgpt_account(),
             status_account_display: account.display,
             plan_type: account.plan,
@@ -1150,7 +1109,6 @@ impl AppServerSession {
             /*session_start_source*/ None,
             /*remote_cwd_override*/ None,
             /*selected_profile*/ None,
-            /*host_project_cwd*/ None,
         )
         .await
     }
@@ -1162,7 +1120,6 @@ impl AppServerSession {
         session_start_source: Option<ThreadStartSource>,
         remote_cwd_override: Option<&std::path::Path>,
         selected_profile: Option<&PermissionProfileSelection>,
-        host_project_cwd: Option<&std::path::Path>,
     ) -> Result<AppServerStartedThread> {
         self.start_thread_with_environment(
             local_settings,
@@ -1170,7 +1127,6 @@ impl AppServerSession {
             session_start_source,
             remote_cwd_override,
             selected_profile,
-            CloudThreadStart::Project(host_project_cwd),
         )
         .await
     }
@@ -1182,7 +1138,6 @@ impl AppServerSession {
         session_start_source: Option<ThreadStartSource>,
         remote_cwd_override: Option<&std::path::Path>,
         selected_profile: Option<&PermissionProfileSelection>,
-        cloud_start: CloudThreadStart<'_>,
     ) -> Result<AppServerStartedThread> {
         if self.thread_params_mode.settings_owner() == ThreadSettingsOwner::Server
             && selected_profile.is_some()
@@ -1225,28 +1180,8 @@ impl AppServerSession {
             self.thread_tool_transport().configure(&mut params);
         }
         let request_handle = self.request_handle();
-        use codex_app_server_client::EnvironmentSelection;
-        let environment = if self.thread_params_mode == ThreadParamsMode::Cloud {
-            match cloud_start {
-                CloudThreadStart::Saved(id) => Some(EnvironmentSelection::Saved(id)),
-                CloudThreadStart::Project(Some(cwd)) => cloud_project::from_local_cwd(cwd)
-                    .await
-                    .map(EnvironmentSelection::Project),
-                CloudThreadStart::Project(None) => None,
-            }
-        } else {
-            None
-        };
-        let started = match environment {
-            Some(environment) => request_handle
-                .start_cloud_thread_with_environment(request_id, params, environment)
-                .await
-                .map(|response| (response, ThreadHistorySupport::Paginated, false)),
-            None => {
-                request_thread_start_with_history_fallback(&request_handle, request_id, params)
-                    .await
-            }
-        };
+        let started =
+            request_thread_start_with_history_fallback(&request_handle, request_id, params).await;
         let (response, history_support, task_tools_available) = started.map_err(|err| {
             bootstrap_request_error("thread/start failed during TUI bootstrap", err)
         })?;
@@ -1353,7 +1288,7 @@ impl AppServerSession {
     ) -> Result<AppServerStartedThread> {
         let permission_mode = match self.thread_params_mode() {
             ThreadParamsMode::Embedded => ForkPermissionMode::OverrideFromCurrentConfig,
-            ThreadParamsMode::Remote | ThreadParamsMode::Cloud => ForkPermissionMode::InheritSaved,
+            ThreadParamsMode::Remote => ForkPermissionMode::InheritSaved,
         };
         self.fork_thread_at_with_presentation(
             local_settings,
@@ -1517,7 +1452,7 @@ impl AppServerSession {
         permission_mode: ForkPermissionMode,
         config_source: ForkConfigSource<'_>,
     ) -> Result<AppServerStartedThread> {
-        if self.thread_params_mode == ThreadParamsMode::Cloud {
+        if false {
             color_eyre::eyre::bail!("Cloud conversations cannot be forked in the TUI yet.");
         }
         self.thread_tool_transport()
@@ -2082,7 +2017,7 @@ impl AppServerSession {
         let gate = self.automatic_name_writes.get(&thread_id).cloned();
         let _permit = match &gate {
             // The UI awaits manual renames. Never hold it up behind a native Cloud RPC.
-            Some(gate) if matches!(&self.request_handle, AppServerRequestHandle::Cloud(_)) => {
+            Some(gate) if false => {
                 Some(gate.try_acquire().wrap_err(
                     "An automatic title is still being saved. Try renaming the thread again.",
                 )?)
@@ -3047,7 +2982,7 @@ fn thread_cwd_from_config(
 ) -> Option<String> {
     match thread_params_mode {
         ThreadParamsMode::Embedded => Some(config.cwd.to_string_lossy().to_string()),
-        ThreadParamsMode::Remote | ThreadParamsMode::Cloud => {
+        ThreadParamsMode::Remote => {
             remote_cwd_override.map(|cwd| cwd.to_string_lossy().to_string())
         }
     }
@@ -3256,7 +3191,7 @@ fn display_permission_profile_from_thread_response(
                 .map_err(|err| err.to_string())
         }
         ThreadParamsMode::Embedded => Ok(config.permissions.effective_permission_profile()),
-        ThreadParamsMode::Remote | ThreadParamsMode::Cloud => sandbox
+        ThreadParamsMode::Remote => sandbox
             .permission_profile_for_cwd(cwd)
             .map_err(|err| err.to_string()),
     }
@@ -3383,11 +3318,7 @@ mod tests {
     use crate::legacy_core::config::ConfigOverrides;
     use app_test_support::create_fake_paginated_rollout;
     use app_test_support::create_fake_rollout;
-    use codex_app_server_protocol::ThreadItem;
-    use codex_app_server_protocol::ThreadItemsListCursor;
-    use codex_app_server_protocol::ThreadStatus;
     use codex_app_server_protocol::Turn;
-    use codex_app_server_protocol::TurnStatus;
     use codex_features::Feature;
     use codex_protocol::config_types::ReasoningSummary;
     use codex_protocol::config_types::ServiceTier;
@@ -3409,7 +3340,6 @@ mod tests {
     use codex_utils_absolute_path::test_support::test_path_buf;
     use codex_utils_path_uri::LegacyAppPathString;
     use pretty_assertions::assert_eq;
-    use serde_json::json;
     use tempfile::TempDir;
 
     async fn build_config(temp_dir: &TempDir) -> Config {
@@ -3420,48 +3350,7 @@ mod tests {
             .expect("config should build")
     }
 
-    #[test]
-    fn picker_views_use_distinct_request_id_namespaces() {
-        let (client, _commands, _events) =
-            codex_app_server_client::CloudClient::channel(/*capacity*/ 1);
-        let mut session = AppServerSession::new(
-            crate::backend_id::BackendId::new(),
-            AppServerClient::Cloud(client),
-            ThreadParamsMode::Cloud,
-        );
-        let mut first = session.request_view();
-        let mut second = session.request_view();
 
-        let first_id = first.next_request_id();
-        assert_ne!(session.next_request_id(), first_id);
-        assert_ne!(first_id, second.next_request_id());
-    }
-
-    #[tokio::test]
-    async fn picker_view_shutdown_preserves_live_event_stream() {
-        let (client, _commands, events) =
-            codex_app_server_client::CloudClient::channel(/*capacity*/ 1);
-        let backend_id = crate::backend_id::BackendId::new();
-        let mut session = AppServerSession::new(
-            backend_id,
-            AppServerClient::Cloud(client),
-            ThreadParamsMode::Cloud,
-        );
-
-        session.request_view().shutdown().await.unwrap();
-        events
-            .send(codex_app_server_client::AppServerEvent::Disconnected {
-                message: "still live".to_string(),
-            })
-            .unwrap();
-
-        let event = session.next_event().await.unwrap();
-        assert_eq!(event.backend_id, backend_id);
-        assert!(matches!(
-            event.event,
-            codex_app_server_client::AppServerEvent::Disconnected { .. }
-        ));
-    }
 
     #[tokio::test]
     async fn bootstrap_reuses_prefetched_account_without_another_account_read() -> Result<()> {
@@ -3499,14 +3388,12 @@ mod tests {
                 bootstrap.account_email.as_deref(),
                 bootstrap.auth_mode,
                 bootstrap.plan_type,
-                bootstrap.feedback_audience,
                 bootstrap.has_chatgpt_account,
             ),
             (
                 Some("teammate@openai.com"),
                 Some(TelemetryAuthMode::Chatgpt),
                 Some(codex_protocol::account::PlanType::Plus),
-                FeedbackAudience::OpenAiEmployee,
                 true,
             )
         );
@@ -3587,58 +3474,6 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn cloud_bootstrap_waits_for_the_thread_to_supply_its_model() -> Result<()> {
-        let codex_home = tempfile::tempdir()?;
-        let mut config = build_config(&codex_home).await;
-        config.model = Some("local-only-model".to_string());
-        let (client, mut commands, _events) =
-            codex_app_server_client::CloudClient::channel(/*capacity*/ 3);
-        let mut app_server = AppServerSession::new(
-            crate::backend_id::BackendId::new(),
-            AppServerClient::Cloud(client),
-            ThreadParamsMode::Cloud,
-        );
-        let account = GetAccountResponse {
-            user_id: None,
-            account: Some(Account::Chatgpt {
-                email: Some("teammate@openai.com".to_string()),
-                plan_type: codex_protocol::account::PlanType::Plus,
-                workspace_name: None,
-            }),
-            requires_openai_auth: true,
-            workspace_routing: None,
-        };
-
-        let (bootstrap, ()) =
-            tokio::join!(app_server.bootstrap_with_account(&config, account), async {
-                for _ in 0..2 {
-                    let command = commands.recv().await.expect("bootstrap request");
-                    let codex_app_server_client::CloudOperation::Request(request) =
-                        command.operation
-                    else {
-                        panic!("expected bootstrap request")
-                    };
-                    let result = match *request {
-                        ClientRequest::ConfigRequirementsRead { .. } => Err(JSONRPCErrorError {
-                            code: JSONRPC_METHOD_NOT_FOUND,
-                            message: "method not found".to_string(),
-                            data: None,
-                        }),
-                        ClientRequest::CollaborationModeList { .. } => {
-                            Ok(serde_json::json!({"data": []}))
-                        }
-                        request => panic!("unexpected bootstrap request: {request:?}"),
-                    };
-                    command.response.send(Ok(result)).unwrap();
-                }
-            });
-        let bootstrap = bootstrap?;
-
-        assert_eq!(bootstrap.default_model, None);
-        assert!(bootstrap.available_models.is_empty());
-        Ok(())
-    }
 
     #[tokio::test]
     async fn bootstrap_empty_catalog_reports_configuration_error() -> Result<()> {
@@ -3870,149 +3705,6 @@ mod tests {
         assert_eq!(params.history_mode, None);
     }
 
-    #[tokio::test]
-    async fn cloud_start_resume_and_turn_leave_settings_server_owned() {
-        let temp_dir = tempfile::tempdir().expect("tempdir");
-        let mut config = build_config(&temp_dir).await;
-        config.base_instructions = Some("local base instructions".to_string());
-        config.developer_instructions = Some("local developer instructions".to_string());
-        config.daybreak_enabled = true;
-        config.ephemeral = true;
-        let thread_id = ThreadId::new();
-        let (client, mut commands, _events) =
-            codex_app_server_client::CloudClient::channel(/*capacity*/ 1);
-        let request_handle = AppServerClient::Cloud(client).request_handle();
-        let mut launch_choices = StartupLaunchChoices::default();
-        launch_choices.model = Some("local-model".to_string());
-        launch_choices.effort = Some(serde_json::json!("high"));
-        let local_settings = LocalSettings::from(&config);
-
-        let (start, sent_params) = tokio::join!(
-            start_thread_with_request_handle(
-                request_handle,
-                &local_settings,
-                config.clone(),
-                ThreadParamsMode::Cloud,
-                Some(std::path::PathBuf::from("/local/workspace")),
-                ThreadToolTransport::Dynamic,
-                launch_choices,
-            ),
-            async {
-                let command = commands.recv().await.expect("cloud thread start");
-                let codex_app_server_client::CloudOperation::Request(request) = command.operation
-                else {
-                    panic!("expected cloud request")
-                };
-                let ClientRequest::ThreadStart { params, .. } = *request else {
-                    panic!("expected thread/start request")
-                };
-                command
-                    .response
-                    .send(Ok(Err(JSONRPCErrorError {
-                        code: JSONRPC_INVALID_PARAMS,
-                        data: None,
-                        message: "stop after recording request".to_string(),
-                    })))
-                    .expect("startup should still be waiting for its response");
-                params
-            },
-        );
-        let _ = start.expect_err("recording response should stop startup");
-        let resume = thread_resume_params_from_config(
-            config,
-            thread_id,
-            ThreadParamsMode::Cloud,
-            Some(std::path::Path::new("/local/workspace")),
-            ResumeModelSettings::OverrideFromCurrentConfig,
-            crate::resume_permissions::ResumePermissions::CURRENT_CONFIG,
-        );
-
-        assert_eq!(sent_params, ThreadStartParams::default());
-        assert_eq!(
-            resume,
-            ThreadResumeParams {
-                thread_id: thread_id.to_string(),
-                ..ThreadResumeParams::default()
-            }
-        );
-
-        let (client, mut commands, _events) =
-            codex_app_server_client::CloudClient::channel(/*capacity*/ 1);
-        let mut app_server = AppServerSession::new(
-            crate::backend_id::BackendId::new(),
-            AppServerClient::Cloud(client),
-            ThreadParamsMode::Cloud,
-        );
-        let client_user_message_id = "local-message-id".to_string();
-        let input = vec![UserInput::Text {
-            text: "hello from the TUI".to_string(),
-            text_elements: Vec::new(),
-        }];
-        let output_schema = serde_json::json!({"type": "string"});
-        let workspace_roots = vec![test_path_buf("/local/workspace").abs()];
-        let (turn, sent_params) = tokio::join!(
-            app_server.turn_start(
-                thread_id,
-                "user",
-                client_user_message_id.clone(),
-                input.clone(),
-                test_path_buf("/local/workspace"),
-                Some(codex_app_server_protocol::AskForApproval::Never),
-                Some(codex_app_server_protocol::ApprovalsReviewer::User),
-                TurnPermissionsOverride::ActiveProfile(ActivePermissionProfile::new(
-                    "local-permission-profile".to_string(),
-                )),
-                &workspace_roots,
-                "local-model".to_string(),
-                Some(ReasoningEffort::High),
-                Some(ReasoningSummary::Detailed),
-                Some(Some("local-service-tier".to_string())),
-                Some(codex_protocol::config_types::CollaborationMode {
-                    mode: codex_protocol::config_types::ModeKind::Plan,
-                    settings: codex_protocol::config_types::Settings {
-                        model: "local-plan-model".to_string(),
-                        reasoning_effort: Some(ReasoningEffort::High),
-                        developer_instructions: Some("local plan instructions".to_string()),
-                    },
-                }),
-                Some(output_schema.clone()),
-                Some(CyberAccessProgram::DaybreakBlue.into()),
-                /*cloud_selection*/ None,
-            ),
-            async {
-                let command = commands.recv().await.expect("cloud turn start");
-                let codex_app_server_client::CloudOperation::Request(request) = command.operation
-                else {
-                    panic!("expected cloud request")
-                };
-                let ClientRequest::TurnStart { params, .. } = *request else {
-                    panic!("expected turn/start request")
-                };
-                command
-                    .response
-                    .send(Ok(Err(JSONRPCErrorError {
-                        code: JSONRPC_INVALID_PARAMS,
-                        data: None,
-                        message: "stop after recording request".to_string(),
-                    })))
-                    .expect("turn start should still be waiting for its response");
-                params
-            },
-        );
-        let _ = turn.expect_err("recording response should stop turn start");
-        assert_eq!(
-            sent_params,
-            TurnStartParams {
-                thread_id: thread_id.to_string(),
-                client_user_message_id: Some(client_user_message_id),
-                input,
-                turn_trigger: Some("user".to_string()),
-                output_schema: Some(output_schema),
-                cyber_access_program: Some(CyberAccessProgram::DaybreakBlue.into()),
-                ..TurnStartParams::default()
-            }
-        );
-    }
 
     #[tokio::test]
     async fn shared_thread_start_preserves_explicit_session_overrides() -> Result<()> {
@@ -5076,29 +4768,6 @@ mod tests {
         assert_eq!(params.base_instructions, None);
     }
 
-    #[tokio::test]
-    async fn cloud_fork_is_rejected_before_sending_local_settings() {
-        let temp_dir = tempfile::tempdir().expect("tempdir");
-        let config = build_config(&temp_dir).await;
-        let (client, mut commands, _events) =
-            codex_app_server_client::CloudClient::channel(/*capacity*/ 1);
-        let mut app_server = AppServerSession::new(
-            crate::backend_id::BackendId::new(),
-            AppServerClient::Cloud(client),
-            ThreadParamsMode::Cloud,
-        );
-
-        let error = app_server
-            .fork_thread(&LocalSettings::from(&config), config, ThreadId::new())
-            .await
-            .expect_err("cloud fork should be unavailable");
-
-        assert_eq!(
-            error.to_string(),
-            "Cloud conversations cannot be forked in the TUI yet."
-        );
-        assert!(commands.try_recv().is_err());
-    }
 
     #[tokio::test]
     async fn side_fork_excludes_turns_without_clearing_regular_ephemeral_fork() -> Result<()> {
@@ -5223,272 +4892,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn resume_response_restores_turns_from_thread_items() {
-        let temp_dir = tempfile::tempdir().expect("tempdir");
-        let config = build_config(&temp_dir).await;
-        let thread_id = ThreadId::new();
-        let forked_from_id = ThreadId::new();
-        let read_only_profile = PermissionProfile::read_only();
-        let response = ThreadResumeResponse {
-            disabled_plugin_ids: Vec::new(),
-            thread: codex_app_server_protocol::Thread {
-                originator: None,
-                environments: Some(vec![codex_app_server_protocol::ThreadEnvironment {
-                    environment_id: "remote".into(),
-                    cwd: LegacyAppPathString::from_string("/executor/work"),
-                    runtime_workspace_roots: Vec::new(),
-                }]),
-                id: thread_id.to_string(),
-                extra: None,
-                session_id: ThreadId::new().to_string(),
-                forked_from_id: Some(forked_from_id.to_string()),
-                attached_to_thread_id: None,
-                parent_thread_id: None,
-                preview: "hello".to_string(),
-                ephemeral: false,
-                section: None,
-                section_entered_at: None,
-                project_id: None,
-                daybreak_enabled: None,
-                daybreak_program_propagation_enrolled: None,
-                history_mode: Default::default(),
-                model_provider: "openai".to_string(),
-                model: None,
-                reasoning_effort: None,
-                created_at: 1,
-                updated_at: 2,
-                recency_at: Some(2),
-                status: ThreadStatus::Idle,
-                path: None,
-                cwd: test_path_buf("/tmp/project").abs().into(),
-                cli_version: "0.0.0".to_string(),
-                source: codex_app_server_protocol::SessionSource::Cli,
-                can_accept_direct_input: None,
-                thread_source: None,
-                agent_nickname: None,
-                agent_role: None,
-                git_info: None,
-                name: None,
-                turns: vec![Turn {
-                    id: "turn-1".to_string(),
-                    root_turn_id: None,
-                    items_view: codex_app_server_protocol::TurnItemsView::Full,
-                    items: vec![
-                        ThreadItem::untimed(
-                            codex_app_server_protocol::ThreadItemPayload::UserMessage {
-                                id: "user-1".to_string(),
-                                client_id: None,
-                                content: vec![codex_app_server_protocol::UserInput::Text {
-                                    text: "hello from history".to_string(),
-                                    text_elements: Vec::new(),
-                                }],
-                            },
-                        ),
-                        ThreadItem::untimed(
-                            codex_app_server_protocol::ThreadItemPayload::AgentMessage {
-                                moderation: None,
-                                id: "assistant-1".to_string(),
-                                text: "assistant reply".to_string(),
-                                phase: None,
-                                memory_citation: None,
-                                delivery: None,
-                                questions: None,
-                            },
-                        ),
-                    ],
-                    status: TurnStatus::Completed,
-                    error: None,
-                    started_at: None,
-                    completed_at: None,
-                    duration_ms: None,
-                }],
-            },
-            model: "gpt-5.5".to_string(),
-            model_provider: "openai".to_string(),
-            service_tier: None,
-            cwd: test_path_buf("/tmp/project").abs().into(),
-            runtime_workspace_roots: vec![
-                test_path_buf("/tmp/project").abs().into(),
-                test_path_buf("/tmp/project/extra").abs().into(),
-            ],
-            instruction_sources: vec![LegacyAppPathString::from_abs_path(
-                &test_path_buf("/tmp/project/AGENTS.md").abs(),
-            )],
-            approval_policy: codex_app_server_protocol::AskForApproval::Never,
-            approvals_reviewer: codex_app_server_protocol::ApprovalsReviewer::User,
-            sandbox: read_only_profile
-                .to_legacy_sandbox_policy(test_path_buf("/tmp/project").as_path())
-                .expect("read-only profile must be legacy-compatible")
-                .into(),
-            active_permission_profile: None,
-            reasoning_effort: None,
-            collaboration_mode: Some(codex_protocol::config_types::CollaborationMode {
-                mode: codex_protocol::config_types::ModeKind::Plan,
-                settings: codex_protocol::config_types::Settings {
-                    model: "gpt-5.5".to_string(),
-                    reasoning_effort: None,
-                    developer_instructions: Some("Keep planning".to_string()),
-                },
-            }),
-            multi_agent_mode: Default::default(),
-            initial_turns_page: None,
-            turns_backwards_cursor: None,
-            items_backwards_cursor: None,
-        };
-
-        let started = started_thread_from_resume_response(
-            response.clone(),
-            &LocalSettings::from(&config),
-            /*cwd_convention*/ None,
-        )
-        .await
-        .expect("resume response should map");
-        assert_eq!(started.session.forked_from_id, Some(forked_from_id));
-        assert_eq!(
-            started.session.runtime_workspace_roots,
-            response
-                .runtime_workspace_roots
-                .clone()
-                .into_iter()
-                .map(PathUri::try_from)
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap()
-        );
-        assert_eq!(
-            started.session.instruction_source_paths,
-            response.instruction_source_path_uris()
-        );
-        assert_eq!(started.session.permission_profile, read_only_profile);
-        assert_eq!(started.turns.len(), 1);
-        assert_eq!(started.turns[0], response.thread.turns[0]);
-        assert!(!started.blocks_direct_input);
-
-        // The first prompt after resume must preserve the server's restored mode.
-        let (mut chat, _sender, _events, mut commands) =
-            crate::chatwidget::tests::helpers::make_chatwidget_manual_with_sender().await;
-        chat.handle_thread_session(started.session);
-        insta::assert_snapshot!(
-            "resumed_plan_mode",
-            crate::chatwidget::tests::helpers::normalize_snapshot_paths(
-                crate::chatwidget::tests::helpers::render_bottom_popup(&chat, /*width*/ 40),
-            )
-        );
-        chat.handle_paste("Continue planning".to_string());
-        chat.handle_key_event(crossterm::event::KeyCode::Enter.into());
-        let submitted_mode = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|command| {
-            if let crate::app_command::AppCommand::UserTurn {
-                collaboration_mode, ..
-            } = command
-            {
-                Some(collaboration_mode)
-            } else {
-                None
-            }
-        });
-        assert_eq!(submitted_mode, Some(response.collaboration_mode.clone()));
-
-        let embedded_config = ConfigBuilder::default()
-            .codex_home(temp_dir.path().join("embedded-codex-home"))
-            .harness_overrides(ConfigOverrides {
-                default_permissions: Some(BUILT_IN_PERMISSION_PROFILE_WORKSPACE.to_string()),
-                ..ConfigOverrides::default()
-            })
-            .build()
-            .await
-            .expect("config should build");
-        let started = started_thread_from_resume_response(
-            response.clone(),
-            &LocalSettings::from(&embedded_config),
-            /*cwd_convention*/ None,
-        )
-        .await
-        .expect("embedded resume response should map");
-        assert_eq!(started.session.permission_profile, read_only_profile);
-
-        let mut thread = response.thread.clone();
-        let mut empty_roots_response = response;
-        empty_roots_response.runtime_workspace_roots = Vec::new();
-        let server_cwd = r"/\repo";
-        empty_roots_response.cwd = LegacyAppPathString::from_string(server_cwd);
-        let started = started_thread_from_resume_response(
-            empty_roots_response,
-            &LocalSettings::from(&config),
-            Some(PathConvention::Posix),
-        )
-        .await
-        .expect("resume response should map");
-        assert_eq!(started.session.runtime_workspace_roots, Vec::new());
-        assert_eq!(
-            started.session.cwd.infer_path_convention(),
-            Some(PathConvention::Posix)
-        );
-        assert_eq!(
-            started.session.cwd.inferred_native_path_string(),
-            server_cwd
-        );
-
-        // Cloud can filter every item in its newest page while older prompts remain.
-        thread.history_mode = ThreadHistoryMode::Paginated;
-        let mut turn = thread.turns.pop().unwrap();
-        let prompt = turn.items.remove(0);
-        turn.items.clear();
-        turn.items_view = codex_app_server_protocol::TurnItemsView::NotLoaded;
-        let (client, mut commands, _events) =
-            codex_app_server_client::CloudClient::channel(/*capacity*/ 1);
-        let mut server = AppServerSession::new(
-            crate::backend_id::BackendId::new(),
-            AppServerClient::Cloud(client),
-            ThreadParamsMode::Cloud,
-        );
-        let worker = tokio::spawn(async move {
-            while let Some(command) = commands.recv().await {
-                let codex_app_server_client::CloudOperation::Request(request) = command.operation
-                else {
-                    panic!("expected history request");
-                };
-                let reply = match *request {
-                    ClientRequest::ThreadTurnsList { .. } => json!({"data": [turn]}),
-                    ClientRequest::ThreadItemsList { params, .. } if params.cursor.is_none() => {
-                        json!({"data": [], "nextCursor": "older"})
-                    }
-                    ClientRequest::ThreadItemsList { params, .. }
-                        if params.cursor == Some(ThreadItemsListCursor::Opaque("older".into())) =>
-                    {
-                        assert_eq!(params.limit, Some(HISTORY_ITEM_PAGE_LIMIT));
-                        json!({"data": [{"turnId": turn.id, "item": prompt}], "nextCursor": "oldest"})
-                    }
-                    request => panic!("unexpected history request: {request:?}"),
-                };
-                command.response.send(Ok(Ok(reply))).unwrap();
-            }
-        });
-        let mut settings = LocalSettings::from(&config);
-        settings.transcript_mode = crate::transcript_mode::TranscriptMode::Terminal;
-        settings.tui.terminal_resize_reflow_max_rows = Some(1);
-        server
-            .hydrate_initial_thread_history(
-                &mut thread,
-                /*turn_cursor*/ None,
-                /*item_cursor*/ None,
-                Some(&config),
-                Some(&settings),
-                HistoryHydrationScope::Initial,
-            )
-            .await
-            .expect("Cloud history should load past a hidden page");
-        let cells = crate::thread_transcript::thread_to_transcript_cells(
-            thread,
-            crate::thread_transcript::RawReasoningVisibility::Hidden,
-            /*config*/ None,
-        );
-        let lines = cells[0].display_lines(/*width*/ 80);
-        insta::assert_snapshot!(lines.get(1).map(ToString::to_string).unwrap_or_default(), @"› hello from history");
-        let next = server.begin_older_history_page(thread_id);
-        assert_eq!(next.as_deref(), Some("oldest"));
-        drop(server);
-        worker.await.unwrap();
-    }
 
     #[tokio::test]
     async fn remote_thread_response_uses_legacy_sandbox_fallback() {

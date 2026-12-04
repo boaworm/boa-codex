@@ -36,7 +36,7 @@ async fn selected_runtime_transport_stays_revoked(mode: RuntimeAuthMode) {
     let factory = HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault)
         .with_network_policy(policy.clone());
     let home = TempDir::new().unwrap();
-    codex_login::login_with_api_key(
+    codex_login::auth::login_with_api_key(
         home.path(),
         "key-a",
         AuthCredentialsStoreMode::Ephemeral,

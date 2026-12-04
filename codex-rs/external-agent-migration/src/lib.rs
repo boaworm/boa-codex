@@ -1,5 +1,10 @@
 //! Migration helpers for importing external-agent configuration into Codex.
 
+// Local patch: registers a local endpoint for the unit-test binary. The migration paths build
+// a `Config` with no provider. See `test-provider-support`.
+#[cfg(test)]
+use codex_test_provider_support as _;
+
 mod config_values;
 mod detect;
 mod hooks_cla;

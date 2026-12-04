@@ -241,8 +241,11 @@ fn viewer_materializes_sandboxed_static_document() {
     assert!(!document.contains("allow-same-origin"));
     assert!(document.contains("script-src 'unsafe-inline' 'unsafe-eval'"));
     assert!(document.contains(".viz-controls"));
-    assert!(document.contains("https://unpkg.com/@floating-ui/dom@1.7.4"));
-    assert!(document.contains("https://unpkg.com/lucide@1.17.0"));
+    assert!(!document.contains("unpkg.com"));
+    assert!(
+        !document.contains("https://"),
+        "a viewer document must not name a remote origin"
+    );
     assert!(document.contains("&lt;canvas id=&quot;chart&quot;&gt;&lt;/canvas&gt;"));
     assert!(document.contains("globalThis.chartRendered = true"));
     assert!(document.contains("Content-Security-Policy"));

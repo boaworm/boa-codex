@@ -44,7 +44,7 @@ pub(super) async fn reconnect(
     task_tools: ThreadToolTransport,
     presentation: ReconnectPresentation,
 ) -> Result<Reconnected> {
-    if matches!(target, AppServerTarget::Cloud) {
+    if false {
         color_eyre::eyre::bail!("Reopen Codex to reconnect the cloud backend.");
     }
     let mode = target.thread_params_mode();
@@ -683,7 +683,6 @@ impl App {
                 self.chat_widget.security_setup_request_id,
             );
         }
-        self.feedback_audience = bootstrap.feedback_audience;
         if displayed.is_some_and(|id| !self.thread_unavailable(id)) {
             self.chat_widget.maybe_send_next_queued_input();
         }

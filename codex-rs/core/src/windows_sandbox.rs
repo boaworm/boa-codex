@@ -129,19 +129,6 @@ pub fn sandbox_setup_is_complete(_codex_home: &Path) -> bool {
     false
 }
 
-#[cfg(test)]
-fn provisioning_settings(
-    network: Option<&crate::config::NetworkProxySpec>,
-) -> std::io::Result<codex_windows_sandbox::WindowsSandboxProvisioningSettings> {
-    let Some(network) = network.filter(|network| network.enabled()) else {
-        return Ok(codex_windows_sandbox::WindowsSandboxProvisioningSettings::default());
-    };
-    Ok(codex_windows_sandbox::WindowsSandboxProvisioningSettings {
-        proxy_ports: network.configured_proxy_ports()?,
-        allow_local_binding: network.allow_local_binding(),
-    })
-}
-
 pub fn prepare_elevated_sandbox(
     _permission_profile: &PermissionProfile,
     _workspace_roots: &[AbsolutePathBuf],

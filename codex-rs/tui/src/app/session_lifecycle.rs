@@ -1140,12 +1140,6 @@ impl App {
         });
         self.thread_event_channels
             .retain(|id, _| Some(*id) == voice_owner || self.side_threads.contains_key(id));
-        let displayed = self.current_displayed_thread_id();
-        self.agents_overview
-            .draft_cloud_environments
-            .retain(|id, _| {
-                displayed == Some(*id) || self.agents_overview.blank_sessions.contains_key(id)
-            });
         // A retained side can still display its parent even after the parent channel is detached.
         self.side_companions.retain(|id, _| {
             self.side_threads.contains_key(id)
@@ -1240,8 +1234,7 @@ impl App {
                     ThreadBufferedEvent::Request(request) => {
                         server_request_thread_id(request) == Some(thread_id)
                     }
-                    ThreadBufferedEvent::HistoryEntryResponse(_)
-                    | ThreadBufferedEvent::FeedbackSubmission(_) => true,
+                    ThreadBufferedEvent::HistoryEntryResponse(_) => true,
                 });
                 let previous_pending = std::mem::take(&mut self.pending_app_server_requests);
                 for event in &self.pending_primary_events {
@@ -1500,7 +1493,6 @@ impl App {
             session_start_source,
             /*remote_cwd_override*/ None,
             /*selected_profile*/ None,
-            self.backend_preference_context.local_cwd.as_deref(),
         ))
         .await
         .map_err(|err| {
@@ -1709,7 +1701,6 @@ impl App {
         account: SessionAccount,
     ) {
         self.account_email_request_id = None;
-        self.feedback_audience = account.feedback_audience();
         init.has_chatgpt_account = account.has_chatgpt_account();
         init.has_codex_backend_auth = init.has_chatgpt_account;
         init.requires_openai_auth = account.requires_openai_auth;

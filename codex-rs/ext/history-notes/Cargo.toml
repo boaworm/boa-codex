@@ -31,6 +31,7 @@ serde_json = { workspace = true }
 [dev-dependencies]
 codex-config = { workspace = true }
 codex-model-provider-info = { workspace = true }
+codex-test-provider-support = { workspace = true }
 core_test_support = { workspace = true }
 insta = { workspace = true }
 pretty_assertions = { workspace = true }

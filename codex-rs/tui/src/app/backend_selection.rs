@@ -15,7 +15,6 @@ use futures::TryFutureExt;
 pub(super) enum NewBackendSession {
     Fresh { name: Option<String> },
     CarryDraft,
-    ChangeCloudEnvironment(Option<codex_app_server_client::SavedEnvironment>),
 }
 
 /// Host inputs for the new-thread preference. A cloud thread's cwd and credentials
@@ -187,7 +186,7 @@ impl App {
                 .cloned()
                 .ok_or("Connection settings are unavailable.")?
         };
-        if settings.target == AppServerTarget::Cloud && self.chat_widget.thread_id().is_some() {
+        if false && self.chat_widget.thread_id().is_some() {
             self.remember_attached_host_project(backends.session_at(outgoing_slot));
         }
         let preference = if matches!(session, NewBackendSession::CarryDraft)
@@ -201,29 +200,21 @@ impl App {
             None
         };
         let user_config_path = self.local_settings.user_config_path.clone();
-        let responsive_cloud_switch = settings.target == AppServerTarget::Cloud
+        let responsive_cloud_switch = false
             && !matches!(session, NewBackendSession::Fresh { .. });
-        let replacing_cloud_draft = matches!(session, NewBackendSession::ChangeCloudEnvironment(_));
-        let (name, mut draft, saved_environment) = match session {
+        let replacing_cloud_draft = false;
+        let (name, mut draft) = match session {
             NewBackendSession::Fresh { name } => {
                 *fresh_draft = Some(StartupDraftPump::for_new_session(
                     tui,
                     &settings.local_settings,
                     settings.config.cwd.as_path(),
                 ));
-                (name, None, None)
+                (name, None)
             }
             NewBackendSession::CarryDraft => (
                 self.chat_widget.thread_name(),
                 (!responsive_cloud_switch).then(|| self.chat_widget.composer_draft_snapshot()),
-                displayed_thread
-                    .and_then(|id| self.agents_overview.draft_cloud_environments.get(&id))
-                    .cloned(),
-            ),
-            NewBackendSession::ChangeCloudEnvironment(environment) => (
-                self.chat_widget.thread_name(),
-                None,
-                environment.map(|env| (owner, env)),
             ),
         };
         self.cancel_cloud_inventory_refresh(backends.session_at(slot))
@@ -310,13 +301,6 @@ impl App {
         if let Some(draft) = fresh_draft.as_mut() {
             draft.apply_settings(&local_settings, config.cwd.as_path());
         }
-        let host_project_cwd = self.backend_preference_context.local_cwd.clone();
-        let cloud_start = match &saved_environment {
-            Some((backend, env)) if *backend == owner => {
-                crate::app_server_session::CloudThreadStart::Saved(env.id.clone())
-            }
-            _ => crate::app_server_session::CloudThreadStart::Project(host_project_cwd.as_deref()),
-        };
         let start = destination
             .start_thread_with_environment(
                 &local_settings,
@@ -324,7 +308,6 @@ impl App {
                 /*session_start_source*/ None,
                 /*remote_cwd_override*/ None,
                 /*selected_profile*/ None,
-                cloud_start,
             )
             .map_err(|error| format!("Failed to start the new conversation: {error}"));
         let Some(started) = if responsive_cloud_switch {
@@ -398,13 +381,6 @@ impl App {
         {
             destination.move_staged_cloud_settings(source, destination_thread);
             self.chat_widget.sync_service_tier_commands();
-        }
-        if let Some(environment) = saved_environment
-            && self.current_displayed_thread_id() == Some(destination_thread)
-        {
-            self.agents_overview
-                .draft_cloud_environments
-                .insert(destination_thread, environment);
         }
         if switching_backend {
             backends.switch_displayed(slot, &mut self.agents_overview.input_states);
@@ -546,7 +522,6 @@ impl App {
                 .for_backend(destination.backend_id(), &mut self.provider_writes)
                 .with_collaboration_modes(bootstrap.collaboration_modes),
         );
-        self.feedback_audience = bootstrap.feedback_audience;
         self.chat_widget.requires_openai_auth = bootstrap.requires_openai_auth;
         self.chat_widget.invalidate_security_setup();
         self.chat_widget.forget_inherited_quota_provider();
@@ -568,7 +543,7 @@ impl App {
                 .agents_overview
                 .pending_refresh_backends
                 .contains(&owner))
-            && matches!(session.request_handle(), AppServerRequestHandle::Cloud(_))
+            && false
             && let Some(task) = self.cancel_agents_overview_refresh(owner)
         {
             // The native worker can release a held list once its caller is dropped.

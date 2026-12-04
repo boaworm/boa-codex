@@ -14,31 +14,23 @@ use pretty_assertions::assert_eq;
 use tempfile::tempdir;
 use test_case::test_case;
 
-#[test_case(AMAZON_BEDROCK_PROVIDER_ID, "aws.region = 'us-west-2'", "us-west-2", "us-east-1", None; "bedrock")]
-#[test_case(AMAZON_BEDROCK_RUNTIME_PROVIDER_ID, "aws.region = 'us-west-2'", "us-west-2", "us-east-1", None; "bedrock_runtime")]
-#[test_case(GCP_PROVIDER_ID, "project_id = 'example-project'\nlocation = 'us-central1'", "example-project", "other-project", None; "gcp_project")]
-#[test_case(GCP_PROVIDER_ID, "project_id = 'example-project'\nlocation = 'us-central1'", "us-central1", "us-east4", None; "gcp_location")]
-#[test_case(GCP_PROVIDER_ID, "project_id = 'example-project'\nauth.command = 'print-token'", "print-token", "other-token", None; "gcp_auth")]
-#[test_case("openai", "model_catalog_url = 'https://chatgpt.com/backend-api/codex/models'", "https://chatgpt.com/backend-api/codex/models", "https://chatgpt.com/backend-api/codex/other-models", None; "openai_catalog")]
-#[test_case("openai", "model_catalog_url = 'https://chatgpt.com/backend-api/codex/models'", "https://chatgpt.com/backend-api/codex/models", "https://chatgpt.com/backend-api/codex/other-models", Some("https://us.api.openai.com/v1"); "openai_regional_catalog")]
+// Local patch (M1.10 item 6): these cases pinned fields of the built-in openai /
+// amazon-bedrock / gcp providers, whose ids config validation now rejects outright. Managed
+// requirements still pin the definition of a user-defined provider, so the same check is
+// exercised against one of those.
+#[test_case("base_url = 'https://models.example.com/v1'", "https://models.example.com/v1", "https://other.example.com/v1"; "base_url")]
+#[test_case("base_url = 'https://models.example.com/v1'\nrequest_max_retries = 5", "request_max_retries = 5", "request_max_retries = 9"; "request_max_retries")]
+#[test_case("base_url = 'https://models.example.com/v1'\nsupports_websockets = true", "supports_websockets = true", "supports_websockets = false"; "supports_websockets")]
 #[tokio::test]
-async fn provider_requirements_resolve_builtin_overrides(
-    provider_id: &str,
+async fn provider_requirements_reject_changed_provider_definitions(
     provider_config: &str,
     original: &str,
     replacement: &str,
-    openai_base_url: Option<&str>,
 ) -> Result<()> {
     let home = tempdir()?;
     let workspace = tempdir()?;
-    if let Some(base_url) = openai_base_url {
-        std::fs::write(
-            home.path().join("config.toml"),
-            format!("openai_base_url = '{base_url}'"),
-        )?;
-    }
     let requirements = format!(
-        "model_provider = '{provider_id}'\n[model_providers.{provider_id}]\n{provider_config}"
+        "model_provider = 'strict'\n[model_providers.strict]\nname = 'Strict'\n{provider_config}"
     );
     let manager = ConfigManager::new_for_tests(
         home.path().to_path_buf(),
@@ -49,14 +41,6 @@ async fn provider_requirements_resolve_builtin_overrides(
     let current = manager
         .load_latest_config(Some(workspace.path().to_path_buf()))
         .await?;
-    if provider_id == "openai" {
-        assert_eq!(current.model_provider.base_url.as_deref(), openai_base_url);
-        // Retained threads keep their inference route even if user defaults later change.
-        std::fs::write(
-            home.path().join("config.toml"),
-            "openai_base_url = 'https://eu.api.openai.com/v1'",
-        )?;
-    }
     manager.check_thread_model_provider(&current).await?;
 
     let changed = ConfigManager::new_for_tests(
@@ -77,7 +61,6 @@ async fn provider_requirements_resolve_builtin_overrides(
     );
     Ok(())
 }
-
 struct UnavailableThreadConfig;
 
 impl ThreadConfigLoader for UnavailableThreadConfig {
@@ -258,6 +241,8 @@ async fn catalog_reload_uses_latest_model_provider() -> Result<()> {
         .load_startup_config(/*fallback_cwd*/ None)
         .await?
         .config;
-    assert_eq!(refreshed.model_provider_id, "openai");
+    // Local patch (M1.10 item 6): with the requirement gone there is no built-in default, so
+    // the route becomes the endpoint registered for tests.
+    assert_eq!(refreshed.model_provider_id, "local-test");
     Ok(())
 }

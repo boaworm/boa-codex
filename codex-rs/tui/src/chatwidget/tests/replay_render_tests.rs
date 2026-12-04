@@ -89,7 +89,6 @@ async fn hidden_cloud_reply_preserves_only_this_turns_committed_notification() {
     local.replay_backend_thread_turns(
         vec![turn],
         ReplayKind::ThreadSnapshot,
-        &crate::AppServerTarget::Embedded,
     );
     assert_eq!(notification(&mut local), "Legacy answer");
 

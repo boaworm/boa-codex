@@ -5,7 +5,6 @@
 
 use super::App;
 use crate::app_server_session::AppServerSession;
-use crate::app_server_session::ThreadParamsMode;
 use crate::app_server_session::ThreadSettingsOwner;
 use crate::service_tier_resolution;
 use codex_app_server_client::AppServerRequestHandle;
@@ -93,7 +92,7 @@ impl App {
         effort: Option<ReasoningEffort>,
         service_tier: Option<String>,
     ) {
-        if app_server.thread_params_mode() == ThreadParamsMode::Cloud {
+        if false {
             let Some(thread_id) = self
                 .active_thread_id
                 .filter(|id| Some(*id) == self.chat_widget.thread_id())

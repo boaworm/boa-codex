@@ -138,10 +138,9 @@ impl ChatWidget {
         &mut self,
         turns: Vec<Turn>,
         replay_kind: ReplayKind,
-        target: &crate::AppServerTarget,
     ) {
         self.transcript.replayed_cloud_text =
-            matches!(target, crate::AppServerTarget::Cloud).then(std::collections::HashMap::new);
+            false.then(std::collections::HashMap::new);
         self.replay_thread_turns(turns, replay_kind);
     }
 

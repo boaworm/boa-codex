@@ -433,19 +433,6 @@ fn test_create_amazon_bedrock_runtime_provider_with_aws_configuration() {
     );
 }
 
-fn provider_auth_for_test() -> ModelProviderAuthInfo {
-    ModelProviderAuthInfo {
-        command: "token-fetcher".to_string(),
-        args: vec!["fetch".into()],
-        timeout_ms: NonZeroU64::new(5_000).expect("timeout should be non-zero"),
-        refresh_interval_ms: 300_000,
-        cwd: std::env::current_dir()
-            .expect("current directory should be available")
-            .try_into()
-            .expect("current directory should be absolute"),
-    }
-}
-
 #[test]
 fn test_amazon_bedrock_providers_add_mantle_client_agent_header() {
     for provider in [
@@ -469,43 +456,6 @@ fn test_amazon_bedrock_providers_add_mantle_client_agent_header() {
 }
 
 #[test]
-fn test_built_in_model_providers_include_amazon_bedrock_endpoints() {
-    let providers = built_in_model_providers(/*openai_base_url*/ None);
-
-    assert_eq!(
-        [
-            AMAZON_BEDROCK_PROVIDER_ID,
-            AMAZON_BEDROCK_RUNTIME_PROVIDER_ID
-        ]
-        .into_iter()
-        .map(|provider_id| {
-            providers
-                .get(provider_id)
-                .map(ModelProviderInfo::is_amazon_bedrock)
-        })
-        .collect::<Vec<_>>(),
-        vec![Some(true), Some(true)]
-    );
-}
-
-#[test]
-fn test_built_in_model_providers_include_amazon_bedrock_runtime() {
-    let providers = built_in_model_providers(/*openai_base_url*/ None);
-    let runtime = providers
-        .get(AMAZON_BEDROCK_RUNTIME_PROVIDER_ID)
-        .expect("Amazon Bedrock Runtime provider should be built in");
-
-    assert!(runtime.is_amazon_bedrock());
-    assert!(runtime.is_amazon_bedrock_runtime());
-    assert!(
-        !providers
-            .get(AMAZON_BEDROCK_PROVIDER_ID)
-            .expect("Amazon Bedrock provider should be built in")
-            .is_amazon_bedrock_runtime()
-    );
-}
-
-#[test]
 fn test_merge_configured_model_providers_adds_custom_provider() {
     let custom_provider = ModelProviderInfo {
         name: "Custom".to_string(),
@@ -515,289 +465,15 @@ fn test_merge_configured_model_providers_adds_custom_provider() {
     let configured_model_providers =
         std::collections::HashMap::from([("custom".to_string(), custom_provider.clone())]);
 
-    let mut expected = built_in_model_providers(/*openai_base_url*/ None);
+    let mut expected = built_in_model_providers();
     expected.insert("custom".to_string(), custom_provider);
 
     assert_eq!(
         merge_configured_model_providers(
-            built_in_model_providers(/*openai_base_url*/ None),
+            built_in_model_providers(),
             configured_model_providers,
         ),
         Ok(expected)
-    );
-}
-
-#[test]
-fn test_merge_configured_model_providers_applies_amazon_bedrock_aws_override() {
-    let credential_export = AwsCredentialExportConfig {
-        command: "aws-vault".to_string(),
-        args: vec!["export".into(), "codex-bedrock".into()],
-        timeout_ms: NonZeroU64::new(30_000).expect("timeout should be non-zero"),
-    };
-    let auth_refresh = AwsAuthRefreshConfig {
-        command: "aws".to_string(),
-        args: vec!["login".into(), "--profile".into(), "codex-bedrock".into()],
-        timeout_ms: NonZeroU64::new(10_000).expect("timeout should be non-zero"),
-    };
-    let configured_model_providers = std::collections::HashMap::from([(
-        AMAZON_BEDROCK_PROVIDER_ID.to_string(),
-        ModelProviderInfo {
-            aws: Some(ModelProviderAwsAuthInfo {
-                profile: None,
-                region: Some("us-west-2".to_string()),
-                credential_export: Some(credential_export.clone()),
-                auth_refresh: Some(auth_refresh.clone()),
-            }),
-            ..ModelProviderInfo::default()
-        },
-    )]);
-
-    let mut expected = built_in_model_providers(/*openai_base_url*/ None);
-    expected
-        .get_mut(AMAZON_BEDROCK_PROVIDER_ID)
-        .expect("Amazon Bedrock provider should be built in")
-        .aws = Some(ModelProviderAwsAuthInfo {
-        profile: None,
-        region: Some("us-west-2".to_string()),
-        credential_export: Some(credential_export),
-        auth_refresh: Some(auth_refresh),
-    });
-
-    assert_eq!(
-        merge_configured_model_providers(
-            built_in_model_providers(/*openai_base_url*/ None),
-            configured_model_providers,
-        ),
-        Ok(expected)
-    );
-}
-
-#[test]
-fn test_merge_configured_model_providers_applies_runtime_overrides_independently() {
-    let runtime_aws = ModelProviderAwsAuthInfo {
-        profile: Some("runtime-profile".to_string()),
-        region: Some("eu-west-1".to_string()),
-        credential_export: None,
-        auth_refresh: None,
-    };
-    let configured_model_providers = std::collections::HashMap::from([(
-        AMAZON_BEDROCK_RUNTIME_PROVIDER_ID.to_string(),
-        ModelProviderInfo {
-            base_url: Some("https://runtime.example.com/openai/v1".to_string()),
-            aws: Some(runtime_aws.clone()),
-            ..ModelProviderInfo::default()
-        },
-    )]);
-    let mut expected = built_in_model_providers(/*openai_base_url*/ None);
-    let expected_runtime = expected
-        .get_mut(AMAZON_BEDROCK_RUNTIME_PROVIDER_ID)
-        .expect("Amazon Bedrock Runtime provider should be built in");
-    expected_runtime.base_url = Some("https://runtime.example.com/openai/v1".to_string());
-    expected_runtime.aws = Some(runtime_aws);
-
-    assert_eq!(
-        merge_configured_model_providers(
-            built_in_model_providers(/*openai_base_url*/ None),
-            configured_model_providers,
-        ),
-        Ok(expected)
-    );
-}
-
-#[test]
-fn test_merge_configured_model_providers_applies_amazon_bedrock_transport_overrides() {
-    let auth = provider_auth_for_test();
-    let configured_model_providers = std::collections::HashMap::from([(
-        AMAZON_BEDROCK_PROVIDER_ID.to_string(),
-        ModelProviderInfo {
-            base_url: Some("https://proxy.example.com/v1".to_string()),
-            auth: Some(auth.clone()),
-            aws: Some(ModelProviderAwsAuthInfo {
-                profile: Some("codex-bedrock".to_string()),
-                region: Some("us-west-2".to_string()),
-                credential_export: None,
-                auth_refresh: None,
-            }),
-            http_headers: Some(maplit::hashmap! {
-                "x-example-header".to_string() => "value".into(),
-            }),
-            ..ModelProviderInfo::default()
-        },
-    )]);
-
-    let mut expected = built_in_model_providers(/*openai_base_url*/ None);
-    let expected_provider = expected
-        .get_mut(AMAZON_BEDROCK_PROVIDER_ID)
-        .expect("Amazon Bedrock provider should be built in");
-    expected_provider.base_url = Some("https://proxy.example.com/v1".to_string());
-    expected_provider.auth = Some(auth);
-    expected_provider.aws = Some(ModelProviderAwsAuthInfo {
-        profile: Some("codex-bedrock".to_string()),
-        region: Some("us-west-2".to_string()),
-        credential_export: None,
-        auth_refresh: None,
-    });
-    expected_provider
-        .http_headers
-        .get_or_insert_default()
-        .insert("x-example-header".to_string(), "value".into());
-
-    assert_eq!(
-        merge_configured_model_providers(
-            built_in_model_providers(/*openai_base_url*/ None),
-            configured_model_providers,
-        ),
-        Ok(expected)
-    );
-}
-
-#[test]
-fn test_merge_configured_model_providers_applies_gcp_transport_overrides() {
-    let auth = provider_auth_for_test();
-    let credential_file = std::env::current_dir().unwrap().join("adc.json");
-    let configured_model_providers = std::collections::HashMap::from([(
-        GCP_PROVIDER_ID.to_string(),
-        ModelProviderInfo {
-            base_url: Some("https://vertex.example.com/v1".to_string()),
-            project_id: Some("configured-project".to_string()),
-            location: Some("us-east4".to_string()),
-            auth: Some(auth.clone()),
-            credential_file: Some(credential_file.clone()),
-            http_headers: Some(maplit::hashmap! {
-                "x-example-header".to_string() => "value".into(),
-            }),
-            ..ModelProviderInfo::default()
-        },
-    )]);
-
-    let mut expected = built_in_model_providers(/*openai_base_url*/ None);
-    let provider = expected
-        .get_mut(GCP_PROVIDER_ID)
-        .expect("GCP provider should be built in");
-    provider.base_url = Some("https://vertex.example.com/v1".to_string());
-    provider.project_id = Some("configured-project".to_string());
-    provider.location = Some("us-east4".to_string());
-    provider.auth = Some(auth);
-    provider.credential_file = Some(credential_file);
-    provider.http_headers = Some(maplit::hashmap! {
-        "x-example-header".to_string() => "value".into(),
-    });
-
-    assert_eq!(
-        merge_configured_model_providers(
-            built_in_model_providers(/*openai_base_url*/ None),
-            configured_model_providers,
-        ),
-        Ok(expected)
-    );
-}
-
-#[test]
-fn test_merge_configured_model_providers_applies_gcp_endpoint_override() {
-    let configured_model_providers = std::collections::HashMap::from([(
-        GCP_PROVIDER_ID.to_string(),
-        ModelProviderInfo {
-            base_url: Some("https://vertex.example.com/v1".to_string()),
-            ..ModelProviderInfo::default()
-        },
-    )]);
-    let mut expected = built_in_model_providers(/*openai_base_url*/ None);
-    expected
-        .get_mut(GCP_PROVIDER_ID)
-        .expect("GCP provider should be built in")
-        .base_url = Some("https://vertex.example.com/v1".to_string());
-
-    assert_eq!(
-        merge_configured_model_providers(
-            built_in_model_providers(/*openai_base_url*/ None),
-            configured_model_providers,
-        ),
-        Ok(expected)
-    );
-}
-
-#[test]
-fn test_merge_configured_gcp_rejects_relative_credential_file() {
-    for credential_file in ["", "adc.json", "../adc.json"] {
-        let provider = ModelProviderInfo {
-            credential_file: Some(credential_file.into()),
-            ..ModelProviderInfo::create_gcp_provider()
-        };
-        assert_eq!(
-            provider.validate(),
-            Err("provider credential_file must be an absolute path".to_string()),
-        );
-
-        let overrides = HashMap::from([(
-            GCP_PROVIDER_ID.to_string(),
-            ModelProviderInfo {
-                credential_file: Some(credential_file.into()),
-                ..Default::default()
-            },
-        )]);
-
-        assert_eq!(
-            merge_configured_model_providers(
-                built_in_model_providers(/*openai_base_url*/ None),
-                overrides,
-            ),
-            Err(
-                "model_providers.gcp provider credential_file must be an absolute path".to_string()
-            ),
-        );
-    }
-}
-
-#[test]
-fn test_merge_configured_model_providers_rejects_amazon_bedrock_non_default_fields() {
-    let configured_model_providers = std::collections::HashMap::from([(
-        AMAZON_BEDROCK_PROVIDER_ID.to_string(),
-        ModelProviderInfo {
-            name: "Custom Bedrock".to_string(),
-            aws: Some(ModelProviderAwsAuthInfo {
-                profile: Some("codex-bedrock".to_string()),
-                region: None,
-                credential_export: None,
-                auth_refresh: None,
-            }),
-            ..ModelProviderInfo::default()
-        },
-    )]);
-
-    assert_eq!(
-        merge_configured_model_providers(
-            built_in_model_providers(/*openai_base_url*/ None),
-            configured_model_providers,
-        ),
-        Err(
-            "model_providers.amazon-bedrock only supports changing `base_url`, `auth`, `http_headers`, `aws.profile`, `aws.region`, `aws.credential_export`, and `aws.auth_refresh`; other non-default provider fields are not supported"
-                .to_string()
-        )
-    );
-}
-
-#[test]
-fn test_merge_configured_model_providers_allows_amazon_bedrock_default_fields() {
-    let configured_model_providers = std::collections::HashMap::from([(
-        AMAZON_BEDROCK_PROVIDER_ID.to_string(),
-        ModelProviderInfo {
-            aws: Some(ModelProviderAwsAuthInfo {
-                profile: None,
-                region: None,
-                credential_export: None,
-                auth_refresh: None,
-            }),
-            wire_api: WireApi::Responses,
-            ..ModelProviderInfo::default()
-        },
-    )]);
-
-    assert_eq!(
-        merge_configured_model_providers(
-            built_in_model_providers(/*openai_base_url*/ None),
-            configured_model_providers,
-        ),
-        Ok(built_in_model_providers(/*openai_base_url*/ None))
     );
 }
 
@@ -995,94 +671,6 @@ model_catalog_url = "https://gateway.example/codex/catalog?token=catalog-secret"
 }
 
 #[test]
-fn builtin_openai_catalog_override_preserves_inference_and_identity() {
-    for inference_url in [None, Some("https://us.api.openai.com/v1")] {
-        for catalog_url in [None, Some("https://chatgpt.com/backend-api/codex/models")] {
-            let configured: ModelProviderInfo = toml::from_str(&format!(
-                "name = \"Ignored name\"\nbase_url = \"https://ignored.example/v1\"\nrequires_openai_auth = false\n{}",
-                catalog_url.map(|url| format!("model_catalog_url = {url:?}")).unwrap_or_default()
-            )).unwrap();
-            let builtins = built_in_model_providers(inference_url.map(str::to_owned));
-            let mut expected = builtins.clone();
-            expected.get_mut("openai").unwrap().model_catalog_url = catalog_url.map(Into::into);
-            assert_eq!(
-                merge_configured_model_providers(
-                    builtins,
-                    HashMap::from([("openai".to_string(), configured)]),
-                )
-                .unwrap(),
-                expected,
-            );
-        }
-    }
-}
-
-#[test]
-fn builtin_openai_catalog_rejects_untrusted_destinations() {
-    for url in [
-        "http://chatgpt.com/backend-api/codex/models",
-        "https://chatgpt.com.evil.example/models",
-        "https://evilchatgpt.com/models",
-        "https://api.openai.com/v1/models",
-        "https://example.com/models?secret=do-not-log",
-        "https://user:secret@chatgpt.com/models",
-        "/models",
-        "not a URL",
-    ] {
-        let provider = ModelProviderInfo {
-            model_catalog_url: Some(url.into()),
-            ..Default::default()
-        };
-        assert_eq!(
-            merge_configured_model_providers(
-                built_in_model_providers(/*openai_base_url*/ None),
-                HashMap::from([("openai".to_string(), provider.clone())]),
-            )
-            .unwrap_err(),
-            "model_providers.openai.model_catalog_url must use an allowed ChatGPT host. If you need to use a 3rd party host, configure a custom model_provider",
-        );
-        let mut expected = built_in_model_providers(/*openai_base_url*/ None);
-        expected.insert("custom".into(), provider.clone());
-        assert_eq!(
-            merge_configured_model_providers(
-                built_in_model_providers(/*openai_base_url*/ None),
-                HashMap::from([("custom".into(), provider)]),
-            )
-            .unwrap(),
-            expected,
-        );
-    }
-}
-
-#[test]
-fn builtin_openai_catalog_accepts_existing_chatgpt_hosts() {
-    for host in [
-        "chatgpt.com",
-        "gov.chatgpt.com",
-        "chat.openai.com",
-        "chatgpt-staging.com",
-        "api.chatgpt-staging.com",
-        "CHATGPT.COM",
-    ] {
-        let url = format!("https://{host}/backend-api/codex/models");
-        let provider = ModelProviderInfo {
-            model_catalog_url: Some(url.clone().into()),
-            ..Default::default()
-        };
-        let mut expected = built_in_model_providers(/*openai_base_url*/ None);
-        expected.get_mut("openai").unwrap().model_catalog_url = Some(url.into());
-        assert_eq!(
-            merge_configured_model_providers(
-                built_in_model_providers(/*openai_base_url*/ None),
-                HashMap::from([("openai".into(), provider)]),
-            )
-            .unwrap(),
-            expected
-        );
-    }
-}
-
-#[test]
 fn cyber_access_program_capability_uses_provider_identity_and_explicit_overrides() {
     for provider_id in [
         OPENAI_PROVIDER_ID,
@@ -1154,4 +742,37 @@ fn boa_config_rejects_bad_input() {
     );
     assert!(parse_boa_config(r#"{"endpoint": []}"#).is_err());
     assert_eq!(parse_boa_config("{}"), Ok(Vec::new()));
+}
+
+// Local patch (M1.10 item 6): the default provider list is exactly the endpoints from
+// boa-config.json (or the set a test binary registers). No first-party or cloud provider.
+#[test]
+fn built_in_model_providers_contains_only_local_endpoints() {
+    set_test_local_endpoints();
+
+    assert_eq!(
+        built_in_model_providers().into_keys().collect::<Vec<_>>(),
+        vec![TEST_LOCAL_ENDPOINT_ID.to_string()],
+    );
+    assert_eq!(default_local_provider_id(), Some(TEST_LOCAL_ENDPOINT_ID));
+    assert!(local_endpoints_error().is_none());
+}
+
+#[test]
+fn parse_boa_config_rejects_reserved_endpoint_names() {
+    for name in [
+        "OpenAI",
+        "Amazon Bedrock",
+        "Amazon Bedrock Runtime",
+        "Google Cloud Vertex AI",
+    ] {
+        let text = format!(
+            r#"{{"endpoints":[{{"id":"box","name":"{name}",
+"base_url":"http://127.0.0.1:8000/v1"}}]}}"#
+        );
+        let err = parse_boa_config(&text)
+            .expect_err("a local endpoint may not borrow a built-in provider name");
+
+        assert!(err.contains("is reserved"), "unexpected error for `{name}`: {err}");
+    }
 }

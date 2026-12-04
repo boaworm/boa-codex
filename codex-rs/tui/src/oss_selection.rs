@@ -24,12 +24,11 @@ use crossterm::event::KeyEvent;
 use crossterm::event::KeyEventKind;
 use crossterm::event::KeyModifiers;
 use crossterm::event::{self};
-use crossterm::execute;
-use crossterm::terminal::EnterAlternateScreen;
-use crossterm::terminal::LeaveAlternateScreen;
 use crossterm::terminal::disable_raw_mode;
 use crossterm::terminal::enable_raw_mode;
 use ratatui::Terminal;
+use ratatui::TerminalOptions;
+use ratatui::Viewport;
 use ratatui::backend::CrosstermBackend;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -255,15 +254,35 @@ impl WidgetRef for &LocalEndpointPicker {
 }
 
 /// Show the picker until the user selects a model, asks to probe again, or exits.
+///
+/// Renders in the normal terminal (never the alternate screen): it scrolls up enough
+/// blank lines to make room at the bottom, draws there, and clears those lines
+/// afterwards. It does not query the cursor position, so terminals that do not answer
+/// cursor-position reports still work.
 pub(crate) async fn select_local_endpoint(probes: &[EndpointProbe]) -> io::Result<PickerOutcome> {
+    use std::io::Write as _;
+
     let mut widget = LocalEndpointPicker::new(probes);
 
-    enable_raw_mode()?;
+    // Title, subtitle, rows, description, key hints and spacing.
+    let wanted = u16::try_from(widget.rows.len())
+        .unwrap_or(u16::MAX)
+        .saturating_add(10);
+    let (cols, rows) = crossterm::terminal::size()?;
+    let height = wanted.min(rows.max(1));
+    let area = Rect::new(0, rows.saturating_sub(height), cols, height);
     let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen)?;
+    stdout.write_all("\n".repeat(usize::from(height)).as_bytes())?;
+    stdout.flush()?;
 
+    enable_raw_mode()?;
     let backend = CrosstermBackend::new(stdout);
-    let mut terminal = Terminal::new(backend)?;
+    let mut terminal = Terminal::with_options(
+        backend,
+        TerminalOptions {
+            viewport: Viewport::Fixed(area),
+        },
+    )?;
 
     let result = (|| {
         terminal.draw(|f| {
@@ -283,8 +302,14 @@ pub(crate) async fn select_local_endpoint(probes: &[EndpointProbe]) -> io::Resul
         }
     })();
 
+    // Remove the picker's lines so the session starts on a clean area.
+    crossterm::execute!(
+        terminal.backend_mut(),
+        crossterm::cursor::MoveTo(0, area.y),
+        crossterm::terminal::Clear(crossterm::terminal::ClearType::FromCursorDown),
+        crossterm::cursor::Show
+    )?;
     disable_raw_mode()?;
-    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
 
     result
 }

@@ -130,7 +130,7 @@ async fn app_server_uses_configured_notes_backend_for_context_window_hints(
             serde_json::to_string(&catalog_path)?
         ))
         .with_model_provider("openai-custom")
-        .with_provider_name("OpenAI")
+        .with_provider_name("OpenAI (test)")
         .with_provider_base_url(&format!("{}/backend-api/codex", server.uri()))
         .with_provider_config("supports_websockets = false\nrequires_openai_auth = true")
         .with_extra_config(&format!(
@@ -352,7 +352,7 @@ async fn history_notes_and_async_message_emit_control_tool_analytics() -> Result
     )?;
     MockResponsesConfig::new(&server.uri())
         .with_model_provider("openai-custom")
-        .with_provider_name("OpenAI")
+        .with_provider_name("OpenAI (test)")
         .with_provider_base_url(&format!("{}/backend-api/codex", server.uri()))
         .with_provider_config("supports_websockets = false\nrequires_openai_auth = true")
         .with_root_config(&format!("chatgpt_base_url = \"{}\"", backend.uri()))

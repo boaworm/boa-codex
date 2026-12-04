@@ -7,7 +7,7 @@ fn mock_responses_config_composes_model_provider_features_and_extra_tables() {
     MockResponsesConfig::new("http://127.0.0.1:1234")
         .with_model("custom-model")
         .with_model_provider("openai-custom")
-        .with_provider_name("OpenAI")
+        .with_provider_name("OpenAI (test)")
         .with_provider_base_url("http://127.0.0.1:1234/api/codex")
         .with_approval_policy("on-request")
         .with_sandbox_mode("workspace-write")
@@ -29,7 +29,7 @@ fn mock_responses_config_composes_model_provider_features_and_extra_tables() {
         "model_provider = \"openai-custom\"",
         "shell_snapshot = false",
         "fast_mode = true",
-        "[model_providers.openai-custom]\nname = \"OpenAI\"",
+        "[model_providers.openai-custom]\nname = \"OpenAI (test)\"",
         "base_url = \"http://127.0.0.1:1234/api/codex\"",
         "requires_openai_auth = true",
         "[extra]\nenabled = true",
@@ -47,7 +47,8 @@ fn legacy_mock_responses_writer_preserves_provider_auth_and_feature_overrides() 
         &BTreeMap::from([(Feature::FastMode, true), (Feature::ShellSnapshot, false)]),
         /*auto_compact_limit*/ 321,
         Some(true),
-        "openai",
+        // Local patch (M1.10 item 6): `openai` is a retired built-in id.
+        "openai-legacy",
         "compact this",
     )
     .expect("write legacy-compatible mock Responses config");
@@ -57,10 +58,9 @@ fn legacy_mock_responses_writer_preserves_provider_auth_and_feature_overrides() 
     for expected in [
         "compact_prompt = \"compact this\"",
         "model_auto_compact_token_limit = 321",
-        "openai_base_url = \"http://127.0.0.1:1234/v1\"",
         "shell_snapshot = false",
         "fast_mode = true",
-        "[model_providers.openai]\nname = \"OpenAI\"",
+        "[model_providers.openai-legacy]\nname = \"OpenAI (test)\"",
         "supports_websockets = false",
         "requires_openai_auth = true",
     ] {
