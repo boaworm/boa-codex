@@ -1111,27 +1111,6 @@ command = "print-token"
     );
 }
 
-#[test]
-fn rejects_provider_aws_for_custom_provider() {
-    let err = toml::from_str::<ConfigToml>(
-        r#"
-[model_providers.custom]
-name = "Custom Provider"
-
-[model_providers.custom.aws]
-profile = "codex-bedrock"
-"#,
-    )
-    .unwrap_err();
-
-    assert!(
-        err.to_string().contains(
-            // Local patch (M1.10 item 6): AWS SigV4 went away with the Bedrock providers.
-            "model_providers.custom: provider aws is no longer supported"
-        )
-    );
-}
-
 #[tokio::test]
 async fn managed_residency_warns_about_provider_header_overrides_without_mutating_config()
 -> std::io::Result<()> {

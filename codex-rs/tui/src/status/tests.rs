@@ -17,7 +17,6 @@ use crate::legacy_core::config::PermissionProfileSnapshot;
 use crate::pager_overlay::TranscriptOverlay;
 use crate::status::StatusAccountDisplay;
 use crate::status::remote_connection::RemoteConnectionStatus;
-use crate::status::remote_connection::remote_connection_status_value;
 use crate::test_support::PathBufExt;
 use crate::test_support::test_path_buf;
 use crate::token_usage::TokenUsage;
@@ -36,7 +35,6 @@ use codex_app_server_protocol::RateLimitWindow;
 use codex_app_server_protocol::SpendControlLimitSnapshot;
 use codex_config::LoaderOverrides;
 use codex_config::types::AuthCredentialsStoreMode;
-use codex_model_provider_info::ModelProviderAwsAuthInfo;
 use codex_model_provider_info::ModelProviderInfo;
 use codex_models_manager::test_support::construct_model_info_offline_for_tests;
 use codex_models_manager::test_support::get_model_offline_for_tests;
@@ -404,7 +402,6 @@ async fn status_snapshot_shows_chatgpt_plan_without_email() {
     let mut app_server = crate::start_app_server_for_picker(
         crate::backend_id::BackendId::new(),
         &config,
-        &crate::AppServerTarget::Embedded,
         Vec::new(),
         loader_overrides,
         /*state_db*/ None,
@@ -776,16 +773,12 @@ async fn status_uses_server_provider_id_and_auth_requirement() {
     let mut config = test_config(&temp_home).await;
     config.model = Some("gpt-5.6-sol".to_string());
     set_workspace_cwd(&mut config, test_path_buf("/workspace/tests").abs());
-    config.model_provider_id = "amazon-bedrock".to_string();
-    config.model_provider =
-        ModelProviderInfo::create_amazon_bedrock_provider(Some(ModelProviderAwsAuthInfo {
-            profile: None,
-            region: Some("eu-west-1".to_string()),
-            credential_export: None,
-            auth_refresh: None,
-        }));
-    config.model_provider.base_url =
-        Some("https://bedrock-mantle.us-east-1.api.aws/openai/v1".to_string());
+    config.model_provider_id = "office-gateway".to_string();
+    config.model_provider = ModelProviderInfo {
+        name: "Office Gateway".to_string(),
+        base_url: Some("https://gateway.example.test/v1".to_string()),
+        ..ModelProviderInfo::default()
+    };
     let usage = TokenUsage::default();
     let captured_at = chrono::Local
         .with_ymd_and_hms(2024, 1, 2, 3, 4, 5)
@@ -1763,17 +1756,7 @@ async fn status_snapshot_uses_default_reasoning_when_config_empty() {
         });
         (remote_connection, snapshot)
     });
-    for (remote_connection, snapshot) in connections.into_iter().chain([
-        (
-            remote_connection_status_value(
-                &crate::AppServerTarget::Remote {
-                    endpoint: crate::resolve_remote_addr("ws://devbox.example.com:4500").unwrap(),
-                },
-                /*server_version*/ None,
-            ),
-            "status_snapshot_remote_server_without_version",
-        ),
-    ]) {
+    for (remote_connection, snapshot) in connections.into_iter() {
         let model_slug = get_model_offline_for_tests(config.model.as_deref());
         let token_info = token_info_for(&model_slug, &config, &usage);
         let (composite, _) = new_status_output_with_rate_limits_handle(

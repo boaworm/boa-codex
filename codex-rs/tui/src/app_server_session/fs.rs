@@ -5,7 +5,6 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use codex_app_server_client::AppServerPath;
 use codex_app_server_client::AppServerRequestHandle;
-use codex_app_server_client::TypedRequestError;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::FsCreateDirectoryParams;
 use codex_app_server_protocol::FsCreateDirectoryResponse;
@@ -15,7 +14,6 @@ use codex_app_server_protocol::FsRemoveParams;
 use codex_app_server_protocol::FsRemoveResponse;
 use codex_app_server_protocol::FsWriteFileParams;
 use codex_app_server_protocol::FsWriteFileResponse;
-use codex_app_server_protocol::JSONRPCRequest;
 use codex_app_server_protocol::RequestId;
 use codex_protocol::ThreadId;
 use codex_utils_absolute_path::AbsolutePathBuf;
@@ -25,7 +23,6 @@ use codex_utils_path_uri::PathUri;
 use color_eyre::eyre::Result;
 use color_eyre::eyre::WrapErr;
 use serde::de::DeserializeOwned;
-use serde_json::json;
 use uuid::Uuid;
 
 impl AppServerSession {
@@ -154,7 +151,6 @@ impl AppServerFileSystem {
                     recursive: Some(true),
                 },
             },
-            || json!({ "path": path.as_str(), "recursive": true }),
         )
         .await
         .map(drop)
@@ -176,7 +172,6 @@ impl AppServerFileSystem {
                     data_base64: data_base64.clone(),
                 },
             },
-            || json!({ "path": path.as_str(), "dataBase64": data_base64 }),
         )
         .await
         .map(drop)
@@ -191,7 +186,6 @@ impl AppServerFileSystem {
                     request_id,
                     params: FsReadFileParams { path },
                 },
-                || json!({ "path": path.as_str() }),
             )
             .await?;
         STANDARD
@@ -211,7 +205,6 @@ impl AppServerFileSystem {
                     force: None,
                 },
             },
-            || json!({ "path": path.as_str() }),
         )
         .await
         .map(drop)
@@ -251,42 +244,14 @@ impl AppServerFileSystem {
         method: &str,
         path: &AppServerPath,
         local_request: impl FnOnce(RequestId, AbsolutePathBuf) -> ClientRequest,
-        remote_params: impl FnOnce() -> serde_json::Value,
     ) -> Result<T> {
         let request_id = RequestId::String(format!("tui-fs-{}", Uuid::new_v4()));
-        match &self.request_handle {
-            AppServerRequestHandle::Remote(handle) => {
-                let response = handle
-                    .request_json_rpc(JSONRPCRequest {
-                        id: request_id,
-                        method: method.to_string(),
-                        params: Some(remote_params()),
-                        trace: None,
-                    })
-                    .await
-                    .wrap_err_with(|| format!("{method} failed in TUI"))?;
-                serde_json::from_value(response.map_err(|mut source| {
-                    // Callers log these errors. Keep raw server diagnostics out of the logs.
-                    source.data = None;
-                    TypedRequestError::Server {
-                        method: method.to_string(),
-                        source,
-                    }
-                })?)
-                .wrap_err_with(|| format!("{method} returned invalid data"))
-            }
-            AppServerRequestHandle::InProcess(_) => {
-                let path = AbsolutePathBuf::from_absolute_path_checked(path.as_str())
-                    .wrap_err_with(|| format!("invalid local app-server fs path {path}"))?;
-                self.request_handle
-                    .request_typed(local_request(request_id, path))
-                    .await
-                    .wrap_err_with(|| format!("{method} failed in TUI"))
-            }
-        }
+        let path = AbsolutePathBuf::from_absolute_path_checked(path.as_str())
+            .wrap_err_with(|| format!("invalid local app-server fs path {path}"))?;
+        self.request_handle
+            .request_typed(local_request(request_id, path))
+            .await
+            .wrap_err_with(|| format!("{method} failed in TUI"))
     }
 }
 
-#[cfg(test)]
-#[path = "fs_preview_tests.rs"]
-mod preview_tests;

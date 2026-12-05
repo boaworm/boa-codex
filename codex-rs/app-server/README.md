@@ -437,33 +437,6 @@ strip constraints in `[network_proxy]` or `[permissions.network]`; intermediarie
 host-local validation. This reader change does not migrate or
 version-gate published policy bundles.
 
-# Amazon Bedrock authentication
-
-Bedrock setup and login accept an optional `providerId`: `amazon-bedrock` (Mantle) or
-`amazon-bedrock-runtime`. Omission or `null` selects Mantle for compatibility. If the selected
-provider has `aws.credential_export` configured, setup and login return an error without changing
-configuration or saved credentials. Remove the exporter configuration before selecting another
-credential source. `aws.credential_export` and
-`aws.profile` cannot be configured together.
-
-Application network restrictions apply to each AWS credential and region HTTP request and to
-the Bedrock destination. Static access keys with an explicit region need no credential discovery.
-AWS profile `credential_process` commands are run by the AWS SDK; their network traffic is outside
-the application's HTTP policy. Configured credential exporters and AWS reauthentication commands
-require unrestricted application policy; policy revocation cancels their active work.
-
-After Bedrock login or setup, clients can call the experimental
-`account/bedrock/checkGovCloudRequirements` with `{}`. The server reloads configuration and
-requirements and returns `{ isGovCloud, shouldWarn }`. An explicitly configured official
-Bedrock endpoint hostname determines the region; with no URL or a custom proxy URL, the check
-resolves the AWS region using the current authentication state. It does not reload saved
-credentials or change login policy.
-For GovCloud, the advisory check requires API-only login and enabled managed application
-network restrictions with an explicit allow entry for the active Bedrock endpoint's domain.
-Non-Bedrock providers and commercial regions return both fields as `false`. Configuration or
-region resolution failures return an RPC error. This check does not block login or certify
-the entire network configuration.
-
 ## Stored thread attachments
 
 - `thread/attachment/add` — add a durable resource reference to a stored thread without loading it. Repeated writes with the same attachment type and identity key return the existing attachment.
@@ -860,33 +833,33 @@ Clients can filter the complete list by `settings.type === "customGateway"`.
 `canChangeDefault` accounts for required selection and higher-precedence overrides.
 
 Every entry contains `id`, `name`, `canEdit`, `baseUrl`, and `settings`.
-The shared `baseUrl` includes a configured endpoint override, including for
-Bedrock and GCP. It is null if unset or unsuitable for display.
+The shared `baseUrl` includes a configured endpoint override. It is null if
+unset or unsuitable for display.
 The `settings.type` field selects the provider-specific fields.
 
 - `openai` has no additional settings.
-- `bedrock` contains `profile` and `region` for either Bedrock provider.
-- `gcp` contains `projectId`, `location`, and `credentialFile`. The last field
-  is a path on the server host.
 - `customGateway` contains an `auth` object. Mode `none` has no other fields.
   Mode `environmentVariable` includes the variable name in `envKey`. Mode
   `externallyConfigured` includes a nullable `envKey` and indicates that the
   gateway form cannot fully represent the authentication. Preserve this
   authentication when editing other fields.
 
+Local patch: `bedrock` and `gcp` remain valid `settings.type` values and the
+retired `amazon-bedrock`, `amazon-bedrock-runtime` and `gcp` provider ids are
+still rejected in configuration, but no entry reports those settings any more
+and the RPCs that used them (`account/bedrock/*`, `account/gcp/setup`) answer
+with an error.
+
 Settings include inherited values and use null for unset nullable fields.
 Credential values are never resolved.
 
 `canEdit` indicates that at least one supported configuration field can be changed
-in the active user layer. Supported built-in fields are AWS profile/region for
-Bedrock and project/location/credential file for GCP. Custom providers support
-name, URL, and environment-variable authentication where applicable. Individual
+in the active user layer. Custom providers support name, URL, and
+environment-variable authentication where applicable. Individual
 writes still require validation. Lower-precedence definitions can be overridden;
 required definitions are read-only. Both capabilities are false when user
 configuration is ignored. The flag does not establish credential validity or
 whether a setup flow that also selects a default provider will succeed.
-`account/bedrock/setup` selects Mantle by default; pass `providerId: "amazon-bedrock-runtime"`
-to select Runtime. Direct edits must use the selected provider's configuration paths.
 
 Use `modelProvider/config/write` with a tagged `settings` patch. To create a
 custom gateway, send `type: "customGateway"`, `name`, and `baseUrl`. Omit
@@ -904,28 +877,12 @@ include its ID inside `settings`.
 }
 ```
 
-The Bedrock branch requires `amazon-bedrock` or `amazon-bedrock-runtime` and
-accepts `profile` and `region`. This patch changes only the runtime region.
-
-```json
-{
-  "settings": {
-    "type": "bedrock",
-    "providerId": "amazon-bedrock-runtime",
-    "region": "us-east-1"
-  }
-}
-```
-
-The GCP branch requires `gcp` and accepts `projectId`, `location`, and
-`credentialFile`. This patch clears the credential-file override.
-
-```json
-{ "settings": { "type": "gcp", "providerId": "gcp", "credentialFile": null } }
-```
+The `bedrock` and `gcp` branches remain on the wire and always fail: those
+providers are not built in, so a patch naming them returns an error without
+changing configuration.
 
 Omitted patch fields preserve their values. Setting a nullable field such as
-`region` to `null` removes its user-level override, so any inherited value takes effect.
+`envKey` to `null` removes its user-level override, so any inherited value takes effect.
 A supplied name must be a string. A supported built-in can receive its first
 override even when absent from the list. Custom gateways can share a display
 name with a built-in, except for names that select built-in behavior
@@ -948,41 +905,6 @@ response summarizes the saved configuration.
 Saving does not select a default, authenticate, or contact the provider. Use setup
 RPCs for authentication and selection. Saving the provider used by `model/list`
 invalidates its catalog for the next access. Existing threads keep their configuration.
-
-# GCP provider account
-
-The experimental `account/gcp/setup` method configures the built-in Vertex AI provider.
-
-- `projectId` (required) — Google Cloud project ID.
-- `location` (optional) — Defaults to `global`.
-- `credentialFile` (optional) — Absolute path to a credential file on the app-server
-  host. Omit it or pass `null` to clear the saved path in the active user
-  configuration and use Application Default Credentials (ADC), including
-  `GOOGLE_APPLICATION_CREDENTIALS`.
-
-If the active profile inherits `model_providers.gcp.credential_file` from the base
-`config.toml`, clearing the profile’s own setting would expose the base path again.
-Setup returns an error without saving changes. To use ADC, remove the inherited
-setting from the file named in the error and retry.
-
-Setup uses the requested project and location to determine the Vertex AI endpoint.
-If another configuration layer would still supply `model_providers.gcp.base_url`
-or otherwise conflict with the request, setup fails. Once it obtains an access
-token, setup clears the active user configuration’s `base_url` override, saves
-the settings, and selects GCP. It returns `{}`. The next `model/list` reloads the catalog.
-`account/read` reports `{ "account": { "type": "gcp" }, "requiresOpenaiAuth": false }`.
-Use a model request to verify Vertex model access.
-
-Credential failures include `error.data.reason`.
-
-- `gcloudNotInstalled` — The app-server could not find `gcloud` on its PATH.
-- `credentialFileInvalid` — The path is invalid or the file is unreadable. For
-  default `gcloud` auth, setup also checks for a JSON object with a nonempty string `type`.
-- `authCommandFailed` — The token command failed, including when ADC is missing
-  or a token refresh fails.
-
-For personal sign-in, users can run `gcloud auth application-default login` on
-the app-server host and retry setup.
 
 ## Managed OpenTelemetry configuration
 

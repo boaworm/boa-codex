@@ -1,22 +1,5 @@
-//! Shared app-server wire client, event types and WebSocket codec, without a runtime dependency.
-//! Embedded clients and server transports re-export these types to preserve their existing APIs.
-
-mod remote;
-mod remote_websocket;
-mod websocket_compression;
-
-pub use remote::RemoteAppServerClient;
-pub use remote::RemoteAppServerConnectArgs;
-pub use remote::RemoteAppServerEndpoint;
-pub use remote::RemoteAppServerRequestHandle;
-pub use remote::websocket_url_supports_auth_token;
-pub use websocket_compression::CompressionConnection;
-pub use websocket_compression::WEBSOCKET_COMPRESSION_HEADER;
-pub use websocket_compression::WebSocketCompression;
-pub use websocket_compression::ZSTD_STREAM_PROTOCOL;
-pub use websocket_compression::ZstdDecoder;
-pub use websocket_compression::ZstdEncoder;
-pub use websocket_compression::zstd_codec_pair;
+//! Event and error types shared by the embedded client and the server transports.
+//! Both sides re-export these names so their existing APIs stay stable.
 
 use codex_app_server_protocol::JSONRPCErrorError;
 use codex_app_server_protocol::Result as JsonRpcResult;
@@ -27,19 +10,6 @@ use std::error::Error;
 use std::fmt;
 use std::io::Error as IoError;
 use std::io::Result as IoResult;
-use std::time::Duration;
-
-const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// Stable identifier for a transport connection.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct ConnectionId(pub u64);
-
-impl fmt::Display for ConnectionId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
 
 /// Event emitted from the app-server to the in-process client.
 ///

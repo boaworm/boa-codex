@@ -370,9 +370,7 @@ fn actor_authorization(
             AuthenticatedActorAuthorization::PersonalAccessToken { credential }
         }
         CodexAuth::Headers(_)
-        | CodexAuth::AgentIdentity(_)
-        | CodexAuth::BedrockApiKey(_)
-        | CodexAuth::BedrockAccessKeys(_) => return Err(RuntimeAuthError::Unsupported),
+        | CodexAuth::AgentIdentity(_) => return Err(RuntimeAuthError::Unsupported),
     })
 }
 

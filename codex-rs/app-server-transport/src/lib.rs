@@ -1,14 +1,18 @@
+mod client_events;
 pub mod daemon_recovery;
 #[cfg(test)]
 mod daemon_shutdown;
 /// Only managed app-server launches accept the local socket shutdown request.
 pub const DAEMON_SHUTDOWN_SOCKET_ENV: &str = "CODEX_DAEMON_SHUTDOWN_SOCKET";
-mod connection_auth;
 mod outgoing_message;
 mod transport;
-use codex_app_server_remote_client as websocket_compression;
+mod websocket_compression;
 
-pub use connection_auth::ConnectionAuth;
+pub use client_events::AppServerEvent;
+pub use client_events::InProcessServerEvent;
+pub use client_events::RequestResult;
+pub use client_events::TypedRequestError;
+pub use client_events::decode_typed_response;
 pub use outgoing_message::ConnectionId;
 pub use outgoing_message::OutgoingError;
 pub use outgoing_message::OutgoingMessage;
@@ -31,7 +35,6 @@ pub use transport::start_control_socket_acceptor;
 pub use transport::start_stdio_connection;
 pub use transport::start_websocket_acceptor;
 pub use transport::verified_local_daemon_socket;
-pub use websocket_compression::CompressionConnection;
 pub use websocket_compression::WEBSOCKET_COMPRESSION_HEADER;
 pub use websocket_compression::WebSocketCompression;
 pub use websocket_compression::ZSTD_STREAM_PROTOCOL;

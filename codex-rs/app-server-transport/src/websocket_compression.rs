@@ -9,8 +9,6 @@
 //! Paired codecs report cumulative payload sizes per connection and direction.
 
 use std::io;
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 use zstd::stream::raw::CParameter;
@@ -28,7 +26,6 @@ const COMPRESSION_LEVEL: i32 = -7;
 const WINDOW_LOG: u32 = 20;
 const BUFFER_SIZE: usize = 32 * 1024;
 const STATS_INTERVAL: Duration = Duration::from_secs(60);
-static NEXT_NATIVE_CONNECTION_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WebSocketCompression {
@@ -141,29 +138,22 @@ impl ZstdDecoder {
     }
 }
 
-/// Identifies the connection whose compression statistics are reported.
-pub enum CompressionConnection {
-    Listener(ConnectionId),
-    NativeClient,
-}
-
-/// Create codecs whose payload statistics share the transport connection ID.
-/// TX counts encoded payloads, including those whose subsequent socket write fails.
 pub fn zstd_codec_pair(
     max_message_size: usize,
-    connection: CompressionConnection,
+    connection_id: ConnectionId,
 ) -> io::Result<(ZstdEncoder, ZstdDecoder)> {
     let mut encoder = ZstdEncoder::new()?;
     let mut decoder = ZstdDecoder::new(max_message_size)?;
-    let (connection_id, connection_kind) = match connection {
-        CompressionConnection::Listener(connection_id) => (connection_id.0, "listener"),
-        CompressionConnection::NativeClient => (
-            NEXT_NATIVE_CONNECTION_ID.fetch_add(1, Ordering::Relaxed),
-            "native_client",
-        ),
-    };
-    encoder.stats = Some(CompressionStats::new(connection_id, connection_kind, "tx"));
-    decoder.stats = Some(CompressionStats::new(connection_id, connection_kind, "rx"));
+    encoder.stats = Some(CompressionStats::new(
+        connection_id.0,
+        "listener",
+        "tx",
+    ));
+    decoder.stats = Some(CompressionStats::new(
+        connection_id.0,
+        "listener",
+        "rx",
+    ));
     Ok((encoder, decoder))
 }
 

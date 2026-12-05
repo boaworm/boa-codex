@@ -1107,6 +1107,10 @@ pub struct ExternalConfigMigrationPrompts {
 #[schemars(deny_unknown_fields)]
 pub struct Notice {
     /// Tracks whether the user has acknowledged the AWS GovCloud guidance.
+    ///
+    /// Local patch (job V): the guidance screen and the Amazon Bedrock stack it warned
+    /// about are deleted, so nothing reads this any more. The key stays accepted so an
+    /// existing `config.toml` keeps loading.
     pub hide_gov_cloud_guidance: Option<bool>,
     /// Tracks whether the user has acknowledged the full access warning prompt.
     pub hide_full_access_warning: Option<bool>,

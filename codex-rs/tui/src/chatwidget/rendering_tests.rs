@@ -617,25 +617,11 @@ async fn provider_error_preserves_draft_and_survives_thread_navigation() {
         restored.handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert_eq!(restored.bottom_pane.composer_text(), "unsent draft");
         assert!(operations.try_recv().is_err());
-        // Cover each message once; mismatch also exercises wrapping and the remote host note.
-        for (location, target, width) in [
-            ("local", crate::AppServerTarget::Embedded, 80),
-            ("local", crate::AppServerTarget::Embedded, 40),
-            (
-                "remote",
-                crate::AppServerTarget::Remote {
-                    endpoint: crate::resolve_remote_addr("ws://devbox.example.com:4500").unwrap(),
-                },
-                80,
-            ),
-        ] {
-            if kind != "_mismatch" && (location == "remote" || width == 40) {
+        // Cover each message once; mismatch also exercises wrapping.
+        for (location, width) in [("local", 80), ("local", 40)] {
+            if kind != "_mismatch" && width == 40 {
                 continue;
             }
-            restored.remote_connection =
-                crate::status::remote_connection::remote_connection_status_value(
-                    &target, /*server_version*/ None,
-                );
             let rendered = crate::chatwidget::tests::render_bottom_popup(&restored, width);
             snapshots.push(format!(
                 "provider_error{kind}_{location}_{width}\n{rendered}"

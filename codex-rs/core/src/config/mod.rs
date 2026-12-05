@@ -26,7 +26,6 @@ use codex_config::ResidencyRequirement;
 use codex_config::SandboxModeRequirement;
 use codex_config::Sourced;
 use codex_config::ThreadConfigLoader;
-use codex_config::apply_default_gcp_auth;
 use codex_config::config_toml::CircuitBreakAction;
 use codex_config::config_toml::ConfigToml;
 use codex_config::config_toml::DEFAULT_PROJECT_DOC_MAX_BYTES;
@@ -100,7 +99,6 @@ use codex_mcp::ResolvedMcpCatalog;
 use codex_model_provider::ChatgptBaseUrl;
 use codex_model_provider::DEFAULT_CHATGPT_BASE_URL;
 use codex_model_provider::ProviderCapabilities;
-use codex_model_provider_info::GCP_PROVIDER_ID;
 use codex_model_provider_info::GatewayOAuthConfig;
 use codex_model_provider_info::LEGACY_OLLAMA_CHAT_PROVIDER_ID;
 use codex_model_provider_info::ModelProviderInfo;
@@ -4257,15 +4255,11 @@ impl Config {
         // Local patch (M1.10 item 6): the built-in list is only the boa-config.json endpoints,
         // so `openai_base_url` no longer reaches provider construction (it still feeds the
         // credential-broker base URL below, so the config key itself is not dead).
-        let mut model_providers = merge_configured_model_providers(
+        let model_providers = merge_configured_model_providers(
             built_in_model_providers(),
             cfg.model_providers,
         )
         .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidData, message))?;
-
-        if let Some(provider) = model_providers.get_mut(GCP_PROVIDER_ID) {
-            apply_default_gcp_auth(provider, &resolved_cwd);
-        }
 
         // Local patch (M1.10 item 6): nothing selects a provider, so take the first
         // boa-config.json endpoint. There is deliberately no built-in provider id to fall

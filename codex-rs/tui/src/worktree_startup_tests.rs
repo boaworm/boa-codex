@@ -1,6 +1,5 @@
 //! Checks saved-directory fallback and the user-facing retained-checkout notice.
 use super::*;
-use clap::Parser;
 use pretty_assertions::assert_eq;
 
 #[test]
@@ -16,24 +15,6 @@ fn recovery_message_names_checkout_and_safe_manual_action() {
     To remove it, run `git worktree remove <checkout-path>` from the source repository,
     replacing <checkout-path> with the path above. Do not use --force.
     "#);
-}
-
-#[tokio::test]
-async fn explicit_remote_worktree_rejection_is_snapshotted() -> anyhow::Result<()> {
-    let cli = Cli::parse_from(["codex", "--worktree"]);
-    let endpoint = RemoteAppServerEndpoint::UnixSocket {
-        socket_path: AbsolutePathBuf::relative_to_current_dir("remote.sock")?,
-    };
-    let error = crate::startup_orchestration::run_main_inner(
-        cli,
-        Arg0DispatchPaths::default(),
-        LoaderOverrides::default(),
-        Some(endpoint),
-    )
-    .await
-    .expect_err("managed worktrees require a local session");
-    insta::assert_snapshot!(error.to_string(), @"`--worktree` is only supported for local sessions");
-    Ok(())
 }
 
 #[tokio::test]

@@ -16,7 +16,6 @@ use codex_state::StateRuntime;
 use codex_tui::AppExitInfo;
 use codex_tui::Cli as TuiCli;
 use codex_tui::ExitReason;
-use codex_tui::resolve_remote_endpoint;
 use codex_utils_cli::CliConfigOverrides;
 use codex_utils_cli::ProfileV2Name;
 use codex_utils_cli::SharedCliOptions;
@@ -101,8 +100,6 @@ struct MultitoolCli {
     #[clap(flatten)]
     pub feature_toggles: FeatureToggles,
 
-    #[clap(flatten)]
-    remote: InteractiveRemoteOptions,
 
     #[clap(flatten)]
     interactive: TuiCli,
@@ -276,10 +273,8 @@ struct AgentsCommand {
     /// Run the agents overview with an embedded app server.
     #[arg(long)]
     no_daemon: bool,
-    #[clap(flatten)]
-    remote: InteractiveRemoteOptions,
 
-    /// Use this directory for new tasks on a remote server.
+    /// Use this directory for new tasks.
     #[arg(long = "cd", short = 'C', value_name = "DIR")]
     cwd: Option<PathBuf>,
 
@@ -307,8 +302,6 @@ struct ResumeCommand {
     #[arg(long = "include-non-interactive", default_value_t = false)]
     include_non_interactive: bool,
 
-    #[clap(flatten)]
-    remote: InteractiveRemoteOptions,
 
     #[clap(flatten)]
     config_overrides: SessionTuiCli,
@@ -320,8 +313,6 @@ struct SessionArchiveCommand {
     #[arg(value_name = "SESSION")]
     target: String,
 
-    #[clap(flatten)]
-    remote: InteractiveRemoteOptions,
 
     #[clap(flatten)]
     config_overrides: SessionArchiveConfigOverrides,
@@ -365,8 +356,6 @@ struct ForkCommand {
     #[arg(long = "all", default_value_t = false)]
     all: bool,
 
-    #[clap(flatten)]
-    remote: InteractiveRemoteOptions,
 
     #[clap(flatten)]
     config_overrides: SessionTuiCli,
@@ -586,28 +575,20 @@ async fn run_session_archive_cli_command(
     cmd: SessionArchiveCommand,
     mut interactive: TuiCli,
     root_config_overrides: CliConfigOverrides,
-    root_remote: Option<String>,
-    root_remote_auth_token_env: Option<String>,
     arg0_paths: Arg0DispatchPaths,
 ) -> anyhow::Result<String> {
     let SessionArchiveCommand {
         target,
-        remote,
         config_overrides,
     } = cmd;
     interactive =
         finalize_session_archive_interactive(interactive, root_config_overrides, config_overrides);
-    let explicit_remote_endpoint = resolve_remote_endpoint(
-        remote.remote.or(root_remote),
-        remote.remote_auth_token_env.or(root_remote_auth_token_env),
-    )?;
     codex_tui::run_session_archive_command(
         action,
         target,
         codex_tui::SessionArchiveCommandOptions {
             cli: interactive,
             arg0_paths,
-            explicit_remote_endpoint,
         },
     )
     .await
@@ -644,20 +625,6 @@ struct FeatureToggles {
     /// Disable a feature (repeatable). Equivalent to `-c features.<name>=false`.
     #[arg(long = "disable", value_name = "FEATURE", action = clap::ArgAction::Append, global = true)]
     disable: Vec<String>,
-}
-
-#[derive(Debug, Default, Parser, Clone)]
-struct InteractiveRemoteOptions {
-    /// Connect the TUI to a remote app server endpoint.
-    ///
-    /// Accepted forms: `ws://host:port`, `wss://host:port`, `unix://`, or `unix://PATH`.
-    #[arg(long = "remote", value_name = "ADDR")]
-    remote: Option<String>,
-
-    /// Name of the environment variable containing the bearer token to send to
-    /// a remote app server websocket.
-    #[arg(long = "remote-auth-token-env", value_name = "ENV_VAR")]
-    remote_auth_token_env: Option<String>,
 }
 
 impl FeatureToggles {
@@ -743,7 +710,6 @@ async fn dispatch_cli(
     let MultitoolCli {
         config_overrides: mut root_config_overrides,
         feature_toggles,
-        remote,
         mut interactive,
         subcommand,
     } = config_override_args::try_parse_from(std::env::args_os())
@@ -756,25 +722,6 @@ async fn dispatch_cli(
         Some(Subcommand::Agents(options)) => Some(options),
         _ => None,
     };
-    let session_remote = match &subcommand {
-        Some(Subcommand::Agents(options)) => Some(("agents", &options.remote)),
-        Some(Subcommand::Resume(options)) => Some(("resume", &options.remote)),
-        Some(Subcommand::Fork(options)) => Some(("fork", &options.remote)),
-        _ => None,
-    };
-    if let Some((command, options)) = session_remote
-        && let Some(root_endpoint) = &remote.remote
-        && let Some(command_endpoint) = &options.remote
-        && root_endpoint != command_endpoint
-    {
-        anyhow::bail!("`codex {command}` received conflicting remote server endpoints");
-    }
-    let root_remote = agents_options
-        .and_then(|options| options.remote.remote.clone())
-        .or(remote.remote);
-    let root_remote_auth_token_env = agents_options
-        .and_then(|options| options.remote.remote_auth_token_env.clone())
-        .or(remote.remote_auth_token_env);
     if let Some(options) = agents_options {
         interactive.cwd = options.cwd.clone().or(interactive.cwd.take());
         interactive.no_alt_screen |= options.no_alt_screen;
@@ -789,9 +736,8 @@ async fn dispatch_cli(
         profile_v2_for_subcommand(&interactive, subcommand)?;
     }
 
-    let launch_tui = move |interactive, remote, auth_token_env, arg0_paths| async move {
-        let exit_info =
-            run_interactive_tui(interactive, remote, auth_token_env, arg0_paths).await?;
+    let launch_tui = move |interactive, arg0_paths| async move {
+        let exit_info = run_interactive_tui(interactive, arg0_paths).await?;
         handle_app_exit(exit_info)
     };
     let open_agents_overview = matches!(&subcommand, Some(Subcommand::Agents(_)));
@@ -805,45 +751,11 @@ async fn dispatch_cli(
                 if interactive.prompt.is_some() || !interactive.images.is_empty() {
                     anyhow::bail!("`codex agents` does not accept an initial prompt or images");
                 }
-                if root_remote.is_some()
-                    && (interactive.oss
-                        || interactive.oss_provider.is_some()
-                        || !interactive.add_dir.is_empty()
-                        || interactive
-                            .config_overrides
-                            .parse_overrides()
-                            .map_err(anyhow::Error::msg)?
-                            .iter()
-                            .any(|(key, value)| {
-                                key == "sandbox_workspace_write.writable_roots"
-                                    || (key == "sandbox_workspace_write"
-                                        && value.get("writable_roots").is_some())
-                            }))
-                {
-                    anyhow::bail!(
-                        "`codex agents` cannot apply local provider or additional-directory overrides to a remote server"
-                    );
-                }
                 interactive.agents_overview = true;
             }
-            return Ok(Some(launch_tui(
-                interactive,
-                root_remote,
-                root_remote_auth_token_env,
-                arg0_paths,
-            )));
+            return Ok(Some(launch_tui(interactive, arg0_paths)));
         }
         Some(Subcommand::Exec(mut exec_cli)) => {
-            if let Some(root_endpoint) = &root_remote
-                && let Some(exec_endpoint) = &exec_cli.remote
-                && root_endpoint != exec_endpoint
-            {
-                anyhow::bail!("`codex exec` received conflicting remote server endpoints");
-            }
-            exec_cli.remote = exec_cli.remote.or(root_remote);
-            exec_cli.remote_auth_token_env = exec_cli
-                .remote_auth_token_env
-                .or(root_remote_auth_token_env);
             exec_cli
                 .shared
                 .inherit_exec_root_options(&interactive.shared);
@@ -860,11 +772,6 @@ async fn dispatch_cli(
             trust,
             args: review_args,
         })) => {
-            reject_remote_mode_for_subcommand(
-                root_remote.as_deref(),
-                root_remote_auth_token_env.as_deref(),
-                "review",
-            )?;
             let mut exec_cli = ExecCli::try_parse_from(["codex", "exec"])?;
             exec_cli
                 .shared
@@ -879,11 +786,6 @@ async fn dispatch_cli(
             Box::pin(codex_exec::run_main(exec_cli, arg0_paths.clone())).await?;
         }
         Some(Subcommand::Mcp(mut mcp_cli)) => {
-            reject_remote_mode_for_subcommand(
-                root_remote.as_deref(),
-                root_remote_auth_token_env.as_deref(),
-                "mcp",
-            )?;
             // Propagate any root-level config overrides (e.g. `-c key=value`).
             prepend_config_flags(&mut mcp_cli.config_overrides, root_config_overrides.clone());
             let loader_overrides =
@@ -891,11 +793,6 @@ async fn dispatch_cli(
             mcp_cli.run(loader_overrides).await?;
         }
         Some(Subcommand::Plugin(plugin_cli)) => {
-            reject_remote_mode_for_subcommand(
-                root_remote.as_deref(),
-                root_remote_auth_token_env.as_deref(),
-                "plugin",
-            )?;
             let PluginCli {
                 mut config_overrides,
                 subcommand,
@@ -933,11 +830,6 @@ async fn dispatch_cli(
             } = app_server_cli;
             let strict_config = app_server_strict_config || root_strict_config;
             reject_strict_config_for_app_server_subcommand(strict_config, subcommand.as_ref())?;
-            reject_remote_mode_for_app_server_subcommand(
-                root_remote.as_deref(),
-                root_remote_auth_token_env.as_deref(),
-                subcommand.as_ref(),
-            )?;
             if startup_config.print_startup_config {
                 anyhow::ensure!(
                     subcommand.is_none(),
@@ -1012,7 +904,6 @@ async fn dispatch_cli(
             last,
             all,
             include_non_interactive,
-            remote,
             config_overrides,
         })) => {
             let SessionTuiCli(config_overrides) = config_overrides;
@@ -1025,12 +916,7 @@ async fn dispatch_cli(
                 include_non_interactive,
                 config_overrides,
             );
-            return Ok(Some(launch_tui(
-                interactive,
-                remote.remote.or(root_remote),
-                remote.remote_auth_token_env.or(root_remote_auth_token_env),
-                arg0_paths,
-            )));
+            return Ok(Some(launch_tui(interactive, arg0_paths)));
         }
         Some(Subcommand::Archive(cmd)) => {
             let output = run_session_archive_cli_command(
@@ -1038,8 +924,6 @@ async fn dispatch_cli(
                 cmd,
                 interactive,
                 root_config_overrides.clone(),
-                root_remote.clone(),
-                root_remote_auth_token_env.clone(),
                 arg0_paths.clone(),
             )
             .await?;
@@ -1050,8 +934,6 @@ async fn dispatch_cli(
                 cmd,
                 interactive,
                 root_config_overrides.clone(),
-                root_remote.clone(),
-                root_remote_auth_token_env.clone(),
                 arg0_paths.clone(),
             )
             .await?;
@@ -1064,27 +946,15 @@ async fn dispatch_cli(
                 session,
                 interactive,
                 root_config_overrides.clone(),
-                root_remote.clone(),
-                root_remote_auth_token_env.clone(),
                 arg0_paths.clone(),
             )
             .await?;
             println!("{output}");
         }
         Some(Subcommand::MigrateRollouts(command)) => {
-            reject_remote_mode_for_subcommand(
-                root_remote.as_deref(),
-                root_remote_auth_token_env.as_deref(),
-                "migrate-rollouts",
-            )?;
             migrate_rollouts::run(command, root_config_overrides).await?;
         }
         Some(Subcommand::MigrateNfsDb(command)) => {
-            reject_remote_mode_for_subcommand(
-                root_remote.as_deref(),
-                root_remote_auth_token_env.as_deref(),
-                "migrate-nfs-db",
-            )?;
             migrate_nfs_db::run(
                 command,
                 root_config_overrides,
@@ -1098,8 +968,6 @@ async fn dispatch_cli(
                 cmd,
                 interactive,
                 root_config_overrides.clone(),
-                root_remote.clone(),
-                root_remote_auth_token_env.clone(),
                 arg0_paths.clone(),
             )
             .await?;
@@ -1109,7 +977,6 @@ async fn dispatch_cli(
             session_id,
             last,
             all,
-            remote,
             config_overrides,
         })) => {
             let SessionTuiCli(config_overrides) = config_overrides;
@@ -1121,19 +988,9 @@ async fn dispatch_cli(
                 all,
                 config_overrides,
             );
-            return Ok(Some(launch_tui(
-                interactive,
-                remote.remote.or(root_remote),
-                remote.remote_auth_token_env.or(root_remote_auth_token_env),
-                arg0_paths,
-            )));
+            return Ok(Some(launch_tui(interactive, arg0_paths)));
         }
         Some(Subcommand::Completion(completion_cli)) => {
-            reject_remote_mode_for_subcommand(
-                root_remote.as_deref(),
-                root_remote_auth_token_env.as_deref(),
-                "completion",
-            )?;
             print_completion(completion_cli);
         }
         Some(Subcommand::Sandbox(SandboxCommand {
@@ -1148,11 +1005,6 @@ async fn dispatch_cli(
                 &mut sandbox_cli.config_overrides,
                 root_config_overrides.clone(),
             );
-            reject_remote_mode_for_subcommand(
-                root_remote.as_deref(),
-                root_remote_auth_token_env.as_deref(),
-                "sandbox",
-            )?;
             if let Some(SandboxSubcommand::Uninstall(command)) = subcommand {
                 command.run()?;
                 return Ok(None);
@@ -1180,27 +1032,12 @@ async fn dispatch_cli(
         }
         Some(Subcommand::Debug(DebugCommand { subcommand })) => match subcommand {
             DebugSubcommand::Models(cmd) => {
-                reject_remote_mode_for_subcommand(
-                    root_remote.as_deref(),
-                    root_remote_auth_token_env.as_deref(),
-                    "debug models",
-                )?;
                 run_debug_models_command(cmd, root_config_overrides).await?;
             }
             DebugSubcommand::AppServer(cmd) => {
-                reject_remote_mode_for_subcommand(
-                    root_remote.as_deref(),
-                    root_remote_auth_token_env.as_deref(),
-                    "debug app-server",
-                )?;
                 run_debug_app_server_command(cmd).await?;
             }
             DebugSubcommand::PromptInput(cmd) => {
-                reject_remote_mode_for_subcommand(
-                    root_remote.as_deref(),
-                    root_remote_auth_token_env.as_deref(),
-                    "debug prompt-input",
-                )?;
                 run_debug_prompt_input_command(
                     cmd,
                     root_config_overrides,
@@ -1210,48 +1047,23 @@ async fn dispatch_cli(
                 .await?;
             }
             DebugSubcommand::TraceReduce(cmd) => {
-                reject_remote_mode_for_subcommand(
-                    root_remote.as_deref(),
-                    root_remote_auth_token_env.as_deref(),
-                    "debug trace-reduce",
-                )?;
                 run_debug_trace_reduce_command(cmd).await?;
             }
             DebugSubcommand::ClearMemories => {
-                reject_remote_mode_for_subcommand(
-                    root_remote.as_deref(),
-                    root_remote_auth_token_env.as_deref(),
-                    "debug clear-memories",
-                )?;
                 run_debug_clear_memories_command(&root_config_overrides).await?;
             }
         },
         Some(Subcommand::Execpolicy(ExecpolicyCommand { sub })) => match sub {
             ExecpolicySubcommand::Check(cmd) => {
-                reject_remote_mode_for_subcommand(
-                    root_remote.as_deref(),
-                    root_remote_auth_token_env.as_deref(),
-                    "execpolicy check",
-                )?;
                 run_execpolicycheck(cmd)?
             }
         },
         Some(Subcommand::ExecServer(mut cmd)) => {
-            reject_remote_mode_for_subcommand(
-                root_remote.as_deref(),
-                root_remote_auth_token_env.as_deref(),
-                "exec-server",
-            )?;
             cmd.strict_config |= root_strict_config;
             cmd.run(&arg0_paths, &root_config_overrides).await?;
         }
         Some(Subcommand::Features(FeaturesCli { sub })) => match sub {
             FeaturesSubcommand::List => {
-                reject_remote_mode_for_subcommand(
-                    root_remote.as_deref(),
-                    root_remote_auth_token_env.as_deref(),
-                    "features list",
-                )?;
                 // Honor `--search` via the canonical web_search mode.
                 if interactive.web_search {
                     root_config_overrides
@@ -1280,19 +1092,9 @@ async fn dispatch_cli(
                 }
             }
             FeaturesSubcommand::Enable(FeatureSetArgs { feature }) => {
-                reject_remote_mode_for_subcommand(
-                    root_remote.as_deref(),
-                    root_remote_auth_token_env.as_deref(),
-                    "features enable",
-                )?;
                 enable_feature_in_config(&feature).await?;
             }
             FeaturesSubcommand::Disable(FeatureSetArgs { feature }) => {
-                reject_remote_mode_for_subcommand(
-                    root_remote.as_deref(),
-                    root_remote_auth_token_env.as_deref(),
-                    "features disable",
-                )?;
                 disable_feature_in_config(&feature).await?;
             }
         },
@@ -1606,24 +1408,6 @@ fn prepend_config_flags(
     subcommand_config_overrides.prepend_root_overrides(cli_config_overrides);
 }
 
-fn reject_remote_mode_for_subcommand(
-    remote: Option<&str>,
-    remote_auth_token_env: Option<&str>,
-    subcommand: &str,
-) -> anyhow::Result<()> {
-    if let Some(remote) = remote {
-        anyhow::bail!(
-            "`--remote {remote}` is only supported for interactive TUI commands, not `codex {subcommand}`"
-        );
-    }
-    if remote_auth_token_env.is_some() {
-        anyhow::bail!(
-            "`--remote-auth-token-env` is only supported for interactive TUI commands, not `codex {subcommand}`"
-        );
-    }
-    Ok(())
-}
-
 fn reject_unsupported_worktree_for_subcommand(
     root_worktree: bool,
     subcommand: &Option<Subcommand>,
@@ -1749,15 +1533,6 @@ fn reject_strict_config_for_unsupported_subcommand(
     Ok(())
 }
 
-fn reject_remote_mode_for_app_server_subcommand(
-    remote: Option<&str>,
-    remote_auth_token_env: Option<&str>,
-    subcommand: Option<&AppServerSubcommand>,
-) -> anyhow::Result<()> {
-    let subcommand_name = app_server_subcommand_name(subcommand);
-    reject_remote_mode_for_subcommand(remote, remote_auth_token_env, subcommand_name)
-}
-
 fn app_server_subcommand_name(subcommand: Option<&AppServerSubcommand>) -> &'static str {
     match subcommand {
         None => "app-server",
@@ -1771,15 +1546,8 @@ fn app_server_subcommand_name(subcommand: Option<&AppServerSubcommand>) -> &'sta
 
 async fn run_interactive_tui(
     mut interactive: TuiCli,
-    remote: Option<String>,
-    remote_auth_token_env: Option<String>,
     arg0_paths: Arg0DispatchPaths,
 ) -> std::io::Result<AppExitInfo> {
-    if interactive.no_daemon && remote.is_some() {
-        return Ok(AppExitInfo::fatal(
-            "--no-daemon cannot be used with --remote.",
-        ));
-    }
     if let Some(prompt) = interactive.prompt.take() {
         // Normalize CRLF/CR to LF so CLI-provided text can't leak `\r` into TUI state.
         interactive.prompt = Some(prompt.replace("\r\n", "\n").replace('\r', "\n"));
@@ -1803,14 +1571,7 @@ async fn run_interactive_tui(
         }
     }
 
-    let remote_endpoint = match resolve_remote_endpoint(remote, remote_auth_token_env.clone()) {
-        Ok(remote_endpoint) => remote_endpoint,
-        Err(err) if is_remote_auth_usage_error(&err) => {
-            return Ok(AppExitInfo::fatal(err.to_string()));
-        }
-        Err(err) => return Err(err),
-    };
-    if interactive.agents_overview && remote_endpoint.is_none() {
+    if interactive.agents_overview {
         if !std::io::stdin().is_terminal() {
             return Ok(AppExitInfo::fatal("stdin is not a terminal"));
         }
@@ -1823,15 +1584,13 @@ async fn run_interactive_tui(
             interactive.clone(),
             arg0_paths.clone(),
             codex_config::LoaderOverrides::default(),
-            remote_endpoint.clone(),
         )
     };
-    run_tui_with_recovery(start_tui, remote_auth_token_env.as_deref()).await
+    run_tui_with_recovery(start_tui).await
 }
 
 async fn run_tui_with_recovery<F, Fut>(
     mut start_tui: F,
-    remote_auth_token_env: Option<&str>,
 ) -> std::io::Result<AppExitInfo>
 where
     F: FnMut() -> Fut,
@@ -1841,16 +1600,7 @@ where
     loop {
         // Keep the large TUI future out of the CLI dispatcher's stack frame.
         let err = match Box::pin(start_tui()).await {
-            Ok(mut exit_info) => {
-                if let Some(disconnect) = &mut exit_info.disconnect_info
-                    && let Some(env_var) = remote_auth_token_env
-                {
-                    disconnect
-                        .command
-                        .extend(["--remote-auth-token-env".to_string(), env_var.to_string()]);
-                }
-                return Ok(exit_info);
-            }
+            Ok(exit_info) => return Ok(exit_info),
             Err(err) => err,
         };
         let Some(startup_error) = local_state_db::startup_error(&err) else {
@@ -1880,11 +1630,6 @@ where
             }
         }
     }
-}
-
-fn is_remote_auth_usage_error(err: &std::io::Error) -> bool {
-    err.to_string()
-        .starts_with("`--remote-auth-token-env` requires")
 }
 
 fn confirm(prompt: &str) -> std::io::Result<bool> {
@@ -2051,8 +1796,6 @@ mod tests {
     fn interactive_tui_future_stays_bounded() {
         let future = run_interactive_tui(
             TuiCli::parse_from(["codex"]),
-            /*remote*/ None,
-            /*remote_auth_token_env*/ None,
             Arg0DispatchPaths::default(),
         );
         let size = std::mem::size_of_val(&future);
@@ -2067,7 +1810,6 @@ mod tests {
             config_overrides: mut root_overrides,
             subcommand,
             feature_toggles: _,
-            remote: _,
         } = cli;
         interactive
             .shared
@@ -2078,7 +1820,6 @@ mod tests {
             last,
             all,
             include_non_interactive,
-            remote: _,
             config_overrides: resume_cli,
         }) = subcommand.expect("resume present")
         else {
@@ -2104,7 +1845,6 @@ mod tests {
             config_overrides: mut root_overrides,
             subcommand,
             feature_toggles: _,
-            remote: _,
         } = cli;
         interactive
             .shared
@@ -2114,7 +1854,6 @@ mod tests {
             session_id,
             last,
             all,
-            remote: _,
             config_overrides: fork_cli,
         }) = subcommand.expect("fork present")
         else {
@@ -2141,19 +1880,17 @@ mod tests {
         exec
     }
 
-    fn finalize_archive_from_args(args: &[&str]) -> (String, TuiCli, InteractiveRemoteOptions) {
+    fn finalize_archive_from_args(args: &[&str]) -> (String, TuiCli) {
         let cli = MultitoolCli::try_parse_from(args).expect("parse");
         let MultitoolCli {
             interactive,
             config_overrides: root_overrides,
             subcommand,
             feature_toggles: _,
-            remote: _,
         } = cli;
 
         let Subcommand::Archive(SessionArchiveCommand {
             target,
-            remote,
             config_overrides: archive_cli,
         }) = subcommand.expect("archive present")
         else {
@@ -2163,7 +1900,6 @@ mod tests {
         (
             target,
             finalize_session_archive_interactive(interactive, root_overrides, archive_cli),
-            remote,
         )
     }
 
@@ -2603,7 +2339,7 @@ mod tests {
     fn queue_help_lists_supported_options() {
         let help = help_from_args(&["codex", "queue", "--help"]);
         let (general, local) = help
-            .split_once("Local server options (without --remote):")
+            .split_once("Local server options:")
             .unwrap();
         assert!(general.contains("--message <TEXT>"));
         assert!(!general.contains("--model"));
@@ -2694,14 +2430,12 @@ mod tests {
 
     #[test]
     fn archive_merges_scoped_tui_flags() {
-        let (target, interactive, remote) = finalize_archive_from_args(
+        let (target, interactive) = finalize_archive_from_args(
             [
                 "codex",
                 "-C",
                 "/root",
                 "archive",
-                "--remote",
-                "unix://archive.sock",
                 "--strict-config",
                 "--dangerously-bypass-hook-trust",
                 "-m",
@@ -2716,7 +2450,6 @@ mod tests {
         );
 
         assert_eq!(target, "my-thread");
-        assert_eq!(remote.remote.as_deref(), Some("unix://archive.sock"));
         assert_eq!(interactive.model.as_deref(), Some("gpt-5.1-test"));
         assert_eq!(interactive.config_profile_v2.as_deref(), Some("work"));
         assert_eq!(
@@ -2929,40 +2662,6 @@ mod tests {
         };
         let lines = exit_info.format_exit_messages(/*color_enabled*/ false);
         assert!(lines.is_empty());
-    }
-
-    #[tokio::test]
-    async fn format_exit_messages_preserves_auth_env_through_tui_runner() {
-        let exit_info = run_tui_with_recovery(
-            || async {
-                let mut exit_info = sample_exit_info(
-                    Some("123e4567-e89b-12d3-a456-426614174000"),
-                    /*thread_name*/ None,
-                );
-                exit_info.disconnect_info = Some(codex_tui::DisconnectInfo {
-                    command: vec![
-                        "codex".to_string(),
-                        "--remote".to_string(),
-                        "wss://example.com:443/".to_string(),
-                    ],
-                    stop_hint: "press ctrl + x".to_string(),
-                });
-                Ok(exit_info)
-            },
-            Some("CODEX_REMOTE_TOKEN"),
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            exit_info.format_exit_messages(/*color_enabled*/ false),
-            vec![
-                "Disconnected from this task. Any running work continues.",
-                "To reconnect, run:",
-                "  codex --remote wss://example.com:443/ --remote-auth-token-env CODEX_REMOTE_TOKEN resume 123e4567-e89b-12d3-a456-426614174000",
-                "Stop the current turn: run codex --remote wss://example.com:443/ --remote-auth-token-env CODEX_REMOTE_TOKEN agents, select this task, and press ctrl + x.",
-                "Token usage so far: total=2 input=0 output=2",
-            ]
-        );
     }
 
     #[test]
@@ -3415,7 +3114,6 @@ mod tests {
             "--use-agent-identity-auth",
         ])
         .expect("parse forward");
-        assert!(cli.remote.remote.is_none());
         assert!(!cli.interactive.strict_config);
         assert_matches!(
             cli.subcommand,
@@ -3500,118 +3198,6 @@ mod tests {
             err.to_string(),
             "`--strict-config` is not supported for `codex app-server generate-ts`"
         );
-    }
-
-    #[test]
-    fn remote_flag_parses_for_interactive_root() {
-        let cli = MultitoolCli::try_parse_from(["codex", "--remote", "unix://codex.sock"])
-            .expect("parse");
-        assert_eq!(cli.remote.remote.as_deref(), Some("unix://codex.sock"));
-    }
-
-    #[test]
-    fn remote_auth_token_env_flag_parses_for_interactive_root() {
-        let cli = MultitoolCli::try_parse_from([
-            "codex",
-            "--remote-auth-token-env",
-            "CODEX_REMOTE_AUTH_TOKEN",
-            "--remote",
-            "ws://127.0.0.1:4500",
-        ])
-        .expect("parse");
-        assert_eq!(
-            cli.remote.remote_auth_token_env.as_deref(),
-            Some("CODEX_REMOTE_AUTH_TOKEN")
-        );
-    }
-
-    #[test]
-    fn remote_flag_parses_for_resume_subcommand() {
-        let cli =
-            MultitoolCli::try_parse_from(["codex", "resume", "--remote", "unix://codex.sock"])
-                .expect("parse");
-        let Subcommand::Resume(ResumeCommand { remote, .. }) =
-            cli.subcommand.expect("resume present")
-        else {
-            panic!("expected resume subcommand");
-        };
-        assert_eq!(remote.remote.as_deref(), Some("unix://codex.sock"));
-    }
-
-    #[test]
-    fn agents_subcommand_accepts_remote_session_options() {
-        let cli = MultitoolCli::try_parse_from([
-            "codex",
-            "agents",
-            "--remote",
-            "ws://127.0.0.1:4500",
-            "--remote-auth-token-env",
-            "CODEX_REMOTE_AUTH_TOKEN",
-            "--cd",
-            "/workspace",
-            "--no-alt-screen",
-        ])
-        .expect("parse");
-        let Some(Subcommand::Agents(options)) = cli.subcommand else {
-            panic!("expected agents subcommand");
-        };
-
-        assert_eq!(
-            options.remote.remote.as_deref(),
-            Some("ws://127.0.0.1:4500")
-        );
-        assert_eq!(
-            options.remote.remote_auth_token_env.as_deref(),
-            Some("CODEX_REMOTE_AUTH_TOKEN")
-        );
-        assert_eq!(
-            options.cwd.as_deref(),
-            Some(std::path::Path::new("/workspace"))
-        );
-        assert!(options.no_alt_screen);
-    }
-
-    #[test]
-    fn reject_remote_mode_for_non_interactive_subcommands() {
-        let err = reject_remote_mode_for_subcommand(
-            Some("127.0.0.1:4500"),
-            /*remote_auth_token_env*/ None,
-            "exec",
-        )
-        .expect_err("non-interactive subcommands should reject --remote");
-        assert!(
-            err.to_string()
-                .contains("only supported for interactive TUI commands")
-        );
-    }
-
-    #[test]
-    fn reject_remote_auth_token_env_for_non_interactive_subcommands() {
-        let err = reject_remote_mode_for_subcommand(
-            /*remote*/ None,
-            Some("CODEX_REMOTE_AUTH_TOKEN"),
-            "exec",
-        )
-        .expect_err("non-interactive subcommands should reject --remote-auth-token-env");
-        assert!(
-            err.to_string()
-                .contains("only supported for interactive TUI commands")
-        );
-    }
-
-    #[test]
-    fn reject_remote_auth_token_env_for_app_server_generate_internal_json_schema() {
-        let subcommand =
-            AppServerSubcommand::GenerateInternalJsonSchema(GenerateInternalJsonSchemaCommand {
-                out_dir: PathBuf::from("/tmp/out"),
-            });
-        let err = reject_remote_mode_for_app_server_subcommand(
-            /*remote*/ None,
-            Some("CODEX_REMOTE_AUTH_TOKEN"),
-            Some(&subcommand),
-        )
-        .expect_err("non-interactive app-server subcommands should reject --remote-auth-token-env");
-        assert!(err.to_string().contains("generate-internal-json-schema"));
     }
 
     #[test]
@@ -3741,22 +3327,6 @@ mod tests {
         let parse_result =
             MultitoolCli::try_parse_from(["codex", "app-server", "--listen", "http://foo"]);
         assert!(parse_result.is_err());
-    }
-
-    #[test]
-    fn reject_remote_auth_token_env_for_app_server_subcommand() {
-        let subcommand = AppServerSubcommand::GenerateTs(GenerateTsCommand {
-            out_dir: PathBuf::from("out"),
-            prettier: None,
-            experimental: false,
-        });
-        let err = reject_remote_mode_for_app_server_subcommand(
-            /*remote*/ None,
-            Some("CODEX_REMOTE_AUTH_TOKEN"),
-            Some(&subcommand),
-        )
-        .expect_err("app-server subcommands should reject --remote-auth-token-env");
-        assert!(err.to_string().contains("app-server generate-ts"));
     }
 
     #[test]

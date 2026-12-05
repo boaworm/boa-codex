@@ -216,10 +216,7 @@ pub(crate) async fn run_websocket_connection<M, SinkError, StreamError>(
     let (encoder, decoder) = match compression {
         WebSocketCompression::Plain => (None, None),
         WebSocketCompression::Zstd => {
-            match zstd_codec_pair(
-                MAX_DECOMPRESSED_MESSAGE_SIZE,
-                crate::CompressionConnection::Listener(connection_id),
-            ) {
+            match zstd_codec_pair(MAX_DECOMPRESSED_MESSAGE_SIZE, connection_id) {
                 Ok((encoder, decoder)) => (Some(encoder), Some(decoder)),
                 Err(_) => {
                     warn!("failed to initialize websocket compression");
@@ -236,7 +233,6 @@ pub(crate) async fn run_websocket_connection<M, SinkError, StreamError>(
         .send(TransportEvent::ConnectionOpened {
             connection_id,
             origin: ConnectionOrigin::WebSocket,
-            auth: None,
             writer: writer_tx,
             disconnect_sender: Some(disconnect_token.clone()),
         })

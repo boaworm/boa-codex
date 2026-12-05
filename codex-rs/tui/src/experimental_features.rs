@@ -156,6 +156,3 @@ pub(crate) async fn write(
     })
 }
 
-#[cfg(test)]
-#[path = "experimental_features_tests.rs"]
-mod tests;

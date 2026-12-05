@@ -4003,10 +4003,9 @@ async fn status_line_processing_tier_updates_with_selection() {
     chat.set_model("gpt-5.2");
     chat.set_service_tier(Some(ServiceTier::Flex.request_value().to_string()));
     assert_eq!(status_line_text(&chat), Some("Flex".to_string()));
-    for provider_id in [
-        codex_model_provider_info::AMAZON_BEDROCK_PROVIDER_ID,
-        "remote-only-provider",
-    ] {
+    // Local patch (job V): the first case used to be `amazon-bedrock`; any provider that is
+    // not the first-party route hides the fast-mode badge the same way.
+    for provider_id in ["custom-gateway", "remote-only-provider"] {
         chat.config.model_provider_id = provider_id.into();
         chat.refresh_status_line();
         assert_eq!(status_line_text(&chat), Some("Standard".to_string()));

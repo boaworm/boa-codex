@@ -79,22 +79,11 @@ pub(in crate::app) fn buffer_text(buffer: &Buffer) -> String {
 
 #[tokio::test]
 async fn external_writer_escape_returns_to_command_center_without_editing() -> Result<()> {
-    for (detailed, scrolled, offline) in [
-        (false, false, false),
-        (false, true, false),
-        (true, false, false),
-        (false, false, true),
-    ] {
+    for (detailed, scrolled) in [(false, false), (false, true), (true, false)] {
         let mut app = crate::app::test_support::make_test_app().await;
         attach_thread(&mut app, ThreadId::new());
         app.transcript_cells = vec![user_cell("First prompt"), user_cell("Second prompt")];
-        app.app_server_target = AppServerTarget::Remote {
-            endpoint: crate::resolve_remote_addr("ws://127.0.0.1:4500")?,
-        };
         app.chat_widget.show_external_writer_thread();
-        if offline {
-            assert!(app.begin_reconnect());
-        }
         let mut app_server =
             Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
         let mut tui = crate::tui::test_support::make_test_tui()?;
@@ -123,19 +112,7 @@ async fn external_writer_escape_returns_to_command_center_without_editing() -> R
             ),
             (false, false, String::new()),
         );
-        if offline {
-            assert!(app.agents_overview.active_refresh.is_none());
-            assert!(app.reconnect.presentation == reconnect::ReconnectPresentation::Overview);
-            insta::assert_snapshot!(
-                "external_writer_escape_offline_command_center",
-                crate::chatwidget::tests::helpers::normalize_agent_center_snapshot(
-                    crate::chatwidget::tests::helpers::render_bottom_popup(
-                        &app.chat_widget,
-                        /*width*/ 96,
-                    )
-                )
-            );
-        } else if !detailed && !scrolled {
+        if !detailed && !scrolled {
             insta::assert_snapshot!(
                 "external_writer_escape_command_center",
                 crate::chatwidget::tests::helpers::normalize_agent_center_snapshot(

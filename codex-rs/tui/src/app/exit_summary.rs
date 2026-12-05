@@ -1,10 +1,8 @@
-//! Exit output distinguishes a disconnected client from a stopped embedded server.
+//! Exit output for the embedded app server, which stops with the TUI.
 //! Persisted sessions offer a direct UUID command and an optional named picker hint.
 
 use super::*;
-use crate::RemoteAppServerEndpoint;
 use crate::exec_command::escape_command;
-use crate::status::remote_connection::sanitized_websocket_url;
 
 /// A persisted thread that can be resumed after the TUI exits.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,39 +42,9 @@ impl App {
 
     pub(super) fn exit_info(&self, exit_reason: ExitReason) -> AppExitInfo {
         let thread_id = self.chat_widget.thread_id().or(self.primary_thread_id);
-        let disconnect_info = thread_id.and_then(|_| {
-            let command = match &self.app_server_target {
-                AppServerTarget::Embedded => return None,
-                AppServerTarget::LocalDaemon { .. } => vec!["codex".to_string()],
-                AppServerTarget::Remote { endpoint } => {
-                    let address = match endpoint {
-                        RemoteAppServerEndpoint::WebSocket { websocket_url, .. } => {
-                            sanitized_websocket_url(websocket_url)
-                                .and_then(|url| {
-                                    let host = url.host()?;
-                                    let port = url.port_or_known_default()?;
-                                    // The CLI requires an explicit port, including 80/443.
-                                    Some(format!("{}://{host}:{port}{}", url.scheme(), url.path()))
-                                })
-                                .unwrap_or_else(|| "<server-address>".to_string())
-                        }
-                        RemoteAppServerEndpoint::UnixSocket { socket_path } => {
-                            format!("unix://{}", socket_path.display())
-                        }
-                    };
-                    vec!["codex".to_string(), "--remote".to_string(), address]
-                }
-            };
-            let stop_hint = self
-                .keymap
-                .agents
-                .primary_hint("stop", &self.keymap.agents.stop)
-                .map_or_else(
-                    || "use the configured stop shortcut".to_string(),
-                    |key| format!("press {}", key.display_label()),
-                );
-            Some(DisconnectInfo { command, stop_hint })
-        });
+        // Local patch: the app-server runs in this process and stops with the TUI, so there is
+        // no out-of-process task to reconnect to.
+        let disconnect_info: Option<DisconnectInfo> = None;
         AppExitInfo {
             token_usage: self.token_usage(),
             thread_id,

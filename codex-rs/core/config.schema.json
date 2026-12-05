@@ -463,35 +463,6 @@
       },
       "type": "object"
     },
-    "AwsAuthRefreshConfig": {
-      "additionalProperties": false,
-      "description": "Command used to refresh AWS credentials for a model provider.",
-      "properties": {
-        "args": {
-          "default": [],
-          "description": "Arguments passed to the refresh command.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "command": {
-          "description": "Executable to invoke directly, without a shell.",
-          "type": "string"
-        },
-        "timeout_ms": {
-          "default": 300000,
-          "description": "Maximum time to wait for the refresh command to complete.",
-          "format": "uint64",
-          "minimum": 1.0,
-          "type": "integer"
-        }
-      },
-      "required": [
-        "command"
-      ],
-      "type": "object"
-    },
     "AwsSigV4Config": {
       "additionalProperties": false,
       "description": "AWS SigV4 action selected by an exact-host, method, and path MITM hook.",
@@ -889,9 +860,6 @@
             "background_paginated_rollout_migration": {
               "type": "boolean"
             },
-            "bedrock_setup_wizard": {
-              "type": "boolean"
-            },
             "browser_annotation_api": {
               "type": "boolean"
             },
@@ -1069,9 +1037,6 @@
             "gateway_setup_wizard": {
               "type": "boolean"
             },
-            "gcp_setup_wizard": {
-              "type": "boolean"
-            },
             "goals": {
               "type": "boolean"
             },
@@ -1163,12 +1128,6 @@
               "type": "boolean"
             },
             "incremental_tools": {
-              "type": "boolean"
-            },
-            "incremental_tools_legacy": {
-              "type": "boolean"
-            },
-            "incremental_tools_legacy_gcp": {
               "type": "boolean"
             },
             "instant_interrupt": {
@@ -3281,37 +3240,6 @@
       ],
       "type": "object"
     },
-    "ModelProviderAwsAuthInfo": {
-      "additionalProperties": false,
-      "description": "AWS SigV4 auth configuration for a model provider.",
-      "properties": {
-        "auth_refresh": {
-          "allOf": [
-            {
-              "$ref": "#/definitions/AwsAuthRefreshConfig"
-            }
-          ],
-          "description": "Optional command used to reauthenticate after a refreshable AWS auth failure."
-        },
-        "credential_export": {
-          "allOf": [
-            {
-              "$ref": "#/definitions/CredentialExportConfig"
-            }
-          ],
-          "description": "Optional command whose exported credentials replace the AWS SDK credential chain."
-        },
-        "profile": {
-          "description": "AWS profile name to use. When unset, the AWS SDK default chain decides.",
-          "type": "string"
-        },
-        "region": {
-          "description": "AWS region to use for provider-specific endpoints.",
-          "type": "string"
-        }
-      },
-      "type": "object"
-    },
     "ModelProviderCapabilities": {
       "additionalProperties": false,
       "description": "Overrides for the optional API features supported by a custom provider.",
@@ -3347,14 +3275,6 @@
           ],
           "description": "Command-backed bearer-token configuration for this provider."
         },
-        "aws": {
-          "allOf": [
-            {
-              "$ref": "#/definitions/ModelProviderAwsAuthInfo"
-            }
-          ],
-          "description": "AWS SigV4 auth configuration for this provider."
-        },
         "base_url": {
           "description": "Base URL for the provider's OpenAI-compatible API.",
           "type": "string"
@@ -3368,7 +3288,7 @@
           "description": "Optional API capability overrides for a custom Responses-compatible provider. Unspecified capabilities retain their existing provider defaults."
         },
         "credential_file": {
-          "description": "Absolute path to a Google ADC credential file. For GCP, overrides GOOGLE_APPLICATION_CREDENTIALS in the auth command's environment only.",
+          "description": "Absolute path to a Google ADC credential file. Same status as `project_id`: accepted, never read, and no longer validated as an absolute path.",
           "type": "string"
         },
         "env_http_headers": {
@@ -3406,7 +3326,7 @@
           "type": "object"
         },
         "location": {
-          "description": "Google Cloud location for the built-in GCP provider. Takes precedence over `GOOGLE_CLOUD_LOCATION`; defaults to `global` when neither is set.",
+          "description": "Google Cloud location. Same status as `project_id`: accepted, never read.",
           "type": "string"
         },
         "model_catalog_url": {
@@ -3419,7 +3339,7 @@
           "type": "string"
         },
         "project_id": {
-          "description": "Google Cloud project ID for the built-in GCP provider. Takes precedence over `GOOGLE_CLOUD_PROJECT` when deriving the Vertex AI endpoint.",
+          "description": "Google Cloud project ID.\n\nLocal patch (job V): the Vertex AI provider stack is deleted, so nothing reads this field any more. It stays accepted so an existing config keeps loading.",
           "type": "string"
         },
         "query_params": {
@@ -3939,7 +3859,7 @@
           "type": "boolean"
         },
         "hide_gov_cloud_guidance": {
-          "description": "Tracks whether the user has acknowledged the AWS GovCloud guidance.",
+          "description": "Tracks whether the user has acknowledged the AWS GovCloud guidance.\n\nLocal patch (job V): the guidance screen and the Amazon Bedrock stack it warned about are deleted, so nothing reads this any more. The key stays accepted so an existing `config.toml` keeps loading.",
           "type": "boolean"
         },
         "hide_gpt-5.1-codex-max_migration_prompt": {
@@ -8228,9 +8148,6 @@
         "background_paginated_rollout_migration": {
           "type": "boolean"
         },
-        "bedrock_setup_wizard": {
-          "type": "boolean"
-        },
         "browser_annotation_api": {
           "type": "boolean"
         },
@@ -8408,9 +8325,6 @@
         "gateway_setup_wizard": {
           "type": "boolean"
         },
-        "gcp_setup_wizard": {
-          "type": "boolean"
-        },
         "goals": {
           "type": "boolean"
         },
@@ -8502,12 +8416,6 @@
           "type": "boolean"
         },
         "incremental_tools": {
-          "type": "boolean"
-        },
-        "incremental_tools_legacy": {
-          "type": "boolean"
-        },
-        "incremental_tools_legacy_gcp": {
           "type": "boolean"
         },
         "instant_interrupt": {

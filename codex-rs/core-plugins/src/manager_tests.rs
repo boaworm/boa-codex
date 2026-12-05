@@ -50,7 +50,6 @@ use codex_config::compose_requirements;
 use codex_config::types::McpServerTransportConfig;
 use codex_login::CodexAuth;
 use codex_login::test_support::auth_manager_with_agent_identity;
-use codex_model_provider::AMAZON_BEDROCK_PROVIDER_ID;
 use codex_plugin::AppDeclaration;
 use codex_plugin::PluginId;
 use codex_protocol::auth::AuthMode;
@@ -1866,17 +1865,16 @@ enabled = true
         vec!["linear@openai-api-curated".to_string()]
     );
 
-    for auth_mode in [AuthMode::ApiKey, AuthMode::BedrockApiKey] {
-        set_test_auth_mode(&auth_manager, Some(auth_mode)).await;
-
-        assert_eq!(
-            loaded_plugin_names(&manager, &config).await,
-            vec!["linear@openai-api-curated".to_string()]
-        );
-    }
+    // Local patch (job V): `AuthMode::BedrockApiKey` used to be the second case here; that
+    // auth mode is a dead wire value now, so only the API key case remains.
+    set_test_auth_mode(&auth_manager, Some(AuthMode::ApiKey)).await;
+    assert_eq!(
+        loaded_plugin_names(&manager, &config).await,
+        vec!["linear@openai-api-curated".to_string()]
+    );
 
     set_test_auth_mode(&auth_manager, /*auth_mode*/ None).await;
-    for model_provider_id in ["openai", AMAZON_BEDROCK_PROVIDER_ID, "ollama"] {
+    for model_provider_id in ["openai", "ollama"] {
         config.model_provider_id = model_provider_id.to_string();
         assert_eq!(
             loaded_plugin_names(&manager, &config).await,
@@ -5580,13 +5578,7 @@ plugins = true
 async fn list_marketplaces_selects_curated_catalog_only_from_authentication() {
     for (configured_provider, resolved_provider, auth_mode, expected_marketplace) in [
         (
-            "openai",
-            AMAZON_BEDROCK_PROVIDER_ID,
-            None,
-            OPENAI_API_CURATED_MARKETPLACE_NAME,
-        ),
-        (
-            AMAZON_BEDROCK_PROVIDER_ID,
+            "ollama",
             "openai",
             None,
             OPENAI_API_CURATED_MARKETPLACE_NAME,
@@ -5656,13 +5648,14 @@ plugins = true
 }
 
 #[tokio::test]
-async fn list_marketplaces_uses_chatgpt_curated_manifest_for_bedrock_with_chatgpt_auth() {
+async fn list_marketplaces_uses_chatgpt_curated_manifest_for_non_openai_provider_with_chatgpt_auth() {
     let tmp = tempfile::tempdir().unwrap();
     let curated_root = curated_plugins_repo_path(tmp.path());
 
     write_file(
         &tmp.path().join(CONFIG_TOML_FILE),
-        r#"model_provider = "amazon-bedrock"
+        // Local patch (job V): the provider was `amazon-bedrock`; that id is retired.
+        r#"model_provider = "ollama"
 
 [features]
 plugins = true
@@ -5714,7 +5707,7 @@ plugins = true
     let manager = test_plugins_manager_with_options(
         tmp.path().to_path_buf(),
         Some(Product::Codex),
-        Some(AuthMode::BedrockApiKey),
+        Some(AuthMode::ApiKey),
     );
     let outcome = manager
         .list_marketplaces_for_config(&config, &[], /*include_openai_curated*/ true)
@@ -7573,7 +7566,8 @@ async fn plugin_hooks_for_layer_stack_follow_auth_mode_and_provider() {
     let codex_home = TempDir::new().unwrap();
     write_file(
         &codex_home.path().join(CONFIG_TOML_FILE),
-        r#"model_provider = "amazon-bedrock"
+        // Local patch (job V): the provider was `amazon-bedrock`; that id is retired.
+        r#"model_provider = "ollama"
 
 [features]
 plugins = true
@@ -7647,11 +7641,11 @@ enabled = true
     );
 
     set_test_auth_mode(&auth_manager, /*auth_mode*/ None).await;
-    let bedrock_hooks = manager
+    let unauthenticated_hooks = manager
         .plugin_hooks_for_layer_stack(&config.config_layer_stack, &config)
         .await;
     assert_eq!(
-        bedrock_hooks
+        unauthenticated_hooks
             .hook_sources
             .iter()
             .map(|source| source.plugin_id.as_key())

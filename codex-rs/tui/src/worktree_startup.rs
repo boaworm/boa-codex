@@ -150,7 +150,7 @@ pub(super) async fn prepare(
             embedded_network_policy.bind(source.http_client_factory()),
         )?;
         let state =
-            init_state_db_for_app_server_target(&source, &AppServerTarget::Embedded).await?;
+            init_state_db_for_app_server(&source).await?;
         let mut lookup_config = source.clone();
         lookup_config.analytics_enabled = Some(false);
         let client = start_embedded_app_server(

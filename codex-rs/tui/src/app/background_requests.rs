@@ -1282,7 +1282,6 @@ mod tests {
         let app_server = crate::start_app_server_for_picker(
             crate::backend_id::BackendId::new(),
             &app.config,
-            &crate::AppServerTarget::Embedded,
             app.cli_kv_overrides.clone(),
             app.loader_overrides.clone(),
             /*state_db*/ None,

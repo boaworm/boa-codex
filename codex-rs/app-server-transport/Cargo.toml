@@ -13,7 +13,6 @@ doctest = false
 workspace = true
 
 [dependencies]
-codex-app-server-remote-client = { workspace = true }
 codex-http-client = { workspace = true }
 codex-websocket-client = { workspace = true }
 axum = { workspace = true, default-features = false, features = [
@@ -27,7 +26,6 @@ codex-api = { workspace = true }
 codex-app-server-protocol = { workspace = true }
 codex-core = { workspace = true }
 codex-features = { workspace = true }
-codex-login = { workspace = true }
 codex-model-provider = { workspace = true }
 codex-protocol = { workspace = true }
 codex-runtime-agent-instance = { workspace = true }
@@ -56,6 +54,7 @@ tokio-util = { workspace = true }
 tracing = { workspace = true, features = ["log"] }
 url = { workspace = true }
 uuid = { workspace = true, features = ["serde", "v7"] }
+zstd = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }

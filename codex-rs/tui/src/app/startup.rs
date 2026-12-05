@@ -54,14 +54,11 @@ fn spawn_startup_thread_start(
 
 pub(super) fn startup_config_cwd<'a>(
     config: &'a Config,
-    app_server: &'a AppServerSession,
+    _app_server: &'a AppServerSession,
     app_server_target: &AppServerTarget,
 ) -> &'a Path {
     match app_server_target {
-        AppServerTarget::Embedded | AppServerTarget::LocalDaemon { .. } => config.cwd.as_path(),
-        AppServerTarget::Remote { .. } => {
-            app_server.remote_cwd_override().unwrap_or(Path::new("."))
-        }
+        AppServerTarget::Embedded => config.cwd.as_path(),
     }
 }
 
@@ -281,7 +278,7 @@ impl App {
         startup_bootstrap: Option<AppServerBootstrap>,
         startup_hooks_browser: Option<HooksListEntry>,
         daemon_startup_warning: Option<String>,
-        managed_daemon: bool,
+        _managed_daemon: bool,
         mut startup_draft: StartupDraftPump,
         managed_worktree: Option<crate::ManagedTuiWorktree>,
     ) -> Result<AppExitInfo> {
@@ -483,28 +480,15 @@ impl App {
         }
         let mut model = startup_try!(startup_model(&config, &bootstrap, fresh_start));
         let available_models = bootstrap.available_models;
-        let mut remote_connection =
+        let remote_connection =
             crate::status::remote_connection::remote_connection_status_value(
                 &app_server_target,
                 app_server.server_version(),
             );
-        if let Some(connection) = &mut remote_connection {
-            connection.is_managed_daemon = connection.is_local_daemon && managed_daemon;
-        }
-        let initial_server_version_notice =
-            if !matches!(app_server_target, AppServerTarget::Embedded) {
-                crate::status::remote_connection::pending_server_version_notice(
-                    &local_settings.tui,
-                    &app_server_target,
-                    config.features.enabled(Feature::DaemonUpdates),
-                    app_server.server_codex_home(),
-                    CODEX_CLI_VERSION,
-                    app_server.server_version(),
-                    /*last_shown*/ None,
-                )
-            } else {
-                None
-            };
+        let initial_server_version_notice: Option<(
+            crate::status::remote_connection::ServerVersionNotice,
+            String,
+        )> = None;
         if let Err(err) = startup_draft.flush_pending_events(tui).await {
             return shutdown_on_startup_error(app_server, &mut other_backends, err).await;
         }
@@ -542,10 +526,7 @@ impl App {
                 .cloud_config_bundle(cloud_config_bundle.clone()),
         ));
         let dynamic_tool_status_updates = tokio::sync::broadcast::channel(/*capacity*/ 64).0;
-        if matches!(
-            &app_server_target,
-            AppServerTarget::LocalDaemon { .. } | AppServerTarget::Embedded
-        ) && !crate::uses_remote_workspace_or_environment(
+        if !crate::uses_remote_workspace_or_environment(
             &app_server_target,
             environment_manager.as_ref(),
         ) && let Err(error) = app_server
@@ -1307,12 +1288,7 @@ See the Codex keymap documentation for supported actions and examples."
 
         let mut backends =
             super::backend_sessions::BackendSessions::from_initial(app_server, other_backends);
-        if matches!(
-            app.app_server_target,
-            AppServerTarget::Embedded | AppServerTarget::LocalDaemon { .. }
-        ) {
-            backends.set_preference_key(backends.displayed_owner(), "local");
-        }
+        backends.set_preference_key(backends.displayed_owner(), "local");
         backends.settings = backend_settings;
 
         let mut parked_side_completions = HashMap::<_, Vec<AppEvent>>::new();

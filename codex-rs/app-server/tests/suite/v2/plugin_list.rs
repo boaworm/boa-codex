@@ -3059,21 +3059,9 @@ async fn plugin_list_includes_api_curated_marketplace_for_api_auth_when_remote_p
 }
 
 #[tokio::test]
-async fn plugin_list_includes_api_curated_marketplace_for_bedrock_without_codex_auth() -> Result<()>
-{
+async fn plugin_list_includes_api_curated_marketplace_without_codex_auth() -> Result<()> {
     let codex_home = TempDir::new()?;
-    std::fs::write(
-        codex_home.path().join("config.toml"),
-        r#"model_provider = "amazon-bedrock"
-
-[model_providers.amazon-bedrock.aws]
-region = "us-east-2"
-profile = "default"
-
-[features]
-plugins = true
-"#,
-    )?;
+    write_plugins_enabled_config(codex_home.path())?;
     write_openai_curated_marketplace(codex_home.path(), &["chatgpt-plugin"])?;
     write_openai_api_curated_marketplace(codex_home.path(), &["api-plugin"])?;
 
@@ -3114,18 +3102,11 @@ plugins = true
 }
 
 #[tokio::test]
-async fn plugin_list_includes_chatgpt_curated_marketplace_for_bedrock_with_chatgpt_auth()
--> Result<()> {
+async fn plugin_list_includes_chatgpt_curated_marketplace_with_chatgpt_auth() -> Result<()> {
     let codex_home = TempDir::new()?;
     std::fs::write(
         codex_home.path().join("config.toml"),
-        r#"model_provider = "amazon-bedrock"
-
-[model_providers.amazon-bedrock.aws]
-region = "us-east-2"
-profile = "default"
-
-[features]
+        r#"[features]
 plugins = true
 remote_plugin = false
 "#,

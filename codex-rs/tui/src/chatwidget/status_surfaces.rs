@@ -1055,13 +1055,7 @@ impl ChatWidget {
             .and_then(|preset| preset.service_tiers.iter().find(|tier| tier.id == id))
             .map(|tier| tier.name.as_str())
             .or_else(|| {
-                (id == ServiceTier::Flex.request_value()
-                    && self
-                        .config
-                        .model_providers
-                        .get(&self.config.model_provider_id)
-                        .is_some_and(|provider| !provider.is_amazon_bedrock()))
-                .then_some("Flex")
+                (id == ServiceTier::Flex.request_value()).then_some("Flex")
             })
     }
 

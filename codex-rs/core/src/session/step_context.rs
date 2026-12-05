@@ -14,9 +14,6 @@ use codex_extension_api::ExtensionData;
 use codex_features::Feature;
 use codex_file_system::EnvironmentAccess;
 use codex_mcp::McpBinding;
-use codex_model_provider_info::AMAZON_BEDROCK_PROVIDER_ID;
-use codex_model_provider_info::AMAZON_BEDROCK_RUNTIME_PROVIDER_ID;
-use codex_model_provider_info::GCP_PROVIDER_ID;
 use codex_otel::SessionTelemetry;
 use codex_plugin::ExecutorPluginHookSource;
 use codex_protocol::config_types::ModeKind;
@@ -66,16 +63,13 @@ pub(crate) struct StepContext {
 impl StepContext {
     /// Feature that selects the tool layout of new windows on this route.
     pub(crate) fn incremental_tools_feature(&self) -> Option<Feature> {
+        // Local patch (job V): the regular-Responses legacy variants were selected by the
+        // Amazon Bedrock and Vertex provider ids, which are deleted, so only the
+        // responses-lite route selects an incremental layout.
         if self.settings.model_info.use_responses_lite {
             Some(Feature::IncrementalTools)
         } else {
-            match self.turn.config.model_provider_id.as_str() {
-                AMAZON_BEDROCK_PROVIDER_ID | AMAZON_BEDROCK_RUNTIME_PROVIDER_ID => {
-                    Some(Feature::IncrementalToolsLegacy)
-                }
-                GCP_PROVIDER_ID => Some(Feature::IncrementalToolsLegacyGcp),
-                _ => None,
-            }
+            None
         }
     }
 

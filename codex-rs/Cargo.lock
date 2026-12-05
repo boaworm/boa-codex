@@ -1887,10 +1887,8 @@ dependencies = [
  "codex-agent-message-board-host",
  "codex-analytics",
  "codex-app-server-protocol",
- "codex-app-server-remote-client",
  "codex-app-server-transport",
  "codex-arg0",
- "codex-aws-auth",
  "codex-backend-client",
  "codex-chatgpt",
  "codex-code-mode",
@@ -2001,7 +1999,7 @@ dependencies = [
  "codex-api",
  "codex-app-server",
  "codex-app-server-protocol",
- "codex-app-server-remote-client",
+ "codex-app-server-transport",
  "codex-arg0",
  "codex-backend-client",
  "codex-config",
@@ -2013,9 +2011,7 @@ dependencies = [
  "codex-model-provider",
  "codex-protocol",
  "codex-test-provider-support",
- "codex-uds",
  "codex-utils-absolute-path",
- "color-eyre",
  "futures",
  "pretty_assertions",
  "serde",
@@ -2023,10 +2019,8 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
- "tokio-tungstenite",
  "toml 0.9.11+spec-1.1.0",
  "tracing",
- "url",
  "wiremock",
 ]
 
@@ -2070,25 +2064,6 @@ name = "codex-app-server-protocol-noop-macros"
 version = "0.173.0"
 
 [[package]]
-name = "codex-app-server-remote-client"
-version = "0.173.0"
-dependencies = [
- "codex-app-server-protocol",
- "codex-uds",
- "codex-utils-absolute-path",
- "codex-utils-rustls-provider",
- "futures",
- "pretty_assertions",
- "serde",
- "serde_json",
- "tokio",
- "tokio-tungstenite",
- "tracing",
- "url",
- "zstd 0.13.3",
-]
-
-[[package]]
 name = "codex-app-server-test-client"
 version = "0.173.0"
 dependencies = [
@@ -2121,12 +2096,10 @@ dependencies = [
  "chrono",
  "codex-api",
  "codex-app-server-protocol",
- "codex-app-server-remote-client",
  "codex-config",
  "codex-core",
  "codex-features",
  "codex-http-client",
- "codex-login",
  "codex-model-provider",
  "codex-protocol",
  "codex-runtime-agent-instance",
@@ -2157,6 +2130,7 @@ dependencies = [
  "url",
  "uuid",
  "wiremock",
+ "zstd 0.13.3",
 ]
 
 [[package]]
@@ -2346,7 +2320,6 @@ dependencies = [
  "clap",
  "clap_complete",
  "codex-app-server",
- "codex-app-server-client",
  "codex-app-server-protocol",
  "codex-app-server-test-client",
  "codex-arg0",
@@ -3964,7 +3937,6 @@ dependencies = [
  "chrono",
  "codex-agent-identity",
  "codex-api",
- "codex-aws-auth",
  "codex-features",
  "codex-feedback",
  "codex-http-client",
@@ -4754,7 +4726,6 @@ dependencies = [
  "codex-skills",
  "codex-state",
  "codex-terminal-detection",
- "codex-uds",
  "codex-user-input",
  "codex-utils-absolute-path",
  "codex-utils-approval-presets",

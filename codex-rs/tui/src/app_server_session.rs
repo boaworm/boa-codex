@@ -26,9 +26,6 @@ mod thread_list;
 pub(crate) mod user_message_submission;
 mod web_search;
 
-#[cfg(test)]
-#[path = "app_server_session/collaboration_catalog_tests.rs"]
-mod collaboration_catalog_tests;
 
 pub(crate) use events::AppServerSessionEvent;
 pub(crate) use history::HISTORY_ITEM_PAGE_LIMIT;
@@ -884,17 +881,12 @@ impl AppServerSession {
     }
 
     pub(crate) fn server_version(&self) -> Option<&str> {
-        let Some(AppServerClient::Remote(client)) = &self.connection_owner else {
-            return None;
-        };
-        client.server_version()
+        // Local patch: the in-process app-server reports no separate version or CODEX_HOME.
+        None
     }
 
     pub(crate) fn server_codex_home(&self) -> Option<&str> {
-        let Some(AppServerClient::Remote(client)) = &self.connection_owner else {
-            return None;
-        };
-        client.codex_home()
+        None
     }
 
     pub(crate) fn prefetch_model_list(&mut self) {

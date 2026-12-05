@@ -2,8 +2,6 @@
 //!
 //! The CLI commands are thin app-server clients: resolve a user-provided UUID or exact session
 //! name, then call the corresponding app-server RPC.
-//! Explicit remote session commands, including queue, leave authentication and execution to
-//! the selected server without initializing the caller's credentials or runtime.
 
 use std::io::IsTerminal;
 use std::io::Write;
@@ -13,7 +11,6 @@ use std::sync::Arc;
 
 use crate::Cli;
 use crate::app_server_session::AppServerSession;
-use crate::app_server_session::ThreadParamsMode;
 use crate::legacy_core::config::ConfigBuilder;
 use crate::legacy_core::config::ConfigOverrides;
 use crate::legacy_core::config::load_config_toml_with_layer_stack;
@@ -36,8 +33,6 @@ use color_eyre::eyre::Result;
 use color_eyre::eyre::WrapErr;
 use color_eyre::eyre::eyre;
 
-use super::RemoteAppServerEndpoint;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeleteConfirmation {
     Prompt,
@@ -54,7 +49,6 @@ pub enum SessionArchiveAction {
 pub struct SessionArchiveCommandOptions {
     pub cli: Cli,
     pub arg0_paths: Arg0DispatchPaths,
-    pub explicit_remote_endpoint: Option<RemoteAppServerEndpoint>,
 }
 
 fn success_message(
@@ -228,11 +222,7 @@ pub(super) async fn start_app_server_for_session_command(
     let SessionArchiveCommandOptions {
         cli,
         arg0_paths,
-        explicit_remote_endpoint,
     } = options;
-    if cli.no_daemon && explicit_remote_endpoint.is_some() {
-        return Err(eyre!("--no-daemon cannot be used with --remote."));
-    }
     let loader_overrides = LoaderOverrides::default();
     let strict_config = cli.strict_config;
     let raw_overrides = cli.config_overrides.raw_overrides.clone();
@@ -240,54 +230,10 @@ pub(super) async fn start_app_server_for_session_command(
     let cli_kv_overrides = overrides_cli
         .parse_overrides()
         .map_err(|err| eyre!("failed to parse -c overrides: {err}"))?;
-    let mut launch_loader_overrides = loader_overrides.clone();
-    if let Some(profile_v2) = cli.config_profile_v2.as_ref() {
-        launch_loader_overrides.user_config_path = Some(resolve_profile_v2_config_path(
-            codex_home.as_path(),
-            profile_v2,
-        ));
-        launch_loader_overrides.user_config_profile = Some(profile_v2.clone());
-    }
 
-    if let Some(endpoint) = explicit_remote_endpoint {
-        // Validate config before connecting, but leave authentication and execution
-        // to the selected server even when this caller has workload identity set.
-        launch_loader_overrides.ignore_login_requirements = true;
-        ConfigBuilder::default()
-            .codex_home(codex_home)
-            .cli_overrides(cli_kv_overrides)
-            .loader_overrides(launch_loader_overrides)
-            .strict_config(strict_config)
-            .build()
-            .await
-            .wrap_err("failed to load config.toml")?;
-        return Ok(AppServerSession::new(
-            crate::backend_id::BackendId::new(),
-            super::connect_remote_app_server(endpoint).await?,
-            ThreadParamsMode::Remote,
-        )
-        .with_remote_cwd_override(cli.cwd.clone()));
-    }
-
-    let workload_identity_selected = codex_login::is_workload_identity_selected();
-    let reuse_implicit_local_daemon = false;
-    let _ = workload_identity_selected;
-    let default_daemon = if explicit_remote_endpoint.is_none() && reuse_implicit_local_daemon {
-        super::maybe_probe_default_daemon_socket(codex_home.as_path()).await
-    } else {
-        None
-    };
-    let mut app_server_target = super::app_server_target_for_launch(
-        explicit_remote_endpoint,
-        default_daemon,
-        reuse_implicit_local_daemon,
-        workload_identity_selected,
-        std::env::var_os(codex_exec_server::CODEX_EXEC_SERVER_URL_ENV_VAR).as_deref(),
-    )?;
-    let remote_cwd_override = cli
-        .cwd
-        .clone()
-        .filter(|_| app_server_target.uses_remote_workspace());
+    let app_server_target = crate::AppServerTarget::Embedded;
+    // Local patch: sessions are never remote, so there is no remote cwd override.
+    let remote_cwd_override = None;
 
     let local_runtime_paths = ExecServerRuntimeOptions::from_optional_paths(
         arg0_paths.codex_self_exe.clone(),
@@ -375,11 +321,10 @@ pub(super) async fn start_app_server_for_session_command(
             )
             .wrap_err("failed to initialize environment manager")?,
     );
-    let mut state_db = super::init_state_db_for_app_server_target(&config, &app_server_target)
+    let state_db = super::init_state_db_for_app_server(&config)
         .await
         .wrap_err("failed to initialize state database")?;
     let app_server = super::start_app_server(
-        &mut app_server_target,
         arg0_paths,
         config,
         cli_kv_overrides,
@@ -388,7 +333,7 @@ pub(super) async fn start_app_server_for_session_command(
         cloud_config_bundle,
         codex_feedback::CodexFeedback::new(),
         /*log_db*/ None,
-        &mut state_db,
+        state_db,
         environment_manager,
         embedded_network_policy,
     )

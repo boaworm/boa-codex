@@ -30,6 +30,13 @@ pub(super) struct Reconnected {
     archived_thread: Option<ThreadId>,
 }
 
+/// Local patch: the app-server always runs in this process, so there is no connection to replace.
+async fn connect_replacement(
+    _target: &AppServerTarget,
+) -> Result<codex_app_server_client::AppServerClient> {
+    color_eyre::eyre::bail!("in-process sessions have no connection to restore");
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "retain logical ownership across connection replacement"
@@ -73,7 +80,7 @@ pub(super) async fn reconnect(
         let attempt = async {
             tokio::time::sleep(Duration::from_secs(delay)).await;
             stage = "connecting to the server";
-            let client = crate::app_server_connection::connect(&target).await?;
+            let client = connect_replacement(&target).await?;
             let mut session = AppServerSession::new(backend_id, client, mode)
                 .with_local_codex_home(&config.codex_home)
                 .with_remote_cwd_override(remote_cwd.clone())
@@ -687,7 +694,6 @@ impl App {
             self.chat_widget.maybe_send_next_queued_input();
         }
         let connected_notice_key = crate::status::remote_connection::server_version_notice_key(
-            &self.app_server_target,
             app_server.server_codex_home(),
             client_version,
             app_server.server_version(),
@@ -703,8 +709,6 @@ impl App {
         }
         if let Some((notice, key)) = crate::status::remote_connection::pending_server_version_notice(
             &self.local_settings.tui,
-            &self.app_server_target,
-            self.config.features.enabled(Feature::DaemonUpdates),
             app_server.server_codex_home(),
             client_version,
             app_server.server_version(),

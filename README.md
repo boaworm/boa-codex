@@ -155,10 +155,15 @@ The rules that come with deleting upstream's built-in providers:
 - Upstream picked the first-party, Amazon Bedrock and Google Cloud Vertex AI code paths by
   the provider **display name**, so a block named `OpenAI`, `Amazon Bedrock`,
   `Amazon Bedrock Runtime` or `Google Cloud Vertex AI` was one config block away from
-  `api.openai.com`, AWS SigV4 or Vertex. Those four names are rejected in
-  `[model_providers.<id>].name` and as a `boa-config.json` endpoint name.
-- `provider.aws` is rejected on every provider: SigV4 only ever drove the Bedrock
-  providers.
+  `api.openai.com`, AWS SigV4 or Vertex. Those four names are still rejected in
+  `[model_providers.<id>].name` and as a `boa-config.json` endpoint name, and they stay
+  rejected now that the Bedrock and Vertex stacks are deleted, so an old config cannot
+  start looking like a working provider.
+- The Amazon Bedrock and Vertex AI stacks are deleted: no AWS SigV4, no `gcloud`, no
+  Bedrock/GCP sign-in. `[model_providers.<id>].aws` and the Vertex `project_id`,
+  `location` and `credential_file` keys are no longer read. A config that still carries
+  them loads with a startup warning listing the ignored settings; with `--strict-config`
+  they become an `unknown configuration field` error.
 - `openai_base_url` no longer routes inference; it is still read for the credential
   broker.
 - `model_catalog_url` on a `[model_providers.<id>]` block points the model catalog at that

@@ -1,11 +1,9 @@
 //! Formats connection metadata and notices, preserving unavailable server versions as absent.
 
 use crate::AppServerTarget;
-use crate::RemoteAppServerEndpoint;
 use crate::update_versions::ServerVersionNoticeKind;
 use sha2::Digest;
 use sha2::Sha256;
-use url::Url;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RemoteConnectionStatus {
@@ -18,35 +16,15 @@ pub(crate) struct RemoteConnectionStatus {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ServerVersionNotice {
     pub(crate) message: String,
-    pub(crate) offer_update: bool,
 }
 
+/// Local patch: the app-server always runs in this process, so there is no out-of-process
+/// connection to describe.
 pub(crate) fn remote_connection_status_value(
-    app_server_target: &AppServerTarget,
-    server_version: Option<&str>,
+    _app_server_target: &AppServerTarget,
+    _server_version: Option<&str>,
 ) -> Option<RemoteConnectionStatus> {
-    let address = match app_server_target {
-        AppServerTarget::Embedded => return None,
-        AppServerTarget::LocalDaemon { endpoint, .. } | AppServerTarget::Remote { endpoint } => {
-            match endpoint {
-                RemoteAppServerEndpoint::WebSocket { websocket_url, .. } => {
-                    sanitized_websocket_url(websocket_url)
-                        .map(|url| url.to_string())
-                        .unwrap_or_else(|| "<invalid websocket URL>".to_string())
-                }
-                RemoteAppServerEndpoint::UnixSocket { socket_path } => {
-                    format!("unix://{}", socket_path.display())
-                }
-            }
-        }
-    };
-    let version = server_version.map(|version| format!("v{version}"));
-    Some(RemoteConnectionStatus {
-        address,
-        version,
-        is_local_daemon: matches!(app_server_target, AppServerTarget::LocalDaemon { .. }),
-        is_managed_daemon: false,
-    })
+    None
 }
 
 pub(crate) fn server_version_notice(client: &str, server: Option<&str>) -> Option<String> {
@@ -79,7 +57,6 @@ fn hash_identity_part(hasher: &mut Sha256, tag: &[u8], value: &[u8]) {
 }
 
 pub(crate) fn server_version_notice_key(
-    target: &AppServerTarget,
     server_home: Option<&str>,
     client: &str,
     server: Option<&str>,
@@ -87,150 +64,37 @@ pub(crate) fn server_version_notice_key(
     let server = server?;
     server_version_notice(client, Some(server))?;
     let mut hasher = Sha256::new();
-    let endpoint = match target {
-        AppServerTarget::Embedded => None,
-        AppServerTarget::LocalDaemon { endpoint, .. } | AppServerTarget::Remote { endpoint } => {
-            Some(endpoint)
-        }
-    };
     if let Some(server_home) = server_home {
         hash_identity_part(&mut hasher, b"server-home:", server_home.as_bytes());
     }
-    match endpoint {
-        Some(RemoteAppServerEndpoint::UnixSocket { socket_path }) => {
-            hash_identity_part(
-                &mut hasher,
-                b"unix:",
-                socket_path.as_path().as_os_str().as_encoded_bytes(),
-            );
-        }
-        Some(RemoteAppServerEndpoint::WebSocket { websocket_url, .. }) => {
-            if let Ok(mut url) = Url::parse(websocket_url) {
-                let routing = url
-                    .query_pairs()
-                    .filter(|(name, _)| {
-                        matches!(
-                            name.to_ascii_lowercase().as_str(),
-                            "workspace"
-                                | "project"
-                                | "tenant"
-                                | "environment"
-                                | "namespace"
-                                | "organization"
-                                | "org"
-                                | "account"
-                                | "route"
-                                | "instance"
-                                | "region"
-                                | "deployment"
-                                | "cluster"
-                        )
-                    })
-                    .map(|(name, value)| (name.into_owned(), value.into_owned()))
-                    .collect::<Vec<_>>();
-                let _ = url.set_username("");
-                let _ = url.set_password(None);
-                url.set_query(None);
-                url.set_fragment(None);
-                if !routing.is_empty() {
-                    url.query_pairs_mut().extend_pairs(routing);
-                }
-                hash_identity_part(&mut hasher, b"websocket:", url.as_str().as_bytes());
-            }
-        }
-        None => hash_identity_part(&mut hasher, b"embedded:", b""),
-    }
+    hash_identity_part(&mut hasher, b"embedded:", b"");
     Some(format!("{:x}:{client}-{server}", hasher.finalize()))
 }
 
 pub(crate) fn pending_server_version_notice(
     settings: &codex_config::types::Tui,
-    target: &AppServerTarget,
-    daemon_updates_allowed: bool,
     server_home: Option<&str>,
     client: &str,
     server: Option<&str>,
     last_shown: Option<&str>,
 ) -> Option<(ServerVersionNotice, String)> {
     let message = server_version_notice_for_tui(settings, client, server)?;
-    let notice = ServerVersionNotice {
-        message,
-        offer_update: daemon_updates_allowed
-            && matches!(target, AppServerTarget::LocalDaemon { .. }),
-    };
-    let key = server_version_notice_key(target, server_home, client, server)?;
+    let notice = ServerVersionNotice { message };
+    let key = server_version_notice_key(server_home, client, server)?;
     (last_shown != Some(key.as_str())).then_some((notice, key))
-}
-
-pub(crate) fn sanitized_websocket_url(raw: &str) -> Option<Url> {
-    let mut url = Url::parse(raw).ok()?;
-    let _ = url.set_username("");
-    let _ = url.set_password(None);
-    url.set_query(None);
-    url.set_fragment(None);
-    Some(url)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use codex_utils_absolute_path::AbsolutePathBuf;
     use pretty_assertions::assert_eq;
 
     #[test]
-    fn remote_connection_status_value_formats_display_value() -> color_eyre::Result<()> {
+    fn embedded_sessions_have_no_connection_status() {
         assert_eq!(
             remote_connection_status_value(&AppServerTarget::Embedded, Some("1.2.3")),
             None
         );
-
-        let websocket_target = AppServerTarget::Remote {
-            endpoint: RemoteAppServerEndpoint::WebSocket {
-                websocket_url: "ws://user:secret@127.0.0.1:4500/?token=abc#frag".to_string(),
-                auth_token: Some("abc".to_string()),
-            },
-        };
-        assert_eq!(
-            remote_connection_status_value(&websocket_target, Some("1.2.3")),
-            Some(RemoteConnectionStatus {
-                address: "ws://127.0.0.1:4500/".to_string(),
-                version: Some("v1.2.3".to_string()),
-                is_local_daemon: false,
-                is_managed_daemon: false,
-            })
-        );
-
-        let socket_path = AbsolutePathBuf::relative_to_current_dir("codex.sock")?;
-        let daemon_target = AppServerTarget::LocalDaemon {
-            allow_embedded_fallback: true,
-            endpoint: RemoteAppServerEndpoint::UnixSocket {
-                socket_path: socket_path.clone(),
-            },
-        };
-        assert_eq!(
-            remote_connection_status_value(&daemon_target, /*server_version*/ None),
-            Some(RemoteConnectionStatus {
-                address: format!("unix://{}", socket_path.display()),
-                version: None,
-                is_local_daemon: true,
-                is_managed_daemon: false,
-            })
-        );
-        let remote_socket_target = AppServerTarget::Remote {
-            endpoint: RemoteAppServerEndpoint::UnixSocket {
-                socket_path: socket_path.clone(),
-            },
-        };
-        assert_eq!(
-            remote_connection_status_value(&remote_socket_target, Some("1.2.3")),
-            Some(RemoteConnectionStatus {
-                address: format!("unix://{}", socket_path.display()),
-                version: Some("v1.2.3".to_string()),
-                is_local_daemon: false,
-                is_managed_daemon: false,
-            })
-        );
-        Ok(())
     }
 
     #[test]
@@ -262,73 +126,10 @@ mod tests {
     }
 
     #[test]
-    fn update_command_is_only_suggested_for_implicit_local_daemon() -> color_eyre::Result<()> {
-        let endpoint = RemoteAppServerEndpoint::UnixSocket {
-            socket_path: AbsolutePathBuf::relative_to_current_dir("codex.sock")?,
-        };
-        let local = AppServerTarget::LocalDaemon {
-            allow_embedded_fallback: true,
-            endpoint: endpoint.clone(),
-        };
-        let remote = AppServerTarget::Remote { endpoint };
-        let settings = codex_config::types::Tui {
-            show_server_version_notice: true,
-            ..Default::default()
-        };
-        let notice = |target| {
-            pending_server_version_notice(
-                &settings,
-                target,
-                /*daemon_updates_allowed*/ true,
-                /*server_home*/ None,
-                "0.153.0-alpha.10.1",
-                Some("0.153.0-alpha.9.2"),
-                /*last_shown*/ None,
-            )
-            .map(|(notice, _)| notice)
-        };
-        let remote_notice =
-            server_version_notice("0.153.0-alpha.10.1", Some("0.153.0-alpha.9.2")).unwrap();
-        assert_eq!(
-            notice(&remote),
-            Some(ServerVersionNotice {
-                message: remote_notice.clone(),
-                offer_update: false,
-            })
-        );
-        assert_eq!(
-            notice(&local),
-            Some(ServerVersionNotice {
-                message: remote_notice,
-                offer_update: true,
-            })
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn notice_key_identifies_socket_and_server_home_across_connection_modes() -> anyhow::Result<()>
-    {
-        let socket = |path| -> anyhow::Result<RemoteAppServerEndpoint> {
-            Ok(RemoteAppServerEndpoint::UnixSocket {
-                socket_path: AbsolutePathBuf::from_absolute_path(path)?,
-            })
-        };
-        let local = AppServerTarget::LocalDaemon {
-            allow_embedded_fallback: true,
-            endpoint: socket("/c")?,
-        };
-        let remote = AppServerTarget::Remote {
-            endpoint: socket("/c")?,
-        };
-        let key = |target: &AppServerTarget, server_home| {
-            server_version_notice_key(target, server_home, "0.153.0", Some("0.152.0"))
-        };
-        assert_eq!(key(&local, Some("/a")), key(&remote, Some("/a")));
-        let other = AppServerTarget::Remote {
-            endpoint: socket("/bunix:/c")?,
-        };
-        assert_ne!(key(&remote, Some("/aunix:/b")), key(&other, Some("/a")));
-        Ok(())
+    fn notice_key_identifies_server_home() {
+        let key = |server_home| server_version_notice_key(server_home, "0.153.0", Some("0.152.0"));
+        assert_eq!(key(Some("/a")), key(Some("/a")));
+        assert_ne!(key(Some("/a")), key(Some("/b")));
+        assert_ne!(key(Some("/aunix:/b")), key(Some("/a")));
     }
 }

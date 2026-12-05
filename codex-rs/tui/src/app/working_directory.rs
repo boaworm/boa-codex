@@ -262,8 +262,6 @@ impl App {
         if config.active_project.trust_level.is_none() {
             if let Some(message) = check_background_terminals(
                 app_server,
-                &self.app_server_target,
-                &self.config.features,
                 tracked_ids.iter().copied(),
             )
             .await
@@ -443,14 +441,7 @@ impl App {
                 }
             }
         }
-        if let Some(message) = check_background_terminals(
-            app_server,
-            &self.app_server_target,
-            &self.config.features,
-            tracked_ids,
-        )
-        .await
-        {
+        if let Some(message) = check_background_terminals(app_server, tracked_ids).await {
             return self.working_directory_error(message);
         }
         has_rollout |= rollout.as_deref().is_some_and(rollout_path_is_resumable);

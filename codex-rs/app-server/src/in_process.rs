@@ -181,7 +181,7 @@ pub struct InProcessStartArgs {
     pub channel_capacity: usize,
 }
 
-pub use codex_app_server_remote_client::InProcessServerEvent;
+pub use codex_app_server_transport::InProcessServerEvent;
 
 /// Internal message sent from [`InProcessClientHandle`] methods to the runtime task.
 ///

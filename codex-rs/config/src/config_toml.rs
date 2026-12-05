@@ -994,23 +994,15 @@ pub fn validate_model_providers(
 ) -> Result<(), String> {
     validate_reserved_model_provider_ids(model_providers)?;
     for (key, provider) in model_providers {
-        // Local patch (M1.10 item 6): the provider display name is what `is_openai()`,
-        // `is_amazon_bedrock()` and `is_gcp()` switch on, so a custom provider may not borrow
-        // one of those names — otherwise the AWS/Vertex/first-party stacks stay one config
-        // block away even with the built-in entries deleted.
+        // Local patch (M1.10 item 6): the provider display name is what `is_openai()` switches
+        // on, and that check survived the Bedrock/Vertex deletion, so a custom provider may not
+        // borrow a reserved name — otherwise the first-party stack stays one config block away
+        // even with the built-in entries deleted.
         if codex_model_provider_info::is_reserved_provider_name(&provider.name) {
             return Err(format!(
                 "model_providers.{key}: provider name `{name}` is reserved for a removed \
 built-in provider and selects its code path; choose a different name",
                 name = provider.name
-            ));
-        }
-        // Local patch (M1.10 item 6): AWS SigV4 only ever drove the removed Bedrock providers.
-        // Reject it on a custom provider until the Bedrock stack itself is deleted (C7).
-        if provider.aws.is_some() {
-            return Err(format!(
-                "model_providers.{key}: provider aws is no longer supported; it only worked for \
-the removed `{AMAZON_BEDROCK_PROVIDER_ID}` and `{AMAZON_BEDROCK_RUNTIME_PROVIDER_ID}` providers"
             ));
         }
         if provider.name.trim().is_empty() {

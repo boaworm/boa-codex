@@ -1312,61 +1312,6 @@ impl App {
                 }
                 return Ok(self.handle_exit_mode(app_server, mode).await);
             }
-            AppEvent::RunningTaskExit { action, thread_id } => match action {
-                RunningTaskExitAction::RunInBackground => {
-                    return Ok(self.handle_exit_mode(app_server, ExitMode::Immediate).await);
-                }
-                RunningTaskExitAction::CancelTask => {
-                    if self.chat_widget.thread_id() == Some(thread_id)
-                        && self.chat_widget.is_agent_turn_running()
-                        && self.chat_widget.submit_op(AppCommand::interrupt())
-                    {
-                        self.chat_widget.pause_active_goal_for_interrupt();
-                    } else if self.side_threads.contains_key(&thread_id)
-                        && let Err(error) = self
-                            .try_submit_active_thread_op_via_app_server(
-                                app_server,
-                                thread_id,
-                                &AppCommand::interrupt(),
-                            )
-                            .await
-                    {
-                        self.chat_widget
-                            .add_error_message(format!("Failed to interrupt task: {error}"));
-                    }
-                }
-                RunningTaskExitAction::Exit => {
-                    if self.chat_widget.thread_id() == Some(thread_id)
-                        && self.chat_widget.is_active_goal_turn_running()
-                        && let Err(error) = app_server
-                            .thread_goal_set(
-                                thread_id,
-                                /*objective*/ None,
-                                Some(codex_app_server_protocol::ThreadGoalStatus::Paused),
-                                /*token_budget*/ None,
-                            )
-                            .await
-                    {
-                        self.chat_widget
-                            .add_error_message(format!("Failed to pause task goal: {error}"));
-                        return Ok(AppRunControl::Continue);
-                    }
-                    let turn_id = self
-                        .active_turn_id_for_thread(thread_id)
-                        .await
-                        .unwrap_or_default();
-                    match app_server.turn_interrupt(thread_id, turn_id).await {
-                        Ok(()) => {
-                            self.app_event_tx
-                                .send(AppEvent::Exit(ExitMode::ShutdownAfterInterrupt));
-                        }
-                        Err(error) => {
-                            self.chat_widget
-                                .add_error_message(format!("Failed to interrupt task: {error}"));
-                        }
-                    }
-                }
-            },
             AppEvent::Logout => match app_server.logout_account().await {
                 Ok(()) => {
                     self.show_shutdown_feedback(tui)?;
@@ -3965,7 +3910,7 @@ impl App {
 
     async fn apply_keymap_capture(
         &mut self,
-        app_server: &mut AppServerSession,
+        _app_server: &mut AppServerSession,
         context: String,
         action: String,
         key: String,
@@ -4018,40 +3963,14 @@ impl App {
             }
         };
 
-        let save = if matches!(self.app_server_target, AppServerTarget::LocalDaemon { .. }) {
-            // Let the daemon validate shared config before writing: older daemons may
-            // not understand bindings introduced by this TUI, including new defaults.
-            app_server
-                .request_handle()
-                .request_typed::<codex_app_server_protocol::ConfigWriteResponse>(
-                    codex_app_server_protocol::ClientRequest::ConfigValueWrite {
-                        request_id: app_server.next_request_id(),
-                        params: codex_app_server_protocol::ConfigValueWriteParams {
-                            key_path: format!("tui.keymap.{context}.{action}"),
-                            value: match bindings.as_slice() {
-                                [binding] => serde_json::json!(binding),
-                                bindings => serde_json::json!(bindings),
-                            },
-                            merge_strategy: codex_app_server_protocol::MergeStrategy::Replace,
-                            file_path: Some(
-                                self.local_settings.user_config_path.display().to_string(),
-                            ),
-                            expected_version: None,
-                        },
-                    },
-                )
-                .await
-                .map(|_| ())
-                .map_err(anyhow::Error::new)
-        } else {
-            let edit = crate::legacy_core::config::edit::keymap_bindings_edit(
-                &context, &action, &bindings,
-            );
-            ConfigEditsBuilder::for_config_path(self.local_settings.user_config_path.as_path())
-                .with_edits([edit])
-                .apply()
-                .await
-        };
+        let edit =
+            crate::legacy_core::config::edit::keymap_bindings_edit(&context, &action, &bindings);
+        let save = ConfigEditsBuilder::for_config_path(
+            self.local_settings.user_config_path.as_path(),
+        )
+        .with_edits([edit])
+        .apply()
+        .await;
         match save {
             Ok(()) => {
                 self.cancel_pending_key_chord();

@@ -1,9 +1,9 @@
 //! Onboarding screen orchestration and top-level keyboard routing.
 //!
-//! The onboarding flow is a small state machine over visible steps
-//! (welcome/auth/trust/GovCloud). This module decides which step receives key/paste
-//! events and enforces flow-level safety rules that cut across individual step
-//! widgets. Folder-entry consent reuses this same event loop for startup and in-app navigation.
+//! The onboarding flow is a small state machine over its visible steps. This module decides
+//! which step receives key/paste events and enforces flow-level safety rules that cut across
+//! individual step widgets. Folder-entry consent reuses this same event loop for startup and
+//! in-app navigation.
 //!
 //! In particular, onboarding quit handling has a text-entry guard for API-key
 //! input: the printable `q` quit key is treated as text input while the user is

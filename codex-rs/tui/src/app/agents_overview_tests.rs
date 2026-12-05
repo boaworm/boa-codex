@@ -1,5 +1,3 @@
-#[path = "agents_overview_discovery_tests.rs"]
-mod discovery;
 
 use crate::app::app_server_requests::BufferedServerRequest;
 #[path = "agent_center_tests.rs"]
@@ -633,12 +631,6 @@ async fn shared_overview_seeds_once_and_retains_locally_resumed_history() -> Res
         codex_protocol::protocol::SessionSource::Cli,
     )
     .expect("materialize unindexed session");
-    app.app_server_target = AppServerTarget::LocalDaemon {
-        allow_embedded_fallback: true,
-        endpoint: crate::RemoteAppServerEndpoint::UnixSocket {
-            socket_path: test_path_buf("/tmp/unused.sock").abs(),
-        },
-    };
     let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
     app.app_event_tx = crate::app_event_sender::AppEventSender::new(event_tx);
     app.backend_registry.connect(&app_server);
@@ -2965,10 +2957,6 @@ async fn command_center_attach_conflict_opens_read_only_and_retries() -> Result<
         .thread_read(thread_id, /*include_turns*/ false)
         .await?;
     let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
-    app.app_server_target = AppServerTarget::LocalDaemon {
-        allow_embedded_fallback: true,
-        endpoint: crate::resolve_remote_addr("ws://127.0.0.1:4500")?,
-    };
     app.chat_widget.remote_connection =
         crate::status::remote_connection::remote_connection_status_value(
             &app.app_server_target,
@@ -3365,10 +3353,6 @@ async fn overview_fork_keeps_idle_source_input_queued() -> Result<()> {
             }
         }
         // Failed reattachment can leave the source displayed as a saved replay.
-        app.app_server_target = AppServerTarget::LocalDaemon {
-            allow_embedded_fallback: true,
-            endpoint: crate::resolve_remote_addr("ws://127.0.0.1:4500")?,
-        };
         app.ensure_thread_channel(source).mark_replay_only();
         let RequestId::Integer(request) = server.next_request_id() else {
             panic!("integer request ID")

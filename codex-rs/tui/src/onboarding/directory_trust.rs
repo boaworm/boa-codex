@@ -16,16 +16,11 @@ use crate::onboarding::trust_directory::TrustDirectorySelection;
 use crate::onboarding::trust_directory::TrustDirectoryWidget;
 use crate::startup_draft::StartupDraftPump;
 use crate::tui::Tui;
-use codex_app_server_protocol::ClientRequest;
-use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::Thread;
-use codex_app_server_protocol::ThreadReadParams;
-use codex_app_server_protocol::ThreadReadResponse;
 use codex_protocol::config_types::TrustLevel;
 use color_eyre::eyre::Result;
 use std::collections::VecDeque;
 use std::path::Path;
-use uuid::Uuid;
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct DirectoryTrustOptions<'a> {
@@ -48,16 +43,7 @@ pub(crate) async fn check_directory_trust(
     } = options;
     let connected = !matches!(target, AppServerTarget::Embedded);
     let mut consent = OnboardingResult::default();
-    // Another client can load the saved task while consent is pending. Check both folders.
-    let saved_cwd = resumed_thread
-        .filter(|thread| {
-            matches!(target, AppServerTarget::LocalDaemon { .. }) && thread.cwd.as_path() != cwd
-        })
-        .map(|thread| thread.cwd.as_path());
-    let mut pending_cwds: VecDeque<_> = std::iter::once(cwd)
-        .chain(saved_cwd)
-        .map(Path::to_path_buf)
-        .collect();
+    let mut pending_cwds: VecDeque<_> = std::iter::once(cwd).map(Path::to_path_buf).collect();
     let mut checked_cwds = Vec::new();
     while let Some(cwd) = pending_cwds.pop_front() {
         if checked_cwds.contains(&cwd) {
@@ -127,25 +113,6 @@ pub(crate) async fn check_directory_trust(
             return Ok(result);
         }
         consent.directory_trust_persisted |= result.directory_trust_persisted;
-        if matches!(target, AppServerTarget::LocalDaemon { .. })
-            && let Some(thread) = resumed_thread
-        {
-            // Another client may have reopened this task in a different folder during consent.
-            let request_handle = app_server.request_handle();
-            let recheck = request_handle.request_typed(ClientRequest::ThreadRead {
-                request_id: RequestId::String(format!("tui-trust-recheck-{}", Uuid::new_v4())),
-                params: ThreadReadParams {
-                    thread_id: thread.id.clone(),
-                    include_turns: false,
-                },
-            });
-            let latest: ThreadReadResponse = if let Some(draft) = startup_draft.as_deref_mut() {
-                draft.run_until(tui, recheck).await??
-            } else {
-                recheck.await?
-            };
-            pending_cwds.push_back(latest.thread.cwd.to_path_buf());
-        }
     }
     Ok(consent)
 }

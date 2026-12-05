@@ -99,7 +99,6 @@ pub async fn start_stdio_connection(
         .send(TransportEvent::ConnectionOpened {
             connection_id,
             origin: ConnectionOrigin::Stdio,
-            auth: None,
             writer: writer_tx,
             disconnect_sender: None,
         })

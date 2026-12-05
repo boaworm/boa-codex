@@ -22,7 +22,6 @@ fn tui_startup_future_stays_bounded() {
         Cli::parse_from(["codex"]),
         Arg0DispatchPaths::default(),
         LoaderOverrides::default(),
-        /*explicit_remote_endpoint*/ None,
     );
     let size = std::mem::size_of_val(&future);
 
@@ -207,7 +206,7 @@ async fn startup_services_use_final_cloud_managed_http_policy() -> color_eyre::R
 pub(crate) async fn start_test_embedded_app_server(
     config: Config,
 ) -> color_eyre::Result<InProcessAppServerClient> {
-    let state_db = init_state_db_for_app_server_target(&config, &AppServerTarget::Embedded).await?;
+    let state_db = init_state_db_for_app_server(&config).await?;
     start_embedded_app_server(
         Arg0DispatchPaths::default(),
         config,
@@ -247,11 +246,10 @@ async fn startup_resume_rejects_guardian_thread() -> color_eyre::Result<()> {
     meta["payload"]["parent_thread_id"] = serde_json::json!("00000000-0000-0000-0000-000000000001");
     std::fs::write(&rollout_path, format!("{meta}\n{history}"))?;
 
-    let state_db = init_state_db_for_app_server_target(&config, &AppServerTarget::Embedded).await?;
+    let state_db = init_state_db_for_app_server(&config).await?;
     let mut app_server = start_app_server_for_picker(
         crate::backend_id::BackendId::new(),
         &config,
-        &AppServerTarget::Embedded,
         Vec::new(),
         LoaderOverrides::without_managed_config_for_tests(),
         state_db,
@@ -316,7 +314,7 @@ async fn startup_resume_and_fork_use_configured_or_explicit_cwd() -> color_eyre:
             .join("sessions/2025/01/05")
             .join(format!("rollout-{filename_timestamp}-{thread_id}.jsonl"));
         let state_db =
-            init_state_db_for_app_server_target(&config, &AppServerTarget::Embedded).await?;
+            init_state_db_for_app_server(&config).await?;
         let target_session = resume_picker::SessionTarget {
             backend_id,
             path: Some(rollout_path),
@@ -366,7 +364,6 @@ async fn startup_resume_and_fork_use_configured_or_explicit_cwd() -> color_eyre:
         let mut app_server = start_app_server_for_picker(
             crate::backend_id::BackendId::new(),
             &final_config,
-            &AppServerTarget::Embedded,
             Vec::new(),
             LoaderOverrides::without_managed_config_for_tests(),
             state_db,
@@ -544,168 +541,6 @@ fn session_target_display_label_falls_back_to_thread_id() {
     };
 
     assert_eq!(target.display_label(), format!("thread {thread_id}"));
-}
-
-#[tokio::test]
-async fn default_daemon_auto_connect_skips_missing_socket() -> color_eyre::Result<()> {
-    let codex_home = TempDir::new()?;
-    assert!(
-        maybe_probe_default_daemon_socket(codex_home.path())
-            .await
-            .is_none()
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn default_daemon_auto_connect_probes_socket_only() -> color_eyre::Result<()> {
-    let codex_home = TempDir::new()?;
-    let socket_path = codex_app_server_client::app_server_control_socket_path(codex_home.path())?;
-    codex_uds::prepare_private_socket_directory(
-        socket_path.as_path().parent().expect("socket parent"),
-    )
-    .await?;
-    let _listener = codex_uds::UnixListener::bind(socket_path.as_path()).await?;
-
-    let expected = Some(socket_path);
-    assert_eq!(
-        maybe_probe_default_daemon_socket(codex_home.path()).await,
-        expected
-    );
-    Ok(())
-}
-
-#[test]
-fn app_server_target_for_launch_uses_local_daemon_for_default_socket() -> color_eyre::Result<()> {
-    let socket_path = AbsolutePathBuf::relative_to_current_dir("codex.sock")?;
-    let endpoint = RemoteAppServerEndpoint::UnixSocket {
-        socket_path: socket_path.clone(),
-    };
-    for explicit in [false, true] {
-        let target = app_server_target_for_launch(
-            explicit.then_some(endpoint.clone()),
-            Some(socket_path.clone()),
-            /*can_reuse_implicit_local_daemon*/ !explicit,
-            /*workload_identity_selected*/ false,
-            /*exec_server_url*/ None,
-        )?;
-        assert_eq!(
-            target,
-            AppServerTarget::LocalDaemon {
-                allow_embedded_fallback: !explicit,
-                endpoint: endpoint.clone(),
-            }
-        );
-        assert!(!target.uses_remote_workspace());
-        assert_eq!(target.thread_params_mode(), ThreadParamsMode::Embedded);
-    }
-    Ok(())
-}
-
-#[test]
-fn app_server_target_for_launch_preserves_executor_selection() -> color_eyre::Result<()> {
-    let socket_path = AbsolutePathBuf::relative_to_current_dir("codex.sock")?;
-    for executor in ["none", "ws://127.0.0.1:4501"] {
-        assert_eq!(
-            app_server_target_for_launch(
-                /*explicit_remote_endpoint*/ None,
-                Some(socket_path.clone()),
-                /*can_reuse_implicit_local_daemon*/ true,
-                /*workload_identity_selected*/ false,
-                Some(std::ffi::OsStr::new(executor)),
-            )?,
-            AppServerTarget::Embedded,
-        );
-    }
-    Ok(())
-}
-
-#[test]
-fn app_server_target_for_launch_prefers_explicit_remote_endpoint() -> color_eyre::Result<()> {
-    let explicit_endpoint = RemoteAppServerEndpoint::UnixSocket {
-        socket_path: AbsolutePathBuf::relative_to_current_dir("explicit.sock")?,
-    };
-    let target = app_server_target_for_launch(
-        Some(explicit_endpoint.clone()),
-        Some(AbsolutePathBuf::relative_to_current_dir("default.sock")?),
-        /*can_reuse_implicit_local_daemon*/ false,
-        /*workload_identity_selected*/ false,
-        Some(std::ffi::OsStr::new("none")),
-    )?;
-
-    assert_eq!(
-        target,
-        AppServerTarget::Remote {
-            endpoint: explicit_endpoint,
-        }
-    );
-    assert!(target.uses_remote_workspace());
-    assert_eq!(target.thread_params_mode(), ThreadParamsMode::Remote);
-    Ok(())
-}
-
-#[test]
-fn app_server_target_for_launch_skips_local_daemon_when_launch_config_is_not_replayable()
--> color_eyre::Result<()> {
-    let socket_path = AbsolutePathBuf::relative_to_current_dir("codex.sock")?;
-    let target = app_server_target_for_launch(
-        /*explicit_remote_endpoint*/ None,
-        Some(socket_path),
-        /*can_reuse_implicit_local_daemon*/ false,
-        /*workload_identity_selected*/ false,
-        /*exec_server_url*/ None,
-    )?;
-
-    assert_eq!(target, AppServerTarget::Embedded);
-    Ok(())
-}
-
-#[test]
-fn workload_identity_requires_an_embedded_app_server() -> color_eyre::Result<()> {
-    let default_socket = AbsolutePathBuf::relative_to_current_dir("default.sock")?;
-    assert_eq!(
-        app_server_target_for_launch(
-            /*explicit_remote_endpoint*/ None,
-            Some(default_socket),
-            /*can_reuse_implicit_local_daemon*/ true,
-            /*workload_identity_selected*/ true,
-            /*exec_server_url*/ None,
-        )?,
-        AppServerTarget::Embedded
-    );
-
-    let explicit_endpoint = RemoteAppServerEndpoint::UnixSocket {
-        socket_path: AbsolutePathBuf::relative_to_current_dir("explicit.sock")?,
-    };
-    let error = app_server_target_for_launch(
-        Some(explicit_endpoint),
-        /*default_daemon_socket*/ None,
-        /*can_reuse_implicit_local_daemon*/ false,
-        /*workload_identity_selected*/ true,
-        /*exec_server_url*/ None,
-    )
-    .expect_err("remote hosts must own workload identity");
-    assert_eq!(
-        error.to_string(),
-        "workload identity must be configured on the remote app-server host"
-    );
-    Ok(())
-}
-
-#[test]
-fn should_load_configured_environments_for_local_daemon() -> color_eyre::Result<()> {
-    let target = AppServerTarget::LocalDaemon {
-        allow_embedded_fallback: true,
-        endpoint: RemoteAppServerEndpoint::UnixSocket {
-            socket_path: AbsolutePathBuf::relative_to_current_dir("codex.sock")?,
-        },
-    };
-
-    assert!(should_load_configured_environments(
-        &LoaderOverrides::default(),
-        &target,
-    ));
-    Ok(())
 }
 
 #[tokio::test]
@@ -1007,64 +842,9 @@ async fn latest_session_lookup_falls_back_for_rollout_missing_from_state_db()
 }
 
 #[tokio::test]
-async fn config_cwd_for_app_server_target_omits_cwd_for_remote_sessions() -> std::io::Result<()> {
-    let remote_only_cwd = if false {
-        Path::new(r"C:\definitely\not\local\to\this\test")
-    } else {
-        Path::new("/definitely/not/local/to/this/test")
-    };
-    let target = AppServerTarget::Remote {
-        endpoint: RemoteAppServerEndpoint::UnixSocket {
-            socket_path: AbsolutePathBuf::relative_to_current_dir("codex.sock")?,
-        },
-    };
-    let environment_manager = EnvironmentManager::default_for_tests();
-
-    let config_cwd = config_cwd_for_app_server_target(
-        Some(remote_only_cwd),
-        &target,
-        environment_manager
-            .default_environment()
-            .is_some_and(|environment| environment.is_remote()),
-    )?;
-
-    assert_eq!(config_cwd, None);
-    Ok(())
-}
-
-#[tokio::test]
 async fn config_cwd_for_app_server_target_canonicalizes_embedded_cli_cwd() -> std::io::Result<()> {
     let temp_dir = TempDir::new()?;
     let target = AppServerTarget::Embedded;
-    let environment_manager = EnvironmentManager::default_for_tests();
-
-    let config_cwd = config_cwd_for_app_server_target(
-        Some(temp_dir.path()),
-        &target,
-        environment_manager
-            .default_environment()
-            .is_some_and(|environment| environment.is_remote()),
-    )?;
-
-    assert_eq!(
-        config_cwd,
-        Some(AbsolutePathBuf::from_absolute_path(dunce::canonicalize(
-            temp_dir.path()
-        )?)?)
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn config_cwd_for_app_server_target_canonicalizes_local_daemon_cli_cwd() -> std::io::Result<()>
-{
-    let temp_dir = TempDir::new()?;
-    let target = AppServerTarget::LocalDaemon {
-        allow_embedded_fallback: true,
-        endpoint: RemoteAppServerEndpoint::UnixSocket {
-            socket_path: AbsolutePathBuf::relative_to_current_dir("codex.sock")?,
-        },
-    };
     let environment_manager = EnvironmentManager::default_for_tests();
 
     let config_cwd = config_cwd_for_app_server_target(
@@ -1102,69 +882,6 @@ async fn config_cwd_for_app_server_target_errors_for_missing_embedded_cli_cwd()
     .expect_err("missing embedded cwd should fail");
 
     assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
-    Ok(())
-}
-
-#[tokio::test]
-async fn config_cwd_for_app_server_target_omits_cwd_for_remote_exec_server() -> std::io::Result<()>
-{
-    let remote_only_cwd = if false {
-        Path::new(r"C:\definitely\not\local\to\this\test")
-    } else {
-        Path::new("/definitely/not/local/to/this/test")
-    };
-    let target = AppServerTarget::Embedded;
-    let environment_manager = EnvironmentManager::create_for_tests(
-        Some("ws://127.0.0.1:8765".to_string()),
-        Some(ExecServerRuntimeOptions::new(
-            std::env::current_exe().expect("current exe"),
-            /*codex_linux_sandbox_exe*/ None,
-        )?),
-    )
-    .await;
-
-    assert_eq!(
-        backend_preference_local_cwd(remote_only_cwd, &target, &environment_manager),
-        std::env::current_dir().ok(),
-    );
-    assert_eq!(
-        backend_preference_local_cwd(
-            remote_only_cwd,
-            &target,
-            &EnvironmentManager::default_for_tests(),
-        ),
-        Some(remote_only_cwd.to_path_buf()),
-    );
-
-    let config_cwd = config_cwd_for_app_server_target(
-        Some(remote_only_cwd),
-        &target,
-        environment_manager
-            .default_environment()
-            .is_some_and(|environment| environment.is_remote()),
-    )?;
-
-    assert_eq!(config_cwd, None);
-    assert!(!projectless::has_only_local_environments(
-        &environment_manager
-    ));
-    assert!(projectless::has_only_local_environments(
-        &EnvironmentManager::default_for_tests()
-    ));
-    assert!(uses_remote_workspace_or_environment(
-        &target,
-        &environment_manager
-    ));
-    let local_daemon = AppServerTarget::LocalDaemon {
-        allow_embedded_fallback: true,
-        endpoint: RemoteAppServerEndpoint::UnixSocket {
-            socket_path: AbsolutePathBuf::relative_to_current_dir("codex.sock")?,
-        },
-    };
-    assert!(uses_remote_workspace_or_environment(
-        &local_daemon,
-        &environment_manager
-    ));
     Ok(())
 }
 
@@ -1348,7 +1065,7 @@ async fn embedded_state_db_failure_is_typed_for_cli_recovery() -> color_eyre::Re
     let sqlite = codex_state::SqliteConfig::new_for_testing(occupied_sqlite_home.as_path().abs());
     config.sqlite = sqlite.clone();
 
-    let err = match init_state_db_for_app_server_target(&config, &AppServerTarget::Embedded).await {
+    let err = match init_state_db_for_app_server(&config).await {
         Ok(_) => panic!("embedded startup should surface state db init failures"),
         Err(err) => err,
     };
@@ -1382,7 +1099,7 @@ async fn embedded_state_db_corruption_preserves_failed_database_for_cli_recovery
     std::fs::write(&logs_db_path, "not a sqlite database")?;
     config.sqlite = sqlite;
 
-    let err = match init_state_db_for_app_server_target(&config, &AppServerTarget::Embedded).await {
+    let err = match init_state_db_for_app_server(&config).await {
         Ok(_) => panic!("embedded startup should surface state db init failures"),
         Err(err) => err,
     };

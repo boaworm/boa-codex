@@ -24,15 +24,8 @@ impl App {
         client_version: &str,
         server_version: Option<&str>,
     ) -> Option<String> {
-        let notice = if matches!(self.app_server_target, AppServerTarget::Embedded) {
-            None
-        } else {
-            crate::status::remote_connection::server_version_notice_for_tui(
-                &self.local_settings.tui,
-                client_version,
-                server_version,
-            )
-        };
+        // Local patch: the app-server runs in this process, so its version always matches the CLI.
+        let notice: Option<String> = None;
         self.update_server_version_overview_notice(
             client_version,
             notice.as_ref().and(server_version),
@@ -50,21 +43,12 @@ impl App {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .server_version_notice = server_version.and_then(|server| {
-            let guidance = if matches!(self.app_server_target, AppServerTarget::LocalDaemon { .. })
-                && self.config.features.enabled(Feature::DaemonUpdates)
-            {
-                " · /daemon"
-            } else {
-                ""
-            };
             let comparison =
                 match crate::update_versions::server_version_notice_kind(client_version, server)? {
                     ServerVersionNoticeKind::Older => "<",
                     ServerVersionNoticeKind::Different => "≠",
                 };
-            Some(format!(
-                "Service v{server} {comparison} Codex CLI v{client_version}{guidance}"
-            ))
+            Some(format!("Service v{server} {comparison} Codex CLI v{client_version}"))
         });
     }
 }

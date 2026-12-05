@@ -49,24 +49,3 @@ base_url = "http://127.0.0.1:8000/v1"
         );
     }
 }
-
-#[test]
-fn custom_provider_rejects_aws_auth() {
-    let error = toml::from_str::<ConfigToml>(
-        r#"
-[model_providers.custom]
-name = "Custom"
-
-[model_providers.custom.aws]
-region = "us-west-2"
-"#,
-    )
-    .expect_err("custom providers must not accept AWS auth");
-
-    assert!(
-        error
-            .to_string()
-            .contains("provider aws is no longer supported"),
-        "{error}"
-    );
-}

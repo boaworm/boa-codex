@@ -914,7 +914,8 @@ impl StatusHistoryCell {
             RtOptions::new(available_width).subsequent_indent(indent.into()),
         );
         rendered.push(Line::default());
-        // Providers such as Bedrock manage limits and billing elsewhere.
+        // Local patch (job V): non-ChatGPT providers (the deleted cloud providers were the
+        // example) manage limits and billing elsewhere.
         if self.show_chatgpt_usage_link {
             rendered.extend(word_wrap_lines(
                 [

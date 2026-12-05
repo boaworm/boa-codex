@@ -27,8 +27,7 @@ fn messages_keep_history_and_have_independent_size_limits() -> io::Result<()> {
             .collect::<Vec<_>>(),
     )?;
     let connection_id = ConnectionId(42);
-    let (mut encoder, mut decoder) =
-        zstd_codec_pair(text.len(), CompressionConnection::Listener(connection_id))?;
+    let (mut encoder, mut decoder) = zstd_codec_pair(text.len(), connection_id)?;
     assert_eq!(encoder.stats.as_ref().unwrap().saved_percent(), None);
     let first = encoder.encode(&text)?;
     let second = encoder.encode(&text)?;
@@ -66,7 +65,7 @@ fn decoded_size_limit_covers_output_larger_than_scratch_buffer() -> io::Result<(
     let text = "abcdefgh".repeat(BUFFER_SIZE);
     let encoded = ZstdEncoder::new()?.encode(&text)?;
     assert_eq!(ZstdDecoder::new(text.len())?.decode(&encoded)?, text);
-    let (_, mut decoder) = zstd_codec_pair(text.len() - 1, CompressionConnection::NativeClient)?;
+    let (_, mut decoder) = zstd_codec_pair(text.len() - 1, ConnectionId(7))?;
     let error = decoder
         .decode(&encoded)
         .expect_err("oversize message must fail");

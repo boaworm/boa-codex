@@ -31,11 +31,6 @@ use codex_app_server_client::AppServerClient;
 use codex_app_server_client::DEFAULT_IN_PROCESS_CHANNEL_CAPACITY;
 use codex_app_server_client::InProcessAppServerClient;
 use codex_app_server_client::InProcessClientStartArgs;
-use codex_app_server_client::RemoteAppServerClient;
-use codex_app_server_client::RemoteAppServerConnectArgs;
-pub use codex_app_server_client::RemoteAppServerEndpoint;
-pub use codex_app_server_client::resolve_remote_addr;
-pub use codex_app_server_client::resolve_remote_endpoint;
 use codex_app_server_protocol::AskForApproval;
 use codex_app_server_protocol::ConfigWarningNotification;
 use codex_app_server_protocol::Thread as AppServerThread;
@@ -102,7 +97,6 @@ mod app_event;
 mod app_event_sender;
 mod app_info;
 mod app_server_approval_conversions;
-mod app_server_connection;
 mod app_server_session;
 mod approval_events;
 mod async_question_reply;
@@ -273,9 +267,6 @@ pub use public_widgets::composer_input::ComposerInput;
 const TUI_LOG_FILE_NAME: &str = "codex-tui.log";
 const INTERACTIVE_OTEL_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(/*millis*/ 500);
 
-const AUTO_CONNECT_DAEMON_CONNECT_TIMEOUT: std::time::Duration =
-    std::time::Duration::from_millis(50);
-
 #[allow(clippy::too_many_arguments)]
 async fn start_embedded_app_server(
     arg0_paths: Arg0DispatchPaths,
@@ -311,42 +302,17 @@ async fn start_embedded_app_server(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AppServerTarget {
     Embedded,
-    LocalDaemon {
-        endpoint: RemoteAppServerEndpoint,
-        allow_embedded_fallback: bool,
-    },
-    Remote {
-        endpoint: RemoteAppServerEndpoint,
-    },
 }
 
 impl AppServerTarget {
-    fn preserve_selected_backend(&mut self, selection: &resume_picker::SessionSelection) {
-        if matches!(
-            selection,
-            resume_picker::SessionSelection::Resume(_) | resume_picker::SessionSelection::Fork(_)
-        ) && let Self::LocalDaemon {
-            allow_embedded_fallback,
-            ..
-        } = self
-        {
-            *allow_embedded_fallback = false;
-        }
-    }
-
+    /// Local patch: the app-server always runs in this process, so no session uses a
+    /// remote workspace.
     pub(crate) fn uses_remote_workspace(&self) -> bool {
-        matches!(self, Self::Remote { .. })
+        false
     }
 
     fn uses_embedded_network_policy(&self) -> bool {
-        matches!(
-            self,
-            Self::Embedded
-                | Self::LocalDaemon {
-                    allow_embedded_fallback: true,
-                    ..
-                }
-        )
+        true
     }
 
     fn environment_http_client_factory(
@@ -354,42 +320,20 @@ impl AppServerTarget {
         config: &Config,
         policy: &codex_app_server_client::EmbeddedNetworkPolicy,
     ) -> codex_http_client::HttpClientFactory {
-        let factory = config.http_client_factory();
-        match self {
-            Self::Embedded
-            | Self::LocalDaemon {
-                allow_embedded_fallback: true,
-                ..
-            } => policy.bind(factory),
-            Self::LocalDaemon {
-                allow_embedded_fallback: false,
-                ..
-            }
-            | Self::Remote { .. } => factory,
-        }
+        policy.bind(config.http_client_factory())
     }
 
     fn thread_params_mode(&self) -> ThreadParamsMode {
-        match self {
-            Self::Embedded | Self::LocalDaemon { .. } => ThreadParamsMode::Embedded,
-            Self::Remote { .. } => ThreadParamsMode::Remote,
-        }
+        ThreadParamsMode::Embedded
     }
 }
 
-async fn init_state_db_for_app_server_target(
-    config: &Config,
-    app_server_target: &AppServerTarget,
-) -> std::io::Result<Option<StateDbHandle>> {
-    match app_server_target {
-        AppServerTarget::Embedded => state_db::try_init(config).await.map(Some).map_err(|err| {
-            let database_path = codex_state::runtime_db_path_for_corruption_error(&err)
-                .unwrap_or_else(|| config.sqlite_config().state_db_path());
-            std::io::Error::other(LocalStateDbStartupError::new(database_path, err))
-        }),
-        AppServerTarget::LocalDaemon { .. }
-        | AppServerTarget::Remote { .. } => Ok(state_db::get_state_db(config).await),
-    }
+async fn init_state_db_for_app_server(config: &Config) -> std::io::Result<Option<StateDbHandle>> {
+    state_db::try_init(config).await.map(Some).map_err(|err| {
+        let database_path = codex_state::runtime_db_path_for_corruption_error(&err)
+            .unwrap_or_else(|| config.sqlite_config().state_db_path());
+        std::io::Error::other(LocalStateDbStartupError::new(database_path, err))
+    })
 }
 
 // TODO(jif) delete after 22/11/2026.
@@ -399,54 +343,8 @@ fn remove_legacy_tui_log_file(codex_home: &Path) {
     let _ = std::fs::remove_file(codex_home.join("log").join(TUI_LOG_FILE_NAME));
 }
 
-async fn connect_remote_app_server(
-    endpoint: RemoteAppServerEndpoint,
-) -> color_eyre::Result<AppServerClient> {
-    let app_server = RemoteAppServerClient::connect(RemoteAppServerConnectArgs {
-        required_human_approval: true,
-        endpoint,
-        client_name: "codex-tui".to_string(),
-        client_version: env!("CARGO_PKG_VERSION").to_string(),
-        experimental_api: true,
-        mcp_server_openai_form_elicitation: false,
-        opt_out_notification_methods: Vec::new(),
-        channel_capacity: DEFAULT_IN_PROCESS_CHANNEL_CAPACITY,
-    })
-    .await
-    .wrap_err("failed to connect to remote app server")?;
-    Ok(AppServerClient::Remote(app_server))
-}
-
-async fn maybe_probe_default_daemon_socket(codex_home: &Path) -> Option<AbsolutePathBuf> {
-    let socket_path = codex_app_server_client::app_server_control_socket_path(codex_home).ok()?;
-    let probe_path = socket_path.as_path();
-    match tokio::time::timeout(
-        AUTO_CONNECT_DAEMON_CONNECT_TIMEOUT,
-        codex_uds::UnixStream::connect(probe_path),
-    )
-    .await
-    {
-        Ok(Ok(_stream)) => {
-            Some(socket_path)
-        }
-        Ok(Err(err)) => {
-            tracing::debug!(%err, socket_path = %socket_path.display(), "skipping default app-server daemon socket");
-            None
-        }
-        Err(_) => {
-            tracing::debug!(
-                socket_path = %socket_path.display(),
-                timeout_ms = AUTO_CONNECT_DAEMON_CONNECT_TIMEOUT.as_millis(),
-                "timed out probing default app-server daemon socket"
-            );
-            None
-        }
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 async fn start_app_server(
-    target: &mut AppServerTarget,
     arg0_paths: Arg0DispatchPaths,
     config: Config,
     cli_kv_overrides: Vec<(String, toml::Value)>,
@@ -455,34 +353,10 @@ async fn start_app_server(
     cloud_config_bundle: CloudConfigBundleLoader,
     feedback: codex_feedback::CodexFeedback,
     log_db: Option<log_db::LogDbLayer>,
-    state_db: &mut Option<StateDbHandle>,
+    state_db: Option<StateDbHandle>,
     environment_manager: Arc<EnvironmentManager>,
     embedded_network_policy: codex_app_server_client::EmbeddedNetworkPolicy,
 ) -> color_eyre::Result<AppServerClient> {
-    let connection = if matches!(target, AppServerTarget::Embedded) {
-        None
-    } else {
-        Some(app_server_connection::connect(target).await)
-    };
-    if let Some(connection) = connection {
-        match connection {
-            Ok(app_server) => return Ok(app_server),
-            Err(err)
-                if matches!(
-                    target,
-                    AppServerTarget::LocalDaemon {
-                        allow_embedded_fallback: true,
-                        ..
-                    }
-                ) =>
-            {
-                tracing::debug!(%err, "local daemon connection failed; starting embedded app server");
-                *target = AppServerTarget::Embedded;
-                *state_db = init_state_db_for_app_server_target(&config, target).await?;
-            }
-            Err(err) => return Err(err),
-        }
-    }
     start_embedded_app_server(
         arg0_paths,
         config,
@@ -492,7 +366,7 @@ async fn start_app_server(
         cloud_config_bundle,
         feedback,
         log_db,
-        state_db.clone(),
+        state_db,
         environment_manager,
         embedded_network_policy,
     )
@@ -504,26 +378,14 @@ async fn start_app_server(
 pub(crate) async fn start_app_server_for_picker(
     backend_id: crate::backend_id::BackendId,
     config: &Config,
-    target: &AppServerTarget,
     cli_kv_overrides: Vec<(String, toml::Value)>,
     loader_overrides: LoaderOverrides,
     state_db: Option<StateDbHandle>,
     environment_manager: Arc<EnvironmentManager>,
 ) -> color_eyre::Result<AppServerSession> {
-    let mut target = target.clone();
-    // The picker must connect to the backend that owns the supplied ID.
-    if let AppServerTarget::LocalDaemon {
-        allow_embedded_fallback,
-        ..
-    } = &mut target
-    {
-        *allow_embedded_fallback = false;
-    }
-    let mut state_db = state_db;
     let embedded_network_policy =
         codex_app_server_client::EmbeddedNetworkPolicy::load(&loader_overrides).await;
     let app_server = start_app_server(
-        &mut target,
         Arg0DispatchPaths::default(),
         config.clone(),
         cli_kv_overrides,
@@ -532,26 +394,26 @@ pub(crate) async fn start_app_server_for_picker(
         CloudConfigBundleLoader::default(),
         codex_feedback::CodexFeedback::new(),
         /*log_db*/ None,
-        &mut state_db,
+        state_db,
         environment_manager,
         embedded_network_policy,
     )
     .await?;
-    Ok(
-        AppServerSession::new(backend_id, app_server, target.thread_params_mode())
-            .with_local_codex_home(&config.codex_home),
+    Ok(AppServerSession::new(
+        backend_id,
+        app_server,
+        ThreadParamsMode::Embedded,
     )
+    .with_local_codex_home(&config.codex_home))
 }
 
 #[cfg(test)]
 pub(crate) async fn start_embedded_app_server_for_picker(
     config: &Config,
 ) -> color_eyre::Result<AppServerSession> {
-    let mut target = AppServerTarget::Embedded;
-    let mut state_db = init_state_db_for_app_server_target(config, &target).await?;
+    let state_db = init_state_db_for_app_server(config).await?;
     // Keep the shared test fixture's frame independent of embedded startup size.
     let app_server = Box::pin(start_app_server(
-        &mut target,
         Arg0DispatchPaths::default(),
         config.clone(),
         Vec::new(),
@@ -560,7 +422,7 @@ pub(crate) async fn start_embedded_app_server_for_picker(
         CloudConfigBundleLoader::default(),
         codex_feedback::CodexFeedback::new(),
         /*log_db*/ None,
-        &mut state_db,
+        state_db,
         Arc::new(EnvironmentManager::default_for_tests()),
         Default::default(),
     ))
@@ -568,7 +430,7 @@ pub(crate) async fn start_embedded_app_server_for_picker(
     Ok(AppServerSession::new(
         crate::backend_id::BackendId::new(),
         app_server,
-        target.thread_params_mode(),
+        ThreadParamsMode::Embedded,
     )
     .with_local_codex_home(&config.codex_home))
 }
@@ -953,45 +815,6 @@ fn latest_session_cwd_filter<'a>(
     }
 }
 
-fn app_server_target_for_launch(
-    explicit_remote_endpoint: Option<RemoteAppServerEndpoint>,
-    default_daemon_socket: Option<AbsolutePathBuf>,
-    can_reuse_implicit_local_daemon: bool,
-    workload_identity_selected: bool,
-    exec_server_url: Option<&std::ffi::OsStr>,
-) -> std::io::Result<AppServerTarget> {
-    if workload_identity_selected {
-        if explicit_remote_endpoint.is_some() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "workload identity must be configured on the remote app-server host",
-            ));
-        }
-        return Ok(AppServerTarget::Embedded);
-    }
-    Ok(match explicit_remote_endpoint {
-        Some(RemoteAppServerEndpoint::UnixSocket { socket_path })
-            if default_daemon_socket.as_ref() == Some(&socket_path) =>
-        {
-            AppServerTarget::LocalDaemon {
-                endpoint: RemoteAppServerEndpoint::UnixSocket { socket_path },
-                allow_embedded_fallback: false,
-            }
-        }
-        Some(endpoint) => AppServerTarget::Remote { endpoint },
-        // A shared daemon cannot adopt this invocation's executor selection.
-        None if can_reuse_implicit_local_daemon && exec_server_url.is_none() => {
-            default_daemon_socket.map_or(AppServerTarget::Embedded, |socket_path| {
-                AppServerTarget::LocalDaemon {
-                    allow_embedded_fallback: true,
-                    endpoint: RemoteAppServerEndpoint::UnixSocket { socket_path },
-                }
-            })
-        }
-        None => AppServerTarget::Embedded,
-    })
-}
-
 /// Local patch: no cloud config bundles (OpenAI-managed configuration) are ever fetched.
 async fn cloud_config_bundle_for_app_server_target(
     _app_server_target: &AppServerTarget,
@@ -1029,7 +852,6 @@ pub async fn run_main(
     mut cli: Cli,
     arg0_paths: Arg0DispatchPaths,
     loader_overrides: LoaderOverrides,
-    explicit_remote_endpoint: Option<RemoteAppServerEndpoint>,
 ) -> std::io::Result<AppExitInfo> {
     // Local patch: never use the background daemon (see `Cli::no_daemon`).
     cli.no_daemon = true;
@@ -1041,7 +863,6 @@ pub async fn run_main(
             cli,
             arg0_paths,
             loader_overrides,
-            explicit_remote_endpoint,
         ))
         .await
         {
@@ -1073,7 +894,7 @@ async fn run_ratatui_app(
     arg0_paths: Arg0DispatchPaths,
     loader_overrides: LoaderOverrides,
     strict_config: bool,
-    mut app_server_target: AppServerTarget,
+    app_server_target: AppServerTarget,
     remote_cwd_override: Option<PathBuf>,
     initial_config: Config,
     statusline_metrics: statusline_metrics::StatuslineMetrics,
@@ -1083,7 +904,7 @@ async fn run_ratatui_app(
     cloud_config_bundle: CloudConfigBundleLoader,
     feedback: codex_feedback::CodexFeedback,
     log_db: Option<log_db::LogDbLayer>,
-    mut state_db: Option<StateDbHandle>,
+    state_db: Option<StateDbHandle>,
     environment_manager: Arc<EnvironmentManager>,
     embedded_network_policy: codex_app_server_client::EmbeddedNetworkPolicy,
     managed_worktree: Option<ManagedTuiWorktree>,
@@ -1122,12 +943,10 @@ async fn run_ratatui_app(
     // Initialize high-fidelity session event logging if enabled.
     session_log::maybe_init(&initial_config);
 
-    let connect = async |target: &mut AppServerTarget,
-                         config: &Config,
+    let connect = async |config: &Config,
                          bundle: &CloudConfigBundleLoader,
-                         state_db: &mut Option<StateDbHandle>| {
+                         state_db: Option<StateDbHandle>| {
         start_app_server(
-            target,
             arg0_paths.clone(),
             config.clone(),
             cli_kv_overrides.clone(),
@@ -1145,21 +964,12 @@ async fn run_ratatui_app(
     let startup_app_server = startup_draft
         .run_until(
             &mut tui,
-            connect(
-                &mut app_server_target,
-                &initial_config,
-                &cloud_config_bundle,
-                &mut state_db,
-            ),
+            connect(&initial_config, &cloud_config_bundle, state_db.clone()),
         )
         .await;
     let mut app_server_session = match startup_app_server {
         Ok(Ok(app_server)) => {
-            tui.terminal_size_tags = launch_telemetry.record(match &app_server_target {
-                AppServerTarget::Embedded => "in_process",
-                AppServerTarget::LocalDaemon { .. } => "local_daemon",
-                AppServerTarget::Remote { .. } => "remote",
-            });
+            tui.terminal_size_tags = launch_telemetry.record("in_process");
             AppServerSession::new(
                 backend_id,
                 app_server,
@@ -1581,26 +1391,16 @@ async fn run_ratatui_app(
     );
 
     if config.model_provider_id != startup_model_provider {
-        if matches!(&app_server_target, AppServerTarget::Embedded) {
-            // Rebuild the embedded server with the final local configuration.
-            shutdown_app_server_if_present(app_server.take()).await;
-        }
+        // Rebuild the embedded server with the final local configuration.
+        shutdown_app_server_if_present(app_server.take()).await;
     }
-    // Pinning a selected backend changes fallback eligibility, not the launch network policy.
     let uses_embedded_network_policy = app_server_target.uses_embedded_network_policy();
-    // A startup picker may consume its connection, but its selection keeps that backend.
-    app_server_target.preserve_selected_backend(&session_selection);
     let mut app_server = match app_server {
         Some(app_server) => app_server,
         None => match startup_draft
             .run_until(
                 &mut tui,
-                connect(
-                    &mut app_server_target,
-                    &config,
-                    &cloud_config_bundle,
-                    &mut state_db,
-                ),
+                connect(&config, &cloud_config_bundle, state_db.clone()),
             )
             .await
         {
@@ -1655,20 +1455,7 @@ async fn run_ratatui_app(
         resume_picker::SessionSelection::AgentsOverview
     ) && (!uses_remote_workspace || remote_cwd_override.is_some())
     {
-        let resumed_thread = if matches!(app_server_target, AppServerTarget::LocalDaemon { .. })
-            && let resume_picker::SessionSelection::Resume(target) = &session_selection
-        {
-            Some(
-                startup_draft
-                    .run_until(
-                        &mut tui,
-                        app_server.thread_read(target.thread_id, /*include_turns*/ false),
-                    )
-                    .await??,
-            )
-        } else {
-            None
-        };
+        let resumed_thread = None;
         let trust_cwd = remote_cwd_override
             .as_deref()
             .unwrap_or(config.cwd.as_path());
@@ -1701,11 +1488,9 @@ async fn run_ratatui_app(
                 embedded_network_policy.bind_config(&mut config);
             }
             if config.model_provider_id != previous_provider
-                && matches!(app_server_target, AppServerTarget::Embedded)
             {
                 app_server.shutdown().await?;
                 let client = start_app_server(
-                    &mut app_server_target,
                     arg0_paths.clone(),
                     config.clone(),
                     cli_kv_overrides.clone(),
@@ -1714,7 +1499,7 @@ async fn run_ratatui_app(
                     cloud_config_bundle.clone(),
                     feedback.clone(),
                     log_db.clone(),
-                    &mut state_db,
+                    state_db.clone(),
                     environment_manager.clone(),
                     embedded_network_policy.clone(),
                 )
@@ -1810,14 +1595,7 @@ async fn run_ratatui_app(
     } = cli;
     let images = shared.into_inner().images;
 
-    // Persistent app-server resumes may attach to an already-running thread,
-    // where resume config overrides are ignored.
-    let is_persistent_resume = !matches!(&app_server_target, AppServerTarget::Embedded)
-        && matches!(
-            &session_selection,
-            resume_picker::SessionSelection::Resume(_)
-        );
-    let bypass_hook_trust_for_startup_review = config.bypass_hook_trust && !is_persistent_resume;
+    let bypass_hook_trust_for_startup_review = config.bypass_hook_trust;
     let hooks_request_handle = app_server.request_handle();
     let hooks_cwd = config.cwd.to_path_buf();
     let server_owned_fresh_bootstrap = app::startup_bootstrap::uses_server_owned_fresh_bootstrap(

@@ -16,7 +16,6 @@ mod event_processor;
 mod event_processor_with_human_output;
 pub(crate) mod event_processor_with_jsonl_output;
 pub(crate) mod exec_events;
-mod remote;
 mod worktree;
 
 pub use cli::Cli;
@@ -273,12 +272,6 @@ fn exec_stderr_env_filter() -> EnvFilter {
 }
 
 pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result<()> {
-    if let Some(endpoint) = codex_app_server_client::resolve_remote_endpoint(
-        cli.remote.clone(),
-        cli.remote_auth_token_env.clone(),
-    )? {
-        return remote::run(cli, endpoint).await;
-    }
     if cli.trust && cli.ignore_user_config {
         anyhow::bail!(
             "--trust cannot be combined with --ignore-user-config: saved project trust decisions must be checked"
@@ -290,8 +283,6 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
 
     let Cli {
         mut command,
-        remote: _,
-        remote_auth_token_env: _,
         strict_config,
         shared,
         thread_source,
@@ -1110,9 +1101,7 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
             )
             .await
             .map_err(anyhow::Error::msg)?;
-            let AppServerClient::InProcess(embedded_client) = &client else {
-                unreachable!("local exec uses an embedded app-server");
-            };
+            let AppServerClient::InProcess(embedded_client) = &client;
             let thread_id = ThreadId::from_string(&response.thread.id)
                 .map_err(|err| anyhow::anyhow!("invalid resumed thread id: {err}"))?;
             let permissions = embedded_client.thread_permissions(thread_id).await?;
@@ -1366,9 +1355,7 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
             .await
             .map_err(anyhow::Error::msg)?;
             if summary_after_turn_start {
-                let AppServerClient::InProcess(embedded_client) = &client else {
-                    unreachable!("local exec uses an embedded app-server");
-                };
+                let AppServerClient::InProcess(embedded_client) = &client;
                 let permissions = embedded_client
                     .thread_permissions(primary_thread_id)
                     .await?;
@@ -1483,9 +1470,6 @@ async fn finish_turn(
         };
 
         let Some(server_event) = server_event else {
-            if matches!(client, AppServerClient::Remote(_)) {
-                anyhow::bail!("app-server disconnected before turn completion");
-            }
             break;
         };
 

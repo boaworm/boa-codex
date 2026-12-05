@@ -323,10 +323,6 @@ pub enum Feature {
     CommandSessionsWorldState,
     /// Track top-level tool definitions in world state and emit incremental context updates.
     IncrementalTools,
-    /// Publish incremental tool declarations on regular Amazon Bedrock Responses.
-    IncrementalToolsLegacy,
-    /// Publish incremental tool declarations on regular GCP Responses.
-    IncrementalToolsLegacyGcp,
     /// Suppress the model ID announcement in incremental context after a model switch.
     SuppressModelChangeAnnouncements,
     /// Preserve inherited tool declarations in MCP-disabled prediction forks.
@@ -504,10 +500,6 @@ pub enum Feature {
     ToolCallMcpElicitation,
     /// Prompt Codex Apps connector auth failures through MCP URL elicitations.
     AuthElicitation,
-    /// Offer Amazon Bedrock setup during TUI sign-in onboarding.
-    BedrockSetupWizard,
-    /// Offer Google Cloud Vertex AI setup during TUI sign-in onboarding.
-    GcpSetupWizard,
     /// Offer custom gateway setup during TUI sign-in onboarding.
     GatewaySetupWizard,
     /// Removed compatibility flag retained as a no-op.
@@ -800,6 +792,14 @@ impl Features {
                 // Deleted feature: skipped here so old config files do not log
                 // "unknown feature key" for a feature this build no longer has.
                 "remote_control" | "remote_compaction_v2" => {
+                    continue;
+                }
+                // Deleted with the Amazon Bedrock and Vertex AI provider stacks (job V):
+                // the keys stay accepted so old config files keep loading.
+                "incremental_tools_legacy"
+                | "incremental_tools_legacy_gcp"
+                | "bedrock_setup_wizard"
+                | "gcp_setup_wizard" => {
                     continue;
                 }
                 "apply_patch_freeform" => {
@@ -1898,18 +1898,6 @@ pub const FEATURES: &[FeatureSpec] = &[
         default_enabled: true,
     },
     FeatureSpec {
-        id: Feature::IncrementalToolsLegacy,
-        key: "incremental_tools_legacy",
-        stage: Stage::Stable,
-        default_enabled: true,
-    },
-    FeatureSpec {
-        id: Feature::IncrementalToolsLegacyGcp,
-        key: "incremental_tools_legacy_gcp",
-        stage: Stage::Stable,
-        default_enabled: true,
-    },
-    FeatureSpec {
         id: Feature::SuppressModelChangeAnnouncements,
         key: "suppress_model_change_announcements",
         stage: Stage::Stable,
@@ -2382,18 +2370,6 @@ pub const FEATURES: &[FeatureSpec] = &[
         key: "auth_elicitation",
         stage: Stage::Stable,
         default_enabled: true,
-    },
-    FeatureSpec {
-        id: Feature::BedrockSetupWizard,
-        key: "bedrock_setup_wizard",
-        stage: Stage::Stable,
-        default_enabled: true,
-    },
-    FeatureSpec {
-        id: Feature::GcpSetupWizard,
-        key: "gcp_setup_wizard",
-        stage: Stage::Stable,
-        default_enabled: false,
     },
     FeatureSpec {
         id: Feature::GatewaySetupWizard,

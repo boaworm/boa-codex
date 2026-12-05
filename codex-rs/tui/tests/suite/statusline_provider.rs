@@ -44,24 +44,18 @@ fn register_provider(config: &Path, receipt: &Path, barrier: &Path) -> Result<()
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Setup {
     Embedded,
-    Remote,
     ProjectShadow,
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn statusline_reads_the_selected_stdio_resource_on_the_displayed_thread() -> Result<()> {
-    for mode in [Setup::Embedded, Setup::Remote, Setup::ProjectShadow] {
+    for mode in [Setup::Embedded, Setup::ProjectShadow] {
         let work = tempfile::tempdir_in("/tmp")?;
         let cwd = work.path().canonicalize()?;
         fs::create_dir(cwd.join(".git"))?;
         let client = test_home(&cwd)?;
         let local_config = client.path().join("config.toml");
-        let registration_home = test_home(&cwd)?;
-        let host = if mode == Setup::Remote {
-            registration_home.path()
-        } else {
-            client.path()
-        };
+        let host = client.path();
         let receipt = cwd.join("resource-read.jsonl");
         let shadow = cwd.join("project-read.jsonl");
         let barrier = cwd.join("provider-ready");
@@ -78,16 +72,7 @@ async fn statusline_reads_the_selected_stdio_resource_on_the_displayed_thread() 
             fs::create_dir(&project)?;
             register_provider(&project.join("config.toml"), &shadow, &barrier)?;
         }
-        let mut daemon = None;
-        let endpoint;
-        let args = if mode == Setup::Remote {
-            let (child, socket) = super::unix_daemon::start(host, &[]).await?;
-            daemon = Some(child);
-            endpoint = socket;
-            vec!["--remote", endpoint.as_str()]
-        } else {
-            vec!["--no-daemon"]
-        };
+        let args = ["--no-daemon"];
         let mut terminal = PtyCodex::start_cli(&cwd, client, &args)?;
         terminal
             .wait_for_screen("Initializing…")
@@ -157,10 +142,6 @@ async fn statusline_reads_the_selected_stdio_resource_on_the_displayed_thread() 
             assert_eq!(state["thread"]["workspace"], json!({"cwd": cwd}));
         }
         drop(terminal);
-        if let Some(mut child) = daemon {
-            child.kill().await?;
-            child.wait().await?;
-        }
     }
     Ok(())
 }

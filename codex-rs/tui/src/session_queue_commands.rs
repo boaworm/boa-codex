@@ -1,4 +1,4 @@
-//! Queue user messages through a local or remote app server.
+//! Queue user messages through an app server.
 
 use crate::app_server_session::AppServerSession;
 use crate::named_session_lookup::SessionCollection;
@@ -36,26 +36,10 @@ pub async fn run_session_queue_command(
     resume: bool,
     options: SessionArchiveCommandOptions,
 ) -> Result<String> {
-    if options.cli.no_daemon && options.explicit_remote_endpoint.is_none() {
-        return Err(eyre!(
-            "--no-daemon cannot be used with codex queue. Queuing must discover the shared server to avoid writing through a separate server."
-        ));
-    }
     let codex_home = find_codex_home().wrap_err("failed to find Codex home")?;
-    let explicit_remote = options.explicit_remote_endpoint.is_some();
     let mut app_server =
         start_app_server_for_session_command(options, codex_home.to_path_buf()).await?;
-    if !explicit_remote
-        && app_server.uses_embedded_app_server()
-        && super::maybe_probe_default_daemon_socket(codex_home.as_path())
-            .await
-            .is_some()
-    {
-        return Err(eyre!(
-            "cannot queue through an embedded app server while a local app-server daemon is running; remove configuration overrides or use --remote"
-        ));
-    }
-    let implicit_local_daemon = !explicit_remote && !app_server.uses_embedded_app_server();
+    let implicit_local_daemon = !app_server.uses_embedded_app_server();
     let client_message_id = Uuid::now_v7().to_string();
 
     let (thread_id, response) = match run_session_queue_action_with_app_server(
@@ -68,16 +52,11 @@ pub async fn run_session_queue_command(
     .await
     {
         Err(error)
-            if (implicit_local_daemon || explicit_remote) && is_unsupported_queue_error(&error) =>
+            if implicit_local_daemon && is_unsupported_queue_error(&error) =>
         {
-            let server = if explicit_remote {
-                "remote app server"
-            } else {
-                "local app-server daemon"
-            };
-            return Err(error.wrap_err(format!(
-                "the {server} does not support thread/queue/add; update or restart the {server}"
-            )));
+            return Err(error.wrap_err(
+                "the app server does not support thread/queue/add; update or restart it",
+            ));
         }
         result => result?,
     };
@@ -144,7 +123,7 @@ pub(super) async fn run_session_queue_action_with_app_server(
 async fn resume_if_unloaded(app_server: &mut AppServerSession, thread_id: ThreadId) -> Result<()> {
     if app_server.uses_embedded_app_server() {
         return Err(eyre!(
-            "start a local daemon or specify a server with --remote"
+            "an embedded app server cannot resume an unloaded thread"
         ));
     }
     // Only decode the status: remote thread metadata can contain paths from another OS.

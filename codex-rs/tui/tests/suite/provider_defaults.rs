@@ -1,104 +1,10 @@
-//! Resume and fork picker and --last provider defaults through the real CLI and app server.
+//! Selected-gateway provider defaults through the real CLI and app server.
 
 use super::focus_palette::PtyCodex;
-use super::focus_palette::write_test_config;
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::ensure;
-use app_test_support::create_fake_rollout;
 use std::time::Duration;
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn resume_lists_all_providers_and_fork_keeps_provider_filter() -> Result<()> {
-    let cwd = codex_utils_cargo_bin::repo_root()?;
-    for action in ["resume", "fork"] {
-        for (embedded, last, explicit) in [
-            (false, false, false),
-            (true, false, false),
-            (false, true, false),
-            (true, true, false),
-            (false, true, true),
-            (false, false, true),
-        ] {
-            let home = tempfile::tempdir_in("/tmp")?;
-            write_test_config(home.path(), &cwd)?;
-            let config_path = home.path().join("config.toml");
-            let config = std::fs::read_to_string(&config_path)?;
-            std::fs::write(
-                config_path,
-                format!(
-                    "{config}\n[model_providers.server-provider]\nname = 'Server provider'\nbase_url = 'http://127.0.0.1:9/v1'\nwire_api = 'responses'\nrequires_openai_auth = false\n[projects.'/']\ntrust_level = 'trusted'\n"
-                ),
-            )?;
-            for (hour, provider, preview) in [
-                ("10", "openai", "Client provider history"),
-                ("11", "server-provider", "Server provider history"),
-            ] {
-                create_fake_rollout(
-                    home.path(),
-                    &format!("2025-01-02T{hour}-00-00"),
-                    &format!("2025-01-02T{hour}:00:00Z"),
-                    preview,
-                    Some(provider),
-                    /*git_info*/ None,
-                )?;
-            }
-            let (mut daemon, remote_endpoint) = super::unix_daemon::start(
-                home.path(),
-                &["-c", "model_provider=\"server-provider\""],
-            )
-            .await?;
-            let mut args = vec![action, "--all"];
-            if embedded {
-                args.push("--no-daemon");
-            }
-            if last {
-                args.push("--last");
-            }
-            if explicit {
-                args.extend([
-                    "--remote",
-                    remote_endpoint.as_str(),
-                    "-c",
-                    "model_provider=\"openai\"",
-                ]);
-            }
-            let case = format!("{action}: embedded={embedded}, last={last}, explicit={explicit}");
-            let mut terminal = PtyCodex::start_cli(&cwd, home, &args)?;
-            if action == "resume" {
-                // A resume takes the provider selected for this invocation, so --last can move
-                // a thread saved on server-provider onto the client's explicit openai route.
-                terminal
-                    .wait_for_screen("Server provider history")
-                    .with_context(|| format!("{case}; screen:\n{}", terminal.screen_contents()))?;
-                if !last {
-                    terminal
-                        .wait_for_screen("Client provider history")
-                        .with_context(|| {
-                            format!("{case}; screen:\n{}", terminal.screen_contents())
-                        })?;
-                }
-            } else {
-                let (expected, excluded) = if embedded || explicit {
-                    ("Client provider history", "Server provider history")
-                } else {
-                    ("Server provider history", "Client provider history")
-                };
-                terminal
-                    .wait_for_screen(expected)
-                    .with_context(|| format!("{case}; screen:\n{}", terminal.screen_contents()))?;
-                ensure!(
-                    !terminal.screen_contains(excluded),
-                    "{case}: unexpected provider history"
-                );
-            }
-            drop(terminal);
-            daemon.kill().await?;
-            daemon.wait().await?;
-        }
-    }
-    Ok(())
-}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn selected_gateway_authenticates_before_its_first_chat() -> Result<()> {
@@ -132,8 +38,6 @@ cli_auth_credentials_store = "file"
 suppress_unstable_features_warning = true
 [features]
 gateway_setup_wizard = true
-bedrock_setup_wizard = false
-gcp_setup_wizard = false
 api_key_model_discovery = false
 [projects.{trusted}]
 trust_level = "trusted"

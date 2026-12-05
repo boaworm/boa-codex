@@ -578,14 +578,17 @@ async fn startup_config_loads_managed_policy_or_reports_cloud_failure() -> Resul
 
 #[tokio::test]
 async fn startup_config_sign_out_reloads_policy_without_starting_runtime() -> Result<()> {
-    for (status, provider) in [(200, None), (503, None), (503, Some("amazon-bedrock"))] {
+    // Local patch (job V): the third case selected `amazon-bedrock`, which is a retired
+    // built-in id that config loading rejects outright now. A custom provider block that
+    // resolves the same way shows the same behaviour.
+    for (status, provider) in [(200, None), (503, None), (503, Some("startup-gateway"))] {
         let Some(mut fixture) = CloudManagedConfigFixture::new().await? else {
             return Ok(());
         };
         if let Some(provider) = provider {
-            fixture
-                .user_config
-                .push_str(&format!("model_provider = \"{provider}\"\n"));
+            fixture.user_config.push_str(&format!(
+                "model_provider = \"{provider}\"\n[model_providers.{provider}]\nbase_url = \"http://127.0.0.1:9/v1\"\n"
+            ));
         }
         std::fs::write(
             fixture.codex_home.path().join("config.toml"),
