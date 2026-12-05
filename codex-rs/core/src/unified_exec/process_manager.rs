@@ -561,6 +561,7 @@ impl UnifiedExecProcessManager {
             process,
             metrics_sidecar,
             permissions,
+            settled,
         } = attempt;
         let process = Arc::new(process);
         if let Some(completion) = completion.as_ref() {
@@ -661,6 +662,7 @@ impl UnifiedExecProcessManager {
             || Duration::from_millis(yield_time_ms),
             |completion| completion.timeout,
         );
+        let wait = wait.saturating_sub(settled);
         let deadline = start
             .checked_add(wait)
             .ok_or_else(|| UnifiedExecError::process_failed("timeout_ms is too large".into()))?;

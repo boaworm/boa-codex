@@ -24,6 +24,29 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
   reports. Upstream's built-in providers are gone: the provider list is exactly the
   endpoints in that file plus your own `[model_providers.<id>]` blocks (see
   "Custom providers in `config.toml`").
+- **Asks before leaving the launch directory.** Model-driven commands, patches and
+  image reads have full read and write access in the directory Codex was started in
+  (plus any `--add-dir`), including `.git`. Reading or writing anywhere else asks
+  you, path by path; approving a directory covers what is below it. Approvals last
+  until `/clear`, a new session or a restart. Readable without asking: the OS
+  runtime, installed software (on macOS also `/Library/Developer`, `/opt/homebrew`,
+  `/usr/local`) and `~/.codex`; writing to those still asks. `--yolo`, allow rules
+  and permission profiles do not lift this, and commands never run unsandboxed.
+  The model can ask for paths before running a command. If it does not, Codex finds
+  the blocked path in the error output of a failed command and offers to re-run it;
+  a command that hides the error, exits successfully, or fails after it has been
+  handed back as still running is not noticed, and a re-run
+  repeats whatever the first attempt already did. With `-a never` nothing is asked
+  and outside access just fails. `--enable allow_outside_reads` (stop asking for
+  reads) and `--enable allow_outside_writes` (reads and writes; upstream sandbox
+  and approval behaviour) are off by default; a project's `.codex/config.toml`
+  cannot set them. MCP servers, hooks and your own `!` commands are not confined.
+- **Parent folders are only loaded if you agree.** Codex itself reads `AGENTS.md`
+  and `.codex/` at session start. Those in the launch directory and in
+  `~/.codex` load as before. For every folder above the launch directory, up to
+  `/`, the TUI asks about each `AGENTS.override.md` / `AGENTS.md` and `.codex/` it
+  finds, at startup and again on `/clear` or `/new`. Symlinked ones are ignored.
+  `codex exec` and `codex app-server` never ask and do not load them.
 - **No OpenAI account:** sign-in / onboarding and the account and cloud CLI commands
   are removed.
 - **No telemetry:** the Statsig metrics exporter, analytics event upload and Sentry

@@ -121,6 +121,7 @@ use codex_protocol::config_types::Verbosity;
 use codex_protocol::config_types::WebSearchConfig;
 use codex_protocol::config_types::WebSearchMode;
 use codex_protocol::config_types::WindowsSandboxLevel;
+use codex_protocol::cwd_confinement::CwdConfinement;
 use codex_protocol::models::ActivePermissionProfile;
 use codex_protocol::models::BaseInstructionsProvenance;
 use codex_protocol::models::PermissionProfile;
@@ -1820,6 +1821,61 @@ impl Config {
     }
 
     /// Combine runtime and profile roots without interpreting them on the current host.
+    /// boa-codex: confines model-driven filesystem access to the launch
+    /// directory, asking before anything else, unless `allow_outside_reads` /
+    /// `allow_outside_writes` are enabled. Call once with the final startup config.
+    pub fn install_cwd_confinement(&mut self) {
+        let mut roots = vec![self.cwd.clone()];
+        roots.extend(self.permissions.workspace_roots().iter().cloned());
+        // Codex home is readable without asking; writing to it is not. So is the
+        // Codex executable, which sandboxed helpers and `apply_patch` re-run.
+        let mut runtime_read_roots = vec![self.codex_home.clone()];
+        runtime_read_roots.extend(
+            std::env::current_exe()
+                .and_then(std::fs::canonicalize)
+                .and_then(AbsolutePathBuf::from_absolute_path)
+                .ok(),
+        );
+        if let Some(confinement) = CwdConfinement::new(
+            roots,
+            runtime_read_roots,
+            self.features.enabled(Feature::AllowOutsideReads),
+            self.features.enabled(Feature::AllowOutsideWrites),
+        ) {
+            codex_protocol::cwd_confinement::install(confinement);
+            if !self.features.enabled(Feature::AllowOutsideReads) {
+                codex_protocol::cwd_confinement::gate_parent_items();
+            }
+            if let Err(err) = self.permissions.permission_profile_state.reconfine() {
+                tracing::error!("could not confine the permission profile: {err}");
+                self.startup_warnings
+                    .push(format!("could not confine the permission profile: {err}"));
+            }
+        }
+    }
+
+    /// boa-codex: parent folders' instruction files and `.codex` folders that
+    /// need the user's approval before they are loaded.
+    pub fn parent_items_needing_approval(&self) -> Vec<AbsolutePathBuf> {
+        if self.features.enabled(Feature::AllowOutsideReads)
+            || self.features.enabled(Feature::AllowOutsideWrites)
+        {
+            return Vec::new();
+        }
+        let mut names = vec![
+            crate::agents_md::LOCAL_AGENTS_MD_FILENAME,
+            crate::agents_md::DEFAULT_AGENTS_MD_FILENAME,
+        ];
+        names.extend(
+            self.project_doc_fallback_filenames
+                .iter()
+                .map(String::as_str)
+                // Plain file names only.
+                .filter(|name| !matches!(*name, "" | "." | "..") && !name.contains('/')),
+        );
+        codex_protocol::cwd_confinement::find_parent_items(&self.cwd, &self.codex_home, &names)
+    }
+
     pub fn effective_workspace_roots(&self) -> Vec<PathUri> {
         let mut workspace_roots = self
             .workspace_roots

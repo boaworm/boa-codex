@@ -661,6 +661,16 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
     )
     .await?;
     embedded_network_policy.activate(&mut config);
+    config.install_cwd_confinement();
+    if !config.parent_items_needing_approval().is_empty() {
+        config = build_exec_config(
+            overrides.clone(),
+            dangerously_bypass_approvals_and_sandbox,
+            build_config,
+        )
+        .await?;
+        embedded_network_policy.activate(&mut config);
+    }
     #[allow(clippy::print_stderr)]
     if config
         .config_layer_stack

@@ -191,7 +191,7 @@ impl UnifiedExecProcess {
         self.output_tx.subscribe()
     }
 
-    pub(super) fn cancellation_token(&self) -> CancellationToken {
+    pub(crate) fn cancellation_token(&self) -> CancellationToken {
         self.output.cancellation_token.clone()
     }
 
@@ -306,7 +306,7 @@ impl UnifiedExecProcess {
         self.state_rx.borrow().failure_message.clone()
     }
 
-    pub(super) async fn check_for_sandbox_denial(&self) -> Result<(), UnifiedExecError> {
+    pub(crate) async fn check_for_sandbox_denial(&self) -> Result<(), UnifiedExecError> {
         // A closed output stream cannot provide any more denial context.
         if !self.output.output_closed.load(Ordering::Acquire) {
             let closed = self.output.output_closed_notify.notified();

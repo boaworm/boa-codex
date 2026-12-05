@@ -1082,7 +1082,7 @@ fn permissions_options(keymap: &ApprovalKeymap) -> Vec<ApprovalOption> {
         .filter(|shortcut| shortcut.parts() != (KeyCode::Esc, KeyModifiers::NONE))
         .collect();
 
-    vec![
+    let mut options = vec![
         ApprovalOption {
             label: "Yes, grant these permissions for this turn".to_string(),
             decision: ApprovalDecision::Permissions(PermissionsDecision::GrantForTurn),
@@ -1105,7 +1105,26 @@ fn permissions_options(keymap: &ApprovalKeymap) -> Vec<ApprovalOption> {
             decision: ApprovalDecision::Permissions(PermissionsDecision::Deny),
             shortcuts: deny_shortcuts,
         },
-    ]
+    ];
+    // boa-codex: while confined to the cwd every grant lasts for the session, so
+    // do not offer a per-turn one; the approve key moves to the session grant.
+    if codex_protocol::cwd_confinement::active().is_some() {
+        options.retain(|option| {
+            !matches!(
+                option.decision,
+                ApprovalDecision::Permissions(PermissionsDecision::GrantForTurn)
+            )
+        });
+        for option in &mut options {
+            if matches!(
+                option.decision,
+                ApprovalDecision::Permissions(PermissionsDecision::GrantForSession)
+            ) {
+                option.shortcuts.extend(keymap.approve.clone());
+            }
+        }
+    }
+    options
 }
 
 /// Build MCP elicitation options with stable cancellation semantics.

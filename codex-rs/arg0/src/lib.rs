@@ -191,7 +191,11 @@ where
     // this executable. Admittedly, we could invoke `keep()` on it, but it
     // would be nice to avoid leaving temporary directories behind, if possible.
     let path_entry_guard = arg0_dispatch();
-    let current_exe = std::env::current_exe().ok();
+    // boa-codex: use the real file, not a symlink it was launched through. The
+    // sandbox re-runs this executable and may only read the file itself.
+    let current_exe = std::env::current_exe()
+        .ok()
+        .map(|exe| std::fs::canonicalize(&exe).unwrap_or(exe));
 
     // Regular invocation. Run the async entry point on a thread with the same
     // stack budget as Tokio workers; `Runtime::block_on` otherwise runs the
@@ -387,7 +391,9 @@ fn prepare_aliases_in_home(
 
     let paths = Arg0DispatchPaths {
         main_execve_wrapper_exe: None,
-        codex_self_exe: std::env::current_exe().ok(),
+        codex_self_exe: std::env::current_exe()
+            .ok()
+            .map(|exe| std::fs::canonicalize(&exe).unwrap_or(exe)),
         codex_linux_sandbox_exe: {
             #[cfg(target_os = "linux")]
             {

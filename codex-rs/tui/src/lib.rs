@@ -176,6 +176,7 @@ mod notifications;
 pub(crate) mod onboarding;
 mod oss_selection;
 mod pager_overlay;
+mod parent_items;
 mod projectless;
 pub(crate) mod public_widgets;
 mod render;
@@ -1536,6 +1537,24 @@ async fn run_ratatui_app(
         &crate::local_settings::LocalSettings::from(&config),
         config.cwd.as_path(),
     );
+
+    // boa-codex: a reload applies the answers about parent folders.
+    if parent_items::ask(&mut tui, &config).await? {
+        config = load_config_or_exit_with_fallback_cwd(
+            cli_kv_overrides.clone(),
+            overrides.clone(),
+            loader_overrides.clone(),
+            cloud_config_bundle.clone(),
+            strict_config,
+            Some(config.cwd.to_path_buf()),
+            managed_worktree.as_ref(),
+        )
+        .await;
+        if uses_embedded_network_policy {
+            embedded_network_policy.bind_config(&mut config);
+        }
+    }
+    config.install_cwd_confinement();
 
     // Count launches that reach final config resolution, regardless of screen policy.
     if config.analytics_enabled != Some(false)

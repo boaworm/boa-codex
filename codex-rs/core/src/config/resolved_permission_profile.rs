@@ -1,10 +1,30 @@
 use codex_config::Constrained;
 use codex_config::ConstraintResult;
+use codex_protocol::cwd_confinement;
 use codex_protocol::models::ActivePermissionProfile;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::models::PermissionProfileSnapshot;
 use codex_protocol::models::ProfileWorkspaceRoot;
 use codex_utils_path_uri::PathUri;
+
+/// boa-codex: narrows a baseline profile to the installed cwd confinement.
+fn confine(snapshot: PermissionProfileSnapshot) -> PermissionProfileSnapshot {
+    if cwd_confinement::active().is_none() {
+        return snapshot;
+    }
+    let profile = cwd_confinement::confine_profile(
+        snapshot.permission_profile(),
+        /*workspace_roots*/ None,
+    );
+    match snapshot.active_permission_profile() {
+        Some(active) => PermissionProfileSnapshot::active_with_profile_workspace_roots(
+            profile,
+            active,
+            snapshot.profile_workspace_roots().to_vec(),
+        ),
+        None => PermissionProfileSnapshot::legacy(profile),
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PermissionProfileState {
@@ -46,7 +66,7 @@ impl PermissionProfileState {
         constrained_permission_profile: Constrained<PermissionProfile>,
         permission_profile: PermissionProfileSnapshot,
     ) -> ConstraintResult<Self> {
-        let permission_profile = Constrained::new(permission_profile, move |candidate| {
+        let permission_profile = Constrained::new(confine(permission_profile), move |candidate| {
             constrained_permission_profile.can_set(candidate.permission_profile())
         })?;
         Ok(Self { permission_profile })
@@ -80,14 +100,18 @@ impl PermissionProfileState {
         &mut self,
         permission_profile: PermissionProfile,
     ) -> ConstraintResult<()> {
-        self.permission_profile
-            .set(PermissionProfileSnapshot::legacy(permission_profile))
+        self.set_permission_profile_snapshot(PermissionProfileSnapshot::legacy(permission_profile))
     }
 
     pub(crate) fn set_permission_profile_snapshot(
         &mut self,
         snapshot: PermissionProfileSnapshot,
     ) -> ConstraintResult<()> {
-        self.permission_profile.set(snapshot)
+        self.permission_profile.set(confine(snapshot))
+    }
+
+    /// Re-applies the cwd confinement after it has been installed.
+    pub(crate) fn reconfine(&mut self) -> ConstraintResult<()> {
+        self.set_permission_profile_snapshot(self.snapshot())
     }
 }

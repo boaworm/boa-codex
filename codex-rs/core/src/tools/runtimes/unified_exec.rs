@@ -21,6 +21,7 @@ use crate::tools::flat_tool_name;
 use crate::tools::handlers::unified_exec::preparation::PreparedExecCommand;
 use crate::tools::network_approval::NetworkApprovalSpec;
 use crate::tools::network_approval::remote_network_proxy_launch;
+use crate::tools::outside_access;
 use crate::tools::runtimes::RuntimePathPrepends;
 use crate::tools::runtimes::exec_env_for_sandbox_permissions;
 use crate::tools::runtimes::maybe_wrap_shell_lc_with_snapshot;
@@ -105,6 +106,8 @@ pub(crate) struct UnifiedExecAttempt {
     pub(crate) process: UnifiedExecProcess,
     pub(crate) metrics_sidecar: Option<PluginMetricsSidecar>,
     pub(crate) permissions: TerminalPermissions,
+    /// Time already spent waiting for the process before returning it.
+    pub(crate) settled: std::time::Duration,
 }
 
 fn unified_exec_options(
@@ -138,6 +141,13 @@ impl Sandboxable for UnifiedExecRuntime<'_> {
 }
 
 impl Approvable<UnifiedExecRequest<'_>> for UnifiedExecRuntime<'_> {
+    fn requested_permissions<'a>(
+        &self,
+        req: &'a UnifiedExecRequest<'_>,
+    ) -> Option<&'a codex_protocol::models::AdditionalPermissionProfile> {
+        req.prepared.permissions.additional_permissions.as_ref()
+    }
+
     fn approval_action(
         &self,
         req: &UnifiedExecRequest<'_>,
@@ -645,9 +655,23 @@ impl<'a> ToolRuntime<UnifiedExecRequest<'_>, UnifiedExecAttempt> for UnifiedExec
                 prepared.turn_environment.environment().as_ref(),
             )
             .await;
+        // boa-codex: a denial can only be asked about, and the command re-run,
+        // while this attempt is still open.
+        let (process, settled) = match process {
+            Ok(process) => {
+                outside_access::wait_for_denial(
+                    process,
+                    prepared.yield_time_ms,
+                    &ctx.cancellation_token,
+                )
+                .await
+            }
+            Err(err) => (Err(err), std::time::Duration::ZERO),
+        };
         let mut process = with_launch_failure_events(process, prepared, ctx).await?;
         process._shell_snapshot = shell_snapshot;
         Ok(UnifiedExecAttempt {
+            settled,
             process,
             metrics_sidecar,
             permissions,

@@ -157,6 +157,15 @@ async fn read_agents_md(
         let mut data = match fs.read_file(&p, ReadFileOptions::default(), sandbox).await {
             Ok(data) => data,
             Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            // boa-codex: typically a parent directory's file, which is outside
+            // the cwd confinement. Say so rather than failing the session.
+            Err(err) if is_confined_denial(&err) => {
+                warnings.push(format!(
+                    "Skipped project instructions at `{}`: outside the working directory.",
+                    p.inferred_native_path_string()
+                ));
+                continue;
+            }
             Err(err) => return Err(err),
         };
         let size = data.len();
@@ -222,6 +231,16 @@ async fn agents_md_paths(
         }
     };
     let filenames = candidate_filenames(config, cwd);
+    // boa-codex: when parent folders are gated, discovery stays in the cwd and
+    // approved parent files are added in front, outermost first.
+    if let Some(approved) = codex_protocol::cwd_confinement::approved_parent_items() {
+        let mut found: Vec<PathUri> = cwd
+            .to_abs_path()
+            .map(|cwd| approved_parent_instructions(approved, &cwd, &filenames))
+            .unwrap_or_default();
+        found.extend(batched_instruction_paths(fs, cwd, &[], &filenames, sandbox).await?);
+        return Ok(found);
+    }
     match batched_instruction_paths(fs, cwd, &project_root_markers, &filenames, sandbox).await {
         Ok(paths) => return Ok(paths),
         Err(err) if err.kind() == io::ErrorKind::Unsupported => {}
@@ -279,6 +298,31 @@ async fn agents_md_paths(
         }
     }
     Ok(found)
+}
+
+fn approved_parent_instructions(
+    approved: Vec<AbsolutePathBuf>,
+    cwd: &AbsolutePathBuf,
+    names: &[&str],
+) -> Vec<PathUri> {
+    let mut files: Vec<AbsolutePathBuf> = approved
+        .into_iter()
+        .filter(|path| {
+            path.parent()
+                .is_some_and(|dir| dir != *cwd && cwd.as_path().starts_with(dir.as_path()))
+                && path
+                    .as_path()
+                    .file_name()
+                    .is_some_and(|file| names.iter().any(|name| file == *name))
+                // Re-checked here: it must not have become a symlink since.
+                && path
+                    .as_path()
+                    .symlink_metadata()
+                    .is_ok_and(|metadata| metadata.is_file())
+        })
+        .collect();
+    files.sort_by_key(|path| path.as_path().components().count());
+    files.iter().map(PathUri::from_abs_path).collect()
 }
 
 /// Start with the working directory, which is always in scope. The first batch
@@ -367,8 +411,21 @@ fn select_instruction(
         Ok(metadata) if metadata.is_file => Some(Ok(path)),
         Ok(_) => None,
         Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+        // Reading it reports the skip.
+        Err(err) if is_confined_denial(&err) => Some(Ok(path)),
         Err(err) => Some(Err(err)),
     }
+}
+
+fn is_confined_denial(err: &io::Error) -> bool {
+    // The sandboxed filesystem helper reports a denial as `InvalidInput`
+    // carrying the operating system's message.
+    codex_protocol::cwd_confinement::active().is_some()
+        && (err.kind() == io::ErrorKind::PermissionDenied
+            || err.kind() == io::ErrorKind::InvalidInput
+                && ["Operation not permitted", "Permission denied"]
+                    .iter()
+                    .any(|message| err.to_string().contains(message)))
 }
 
 fn candidate_filenames<'a>(config: &'a Config, cwd: &PathUri) -> Vec<&'a str> {

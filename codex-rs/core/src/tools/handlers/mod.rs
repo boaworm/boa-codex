@@ -16,7 +16,7 @@ mod new_context_window;
 pub(crate) mod new_context_window_spec;
 mod plan;
 pub(crate) mod plan_spec;
-mod request_permissions;
+pub(crate) mod request_permissions;
 mod request_user_input;
 mod request_user_input_async;
 pub(crate) mod request_user_input_spec;

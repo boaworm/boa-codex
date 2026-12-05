@@ -14,6 +14,7 @@ use crate::tools::network_approval::DeferredNetworkApproval;
 use crate::tools::network_approval::NetworkApprovalSpec;
 use crate::tools::network_approval::begin_network_approval;
 use crate::tools::network_approval::finish_deferred_network_approval;
+use crate::tools::outside_access;
 use crate::tools::sandboxing::ExecApprovalRequirement;
 use crate::tools::sandboxing::SandboxAttempt;
 use crate::tools::sandboxing::SandboxOverride;
@@ -37,6 +38,8 @@ use codex_sandboxing::SandboxManager;
 use codex_sandboxing::SandboxSelection;
 use codex_sandboxing::SandboxType;
 use codex_sandboxing::policy_transforms::effective_network_sandbox_policy;
+use codex_sandboxing::policy_transforms::effective_permission_profile;
+use codex_sandboxing::policy_transforms::merge_permission_profiles;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -233,6 +236,16 @@ impl ToolOrchestrator {
             }
         }
 
+        if initial_approval_source == Some(ApprovalResolutionSource::User)
+            && let Some(permissions) = tool.requested_permissions(req)
+        {
+            outside_access::remember(
+                &tool_ctx.session,
+                &environment.selection.environment_id,
+                permissions,
+            );
+        }
+
         // 2) First attempt under the selected sandbox.
         let unsandboxed_allowed = unsandboxed_execution_allowed(&file_system_sandbox_policy);
         let sandbox_override = sandbox_override_for_first_attempt(
@@ -392,8 +405,52 @@ impl ToolOrchestrator {
         };
 
         let initial_attempt_start = Instant::now();
-        let (first_result, first_deferred_network_approval) =
+        let (mut first_result, mut first_deferred_network_approval) =
             Self::run_attempt(tool, req, tool_ctx, &initial_attempt, network_approval_spec).await;
+        // While confined to the cwd, ask about each path a command was blocked
+        // on and run it again with what the user approved.
+        let mut approved = None;
+        for round in 0..outside_access::MAX_ROUNDS {
+            let Err(ToolError::Codex(err)) = &first_result else {
+                break;
+            };
+            let CodexErrorDetails::Sandbox(SandboxErr::Denied {
+                output,
+                network_policy_decision: None,
+            }) = err.details()
+            else {
+                break;
+            };
+            let current = effective_permission_profile(initial_permissions, approved.as_ref());
+            let Some(granted) = outside_access::ask_for_blocked_paths(
+                tool_ctx,
+                environment,
+                &sandbox_policy_cwd,
+                &current,
+                &output.aggregated_output.text,
+                round,
+            )
+            .await
+            else {
+                break;
+            };
+            approved = merge_permission_profiles(approved.as_ref(), Some(&granted));
+            let permissions = effective_permission_profile(initial_permissions, approved.as_ref());
+            let exec_server_permissions = effective_permission_profile(
+                initial_attempt.exec_server_permissions,
+                approved.as_ref(),
+            );
+            let attempt = SandboxAttempt {
+                permissions: &permissions,
+                exec_server_permissions: &exec_server_permissions,
+                network_denial_cancellation_token: None,
+                network_proxy: None,
+                ..initial_attempt
+            };
+            let network_approval_spec = tool.network_approval_spec(req, tool_ctx);
+            (first_result, first_deferred_network_approval) =
+                Self::run_attempt(tool, req, tool_ctx, &attempt, network_approval_spec).await;
+        }
         let initial_duration = initial_attempt_start.elapsed();
         match first_result {
             Ok(out) => {

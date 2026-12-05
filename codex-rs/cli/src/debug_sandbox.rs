@@ -347,7 +347,7 @@ async fn start_command_under_sandbox(
         }
         None => codex_linux_sandbox_exe,
     };
-    let config = load_debug_sandbox_config(
+    let mut config = load_debug_sandbox_config(
         config_overrides
             .parse_overrides()
             .map_err(anyhow::Error::msg)?,
@@ -357,7 +357,7 @@ async fn start_command_under_sandbox(
     )
     .await?;
 
-    let cwd = &config.cwd;
+    let cwd = &config.cwd.clone();
     let env = create_env(
         &config.permissions.shell_environment_policy,
         /*thread_id*/ None,
@@ -395,6 +395,11 @@ async fn start_command_under_sandbox(
     } else {
         base_profile
     };
+    config.install_cwd_confinement();
+    let permission_profile = codex_protocol::cwd_confinement::confine_profile(
+        &permission_profile,
+        /*workspace_roots*/ None,
+    );
     let use_legacy_landlock = sandbox_state.as_ref().map_or_else(
         || config.features.use_legacy_landlock(),
         |state| state.use_legacy_landlock,

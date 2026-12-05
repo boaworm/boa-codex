@@ -1255,6 +1255,11 @@ fn sanitize_project_config(
         }
     }
     if let Some(features) = table.get_mut("features").and_then(TomlValue::as_table_mut) {
+        for key in ["allow_outside_reads", "allow_outside_writes"] {
+            if features.remove(key).is_some() {
+                ignored_keys.push(format!("features.{key}"));
+            }
+        }
         if credential_broker == CredentialBrokerProjectState::Enabled
             && features.remove("shell_snapshot").is_some()
         {
@@ -1770,13 +1775,16 @@ async fn discover_project_layers(
     let codex_home_abs = AbsolutePathBuf::from_absolute_path(codex_home)?;
     let codex_home_normalized =
         normalize_path(codex_home_abs.as_path()).unwrap_or_else(|_| codex_home_abs.to_path_buf());
+    // boa-codex: when parent folders are gated, a `.codex` above the cwd loads
+    // only if the user approved it, however far up it is.
+    let approved = codex_protocol::cwd_confinement::approved_parent_items();
     let mut dirs = cwd
         .ancestors()
         .scan(false, |done, a| {
             if *done {
                 None
             } else {
-                if &a == project_root {
+                if approved.is_none() && &a == project_root {
                     *done = true;
                 }
                 Some(a)
@@ -1799,8 +1807,20 @@ async fn discover_project_layers(
             continue;
         }
 
+        let approved_parent = match &approved {
+            Some(approved) if dir != *cwd => {
+                if !approved.contains(&dot_codex_abs) {
+                    continue;
+                }
+                true
+            }
+            _ => false,
+        };
+
         let decision = trust_context.decision_for_dir(&dir);
-        let disabled_reason = trust_context.disabled_reason_for_decision(&decision);
+        let disabled_reason = trust_context
+            .disabled_reason_for_decision(&decision)
+            .filter(|_| !approved_parent);
         let hooks_config_folder_override = trust_context.root_checkout_hooks_folder_for_dir(&dir);
         let dot_codex_normalized =
             normalize_path(dot_codex_abs.as_path()).unwrap_or_else(|_| dot_codex_abs.to_path_buf());

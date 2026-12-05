@@ -15,6 +15,7 @@ mod native_tool_review;
 pub(crate) use native_tool_review::review as review_native_tool_call;
 pub(crate) mod network_approval;
 pub(crate) mod orchestrator;
+pub(crate) mod outside_access;
 pub(crate) mod parallel;
 pub(crate) mod registry;
 pub(crate) mod router;

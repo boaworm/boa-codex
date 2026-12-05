@@ -556,7 +556,7 @@ pub async fn run_main_with_transport_options(
         .await?;
     let mut config_warnings = Vec::new();
     let mut plugin_startup_config = PluginStartupConfig::Current;
-    let config = match startup.config {
+    let mut config = match startup.config {
         Ok(config) => config,
         Err(err) if is_unsupported_untrusted_approval_policy_error(&err) => {
             return Err(err);
@@ -612,6 +612,7 @@ pub async fn run_main_with_transport_options(
                 ))
             }
         };
+    config.install_cwd_confinement();
     // Executor credentials belong to the selected environment, not the current account.
     // Each request and connection still acquires a revocable application-policy permit.
     let environment_http_client_factory = config

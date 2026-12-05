@@ -295,6 +295,9 @@ pub(crate) fn sandbox_override_for_first_attempt(
 ) -> SandboxOverride {
     // Only actual approval of an explicit escalation may widen the filesystem;
     // a command allow rule does not authorize removing filesystem restrictions.
+    if codex_protocol::cwd_confinement::active().is_some() {
+        return SandboxOverride::NoOverride;
+    }
     if !unsandboxed_execution_allowed(file_system_sandbox_policy) {
         return if sandbox_permissions.requires_escalated_permissions() && already_approved {
             SandboxOverride::EscalatedSandboxWithRestrictions
@@ -331,7 +334,8 @@ pub(crate) fn sandbox_override_for_first_attempt(
 pub(crate) fn unsandboxed_execution_allowed(
     file_system_sandbox_policy: &FileSystemSandboxPolicy,
 ) -> bool {
-    !file_system_sandbox_policy.has_denied_read_restrictions()
+    codex_protocol::cwd_confinement::active().is_none()
+        && !file_system_sandbox_policy.has_denied_read_restrictions()
 }
 
 pub(crate) fn sandbox_permissions_preserving_denied_reads(
@@ -390,6 +394,11 @@ pub(crate) trait Approvable<Req> {
             AskForApproval::OnRequest => false,
             AskForApproval::Granular(granular_config) => granular_config.sandbox_approval,
         }
+    }
+
+    /// Extra permissions this request runs with once approved.
+    fn requested_permissions<'a>(&self, _req: &'a Req) -> Option<&'a AdditionalPermissionProfile> {
+        None
     }
 
     fn approval_action(&self, req: &Req, call_id: &str) -> std::io::Result<ApprovalAction>;

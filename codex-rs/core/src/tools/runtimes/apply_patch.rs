@@ -128,6 +128,13 @@ impl Sandboxable for ApplyPatchRuntime {
 }
 
 impl Approvable<ApplyPatchRequest> for ApplyPatchRuntime {
+    fn requested_permissions<'a>(
+        &self,
+        req: &'a ApplyPatchRequest,
+    ) -> Option<&'a codex_protocol::models::AdditionalPermissionProfile> {
+        req.additional_permissions.as_ref()
+    }
+
     fn approval_action(
         &self,
         req: &ApplyPatchRequest,

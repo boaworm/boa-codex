@@ -795,19 +795,20 @@ pub(crate) fn create_seatbelt_command_args_with_profile(
             profile,
             MacosSeatbeltProfile::Process | MacosSeatbeltProfile::ProcessWithInheritedTerminal
         );
-    let scratch_reads = if include_process_defaults {
-        let (reads, writes) = scratch::scratch_access_roots(
-            file_system_sandbox_policy,
-            sandbox_policy_cwd,
-            &resolved_filesystem_permissions,
-        )?;
-        resolved_filesystem_permissions
-            .writable_roots
-            .extend(writes);
-        reads
-    } else {
-        Vec::new()
-    };
+    let scratch_reads =
+        if include_process_defaults && codex_protocol::cwd_confinement::active().is_none() {
+            let (reads, writes) = scratch::scratch_access_roots(
+                file_system_sandbox_policy,
+                sandbox_policy_cwd,
+                &resolved_filesystem_permissions,
+            )?;
+            resolved_filesystem_permissions
+                .writable_roots
+                .extend(writes);
+            reads
+        } else {
+            Vec::new()
+        };
     let allowed_symlinked_codex_home = allowed_symlinked_codex_home
         .cloned()
         .map(normalize_top_level_alias_for_sandbox)

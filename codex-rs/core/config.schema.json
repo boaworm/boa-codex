@@ -802,6 +802,12 @@
             "agent_message_board_mcp": {
               "type": "boolean"
             },
+            "allow_outside_reads": {
+              "type": "boolean"
+            },
+            "allow_outside_writes": {
+              "type": "boolean"
+            },
             "analytics_plan_history": {
               "type": "boolean"
             },
@@ -7843,6 +7849,12 @@
           "type": "boolean"
         },
         "agent_message_board_mcp": {
+          "type": "boolean"
+        },
+        "allow_outside_reads": {
+          "type": "boolean"
+        },
+        "allow_outside_writes": {
           "type": "boolean"
         },
         "analytics_plan_history": {

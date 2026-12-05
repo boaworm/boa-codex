@@ -3742,7 +3742,15 @@ impl Session {
         if response.permissions.is_empty() {
             return;
         }
-        match response.scope {
+        // boa-codex: a path the user approves stays approved for the session.
+        let scope = if codex_protocol::cwd_confinement::active().is_some()
+            && !response.strict_auto_review
+        {
+            PermissionGrantScope::Session
+        } else {
+            response.scope
+        };
+        match scope {
             PermissionGrantScope::Turn => {
                 let permissions: AdditionalPermissionProfile = response.permissions.clone().into();
                 turn_context.record_granted_permissions(
