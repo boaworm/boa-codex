@@ -480,7 +480,7 @@ async fn record_initial_history_resumed_bare_turn_context_does_not_hydrate_previ
         comp_hash: None,
         collaboration_mode: Some(turn_context.collaboration_mode()),
         multi_agent_version: None,
-        realtime_active: Some(turn_context.realtime_active),
+        realtime_active: None,
         cyber_access_program: None,
         effort: turn_context.reasoning_effort().cloned(),
         summary: Some(codex_protocol::config_types::ReasoningSummary::Auto),
@@ -525,7 +525,7 @@ async fn record_initial_history_resumed_hydrates_previous_turn_settings_from_lif
         comp_hash: Some("comp-hash-a".to_string()),
         collaboration_mode: Some(turn_context.collaboration_mode()),
         multi_agent_version: None,
-        realtime_active: Some(turn_context.realtime_active),
+        realtime_active: None,
         cyber_access_program: None,
         effort: turn_context.reasoning_effort().cloned(),
         summary: Some(codex_protocol::config_types::ReasoningSummary::Auto),
@@ -588,7 +588,7 @@ async fn record_initial_history_resumed_hydrates_previous_turn_settings_from_lif
             model: previous_model.to_string(),
             comp_hash: Some("comp-hash-a".to_string()),
             cyber_access_program: None,
-            realtime_active: Some(turn_context.realtime_active),
+            realtime_active: None,
         })
     );
 }
@@ -726,7 +726,7 @@ async fn reconstruct_history_rollback_keeps_history_and_metadata_in_sync_for_com
         json!({
             "model": turn_context.model_info().slug,
             "comp_hash": null,
-            "realtime_active": turn_context.realtime_active,
+            "realtime_active": null,
             "cyber_access_program": "daybreak_blue",
         })
     );
@@ -836,7 +836,7 @@ async fn reconstruct_history_rollback_keeps_history_and_metadata_in_sync_for_inc
         json!({
             "model": turn_context.model_info().slug,
             "comp_hash": null,
-            "realtime_active": turn_context.realtime_active,
+            "realtime_active": null,
             "cyber_access_program": "daybreak_blue",
         })
     );
@@ -984,7 +984,7 @@ async fn reconstruct_history_rollback_skips_non_user_turns_for_history_and_metad
             model: turn_context.model_info().slug.clone(),
             comp_hash: None,
             cyber_access_program: None,
-            realtime_active: Some(turn_context.realtime_active),
+            realtime_active: None,
         })
     );
     assert_eq!(
@@ -1096,7 +1096,7 @@ async fn reconstruct_history_rollback_counts_inter_agent_assistant_turns() {
             model: turn_context.model_info().slug.clone(),
             comp_hash: None,
             cyber_access_program: None,
-            realtime_active: Some(turn_context.realtime_active),
+            realtime_active: None,
         })
     );
     assert_eq!(
@@ -1353,7 +1353,7 @@ async fn record_initial_history_resumed_rollback_drops_incomplete_user_turn_comp
             model: turn_context.model_info().slug.clone(),
             comp_hash: None,
             cyber_access_program: None,
-            realtime_active: Some(turn_context.realtime_active),
+            realtime_active: None,
         })
     );
     assert_eq!(
@@ -1647,7 +1647,6 @@ async fn bounded_replay_matches_full_replay_after_empty_turn_compactions(
                         next_item_ordinal: None,
                         rejected_audio_file_ids: Default::default(),
                         dynamic_tools: None,
-                        observation_clock_floor_ms: None,
                         multi_agent_version: None,
                         last_started_turn_id: Some(format!("wake-{window_number}")),
                         turn_attribution: None,
@@ -2181,7 +2180,7 @@ async fn record_initial_history_resumed_turn_context_after_compaction_reestablis
         comp_hash: None,
         collaboration_mode: Some(turn_context.collaboration_mode()),
         multi_agent_version: None,
-        realtime_active: Some(turn_context.realtime_active),
+        realtime_active: None,
         cyber_access_program: None,
         effort: turn_context.reasoning_effort().cloned(),
         summary: Some(codex_protocol::config_types::ReasoningSummary::Auto),
@@ -2257,7 +2256,7 @@ async fn record_initial_history_resumed_turn_context_after_compaction_reestablis
             model: previous_model.to_string(),
             comp_hash: None,
             cyber_access_program: None,
-            realtime_active: Some(turn_context.realtime_active),
+            realtime_active: None,
         })
     );
     assert_eq!(
@@ -2278,7 +2277,7 @@ async fn record_initial_history_resumed_turn_context_after_compaction_reestablis
             comp_hash: None,
             collaboration_mode: Some(turn_context.collaboration_mode()),
             multi_agent_version: None,
-            realtime_active: Some(turn_context.realtime_active),
+            realtime_active: None,
             cyber_access_program: None,
             effort: turn_context.reasoning_effort().cloned(),
             summary: Some(codex_protocol::config_types::ReasoningSummary::Auto),
@@ -2307,7 +2306,7 @@ async fn record_initial_history_resumed_aborted_turn_without_id_clears_active_tu
         comp_hash: None,
         collaboration_mode: Some(turn_context.collaboration_mode()),
         multi_agent_version: None,
-        realtime_active: Some(turn_context.realtime_active),
+        realtime_active: None,
         cyber_access_program: None,
         effort: turn_context.reasoning_effort().cloned(),
         summary: Some(codex_protocol::config_types::ReasoningSummary::Auto),
@@ -2416,7 +2415,7 @@ async fn record_initial_history_resumed_aborted_turn_without_id_clears_active_tu
             model: previous_model.to_string(),
             comp_hash: None,
             cyber_access_program: None,
-            realtime_active: Some(turn_context.realtime_active),
+            realtime_active: None,
         })
     );
     assert!(session.reference_context_item().await.is_none());
@@ -2449,7 +2448,7 @@ async fn record_initial_history_resumed_unmatched_abort_preserves_active_turn_fo
         comp_hash: None,
         collaboration_mode: Some(turn_context.collaboration_mode()),
         multi_agent_version: None,
-        realtime_active: Some(turn_context.realtime_active),
+        realtime_active: None,
         cyber_access_program: None,
         effort: turn_context.reasoning_effort().cloned(),
         summary: Some(codex_protocol::config_types::ReasoningSummary::Auto),
@@ -2552,7 +2551,7 @@ async fn record_initial_history_resumed_unmatched_abort_preserves_active_turn_fo
             model: current_model.to_string(),
             comp_hash: None,
             cyber_access_program: None,
-            realtime_active: Some(turn_context.realtime_active),
+            realtime_active: None,
         })
     );
     assert_eq!(
@@ -2583,7 +2582,7 @@ async fn record_initial_history_resumed_trailing_incomplete_turn_compaction_clea
         comp_hash: None,
         collaboration_mode: Some(turn_context.collaboration_mode()),
         multi_agent_version: None,
-        realtime_active: Some(turn_context.realtime_active),
+        realtime_active: None,
         cyber_access_program: None,
         effort: turn_context.reasoning_effort().cloned(),
         summary: Some(codex_protocol::config_types::ReasoningSummary::Auto),
@@ -2681,7 +2680,7 @@ async fn record_initial_history_resumed_trailing_incomplete_turn_compaction_clea
             model: previous_model.to_string(),
             comp_hash: None,
             cyber_access_program: None,
-            realtime_active: Some(turn_context.realtime_active),
+            realtime_active: None,
         })
     );
     assert!(session.reference_context_item().await.is_none());
@@ -2736,7 +2735,7 @@ async fn record_initial_history_resumed_trailing_incomplete_turn_preserves_turn_
             model: turn_context.model_info().slug.clone(),
             comp_hash: None,
             cyber_access_program: None,
-            realtime_active: Some(turn_context.realtime_active),
+            realtime_active: None,
         })
     );
     assert_eq!(
@@ -2767,7 +2766,7 @@ async fn record_initial_history_resumed_replaced_incomplete_compacted_turn_clear
         comp_hash: None,
         collaboration_mode: Some(turn_context.collaboration_mode()),
         multi_agent_version: None,
-        realtime_active: Some(turn_context.realtime_active),
+        realtime_active: None,
         cyber_access_program: None,
         effort: turn_context.reasoning_effort().cloned(),
         summary: Some(codex_protocol::config_types::ReasoningSummary::Auto),
@@ -2879,123 +2878,8 @@ async fn record_initial_history_resumed_replaced_incomplete_compacted_turn_clear
             model: previous_model.to_string(),
             comp_hash: None,
             cyber_access_program: None,
-            realtime_active: Some(turn_context.realtime_active),
+            realtime_active: None,
         })
     );
     assert!(session.reference_context_item().await.is_none());
-}
-
-#[tokio::test]
-async fn annotated_realtime_input_replays_as_the_ordinary_input() {
-    use codex_history::CodexHarnessMetadata;
-    use codex_history::RealtimeHandoffMetadata;
-    use codex_protocol::ResponseItemId;
-    use codex_protocol::realtime::RealtimeHandoffMode;
-    use codex_protocol::realtime::RealtimeItemContent;
-
-    let (session, turn) = make_session_and_context().await;
-    let mut item = user_message("accepted exactly");
-    item.set_id(Some(ResponseItemId::from_server("msg_acceptance".into())));
-    item.set_turn_id_if_missing("accepted-turn");
-    let envelope = ResponseItemEnvelope {
-        item,
-        metadata: Some(CodexHarnessMetadata {
-            realtime_handoff: Some(Box::new(RealtimeHandoffMetadata {
-                event_id: "event_acceptance".into(),
-                realtime_session_id: "voice".into(),
-                observed_at_ms: 42,
-                handoff_id: "handoff".into(),
-                mode: RealtimeHandoffMode::Start,
-                source_event_ids: vec!["speech".into()],
-            })),
-            ..Default::default()
-        }),
-    };
-    assert!(matches!(
-        envelope.realtime_handoff_item().unwrap().content,
-        RealtimeItemContent::TurnInputAccepted { turn_id, input, .. }
-            if turn_id == "accepted-turn" && input == "accepted exactly"
-    ));
-    let restored = session
-        .reconstruct_history_from_rollout(&turn, &[RolloutItem::ResponseItem(envelope.clone())])
-        .await;
-    assert_eq!(restored.history.len(), 1);
-    assert_eq!(restored.history[0].item, envelope.item);
-    assert_eq!(
-        restored.history[0]
-            .metadata
-            .as_ref()
-            .unwrap()
-            .realtime_handoff,
-        envelope.metadata.as_ref().unwrap().realtime_handoff
-    );
-    assert_eq!(restored.last_started_turn_id, None);
-}
-
-#[tokio::test]
-async fn hangup_input_replays_once_and_does_not_create_a_rollback_boundary() {
-    use codex_protocol::realtime::RealtimeItem;
-    use codex_protocol::realtime::RealtimeItemContent;
-
-    let (session, turn) = make_session_and_context().await;
-    let receipt = RealtimeItem {
-        id: "event_tail".into(),
-        realtime_session_id: "voice".into(),
-        observed_at_ms: Some(42),
-        content: RealtimeItemContent::SessionInputSaved {
-            reason: codex_protocol::realtime::SessionInputReason::SessionEnd,
-            source_event_ids: vec!["speech".into()],
-            input_item_id: "msg_tail".into(),
-            input: "use the smaller logo".into(),
-        },
-    };
-    let tail = Session::realtime_carryover_input(&receipt).unwrap();
-    let turn_a = user_message("turn A");
-    let turn_b = user_message("turn B");
-    let rollback = RolloutItem::EventMsg(EventMsg::ThreadRolledBack(ThreadRolledBackEvent {
-        num_turns: 1,
-    }));
-    let records = vec![
-        RolloutItem::ResponseItem(turn_a.clone().into()),
-        RolloutItem::RealtimeItem(receipt.clone()),
-        RolloutItem::RealtimeItem(receipt.clone()),
-    ];
-    let restored = session
-        .reconstruct_history_from_rollout(&turn, &records)
-        .await;
-    assert_eq!(restored.history.len(), 2);
-    assert_eq!(restored.history[0].item, turn_a);
-    assert_eq!(restored.history[1].item, tail.item);
-    assert!(
-        restored.history[1]
-            .metadata
-            .as_ref()
-            .unwrap()
-            .realtime_session_end_input
-    );
-
-    let mut rollback_a = records.clone();
-    rollback_a.push(rollback.clone());
-    assert!(
-        session
-            .reconstruct_history_from_rollout(&turn, &rollback_a)
-            .await
-            .history
-            .is_empty()
-    );
-
-    let mut rollback_b = records;
-    rollback_b.push(RolloutItem::ResponseItem(turn_b.into()));
-    rollback_b.push(rollback);
-    let restored = session
-        .reconstruct_history_from_rollout(&turn, &rollback_b)
-        .await;
-    assert_eq!(
-        restored
-            .history
-            .iter()
-            .map(|item| &item.item)
-            .collect::<Vec<_>>(),
-        vec![&turn_a, &tail.item]
-    );
 }

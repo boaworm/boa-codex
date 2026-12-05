@@ -27,7 +27,6 @@ pub use guardian::ResolvedAutoReviewMessages;
 pub use incremental_tools::ResolvedIncrementalToolMessages;
 pub use multi_agent::ResolvedMultiAgentMessages;
 pub use plugins::ResolvedGenericPluginMessages;
-pub use plugins::ResolvedPluginRecommendationMessages;
 pub use plugins::ResolvedSelectedPluginMessages;
 
 /// Text together with whether it was supplied by the catalog, even when it equals the default.

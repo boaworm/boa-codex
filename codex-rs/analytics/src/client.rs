@@ -14,7 +14,6 @@ use crate::facts::ExternalAgentConfigImportFailureInput;
 use crate::facts::HookRunFact;
 use crate::facts::ImagePreparationFact;
 use crate::facts::McpToolCallElicitation;
-use crate::facts::PluginInstallRequested;
 use crate::facts::PluginInstallSource;
 use crate::facts::PluginMeasurementsInput;
 use crate::facts::SkillInvocation;
@@ -160,15 +159,7 @@ impl AnalyticsEventsClient {
 
     pub fn track_plugin_used(&self, tracking: TrackEventsContext, plugin: PluginTelemetryMetadata) {}
 
-    pub fn track_plugin_install_requested(
-        &self,
-        tracking: TrackEventsContext,
-        request: PluginInstallRequested,
-    ) {}
-
     pub fn track_compaction(&self, event: crate::facts::CodexCompactionEvent) {}
-
-    pub fn track_realtime_session_updated(&self, thread_id: String, realtime_session_id: String) {}
 
     pub fn track_guardian_v2_event(&self, event: GuardianV2Event) {}
 

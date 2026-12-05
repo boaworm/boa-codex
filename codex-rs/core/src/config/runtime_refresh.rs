@@ -5,7 +5,6 @@
 use crate::config::Config;
 use crate::config::ManagedFeatures;
 use crate::config::constrain_mcp_servers;
-use crate::config::resolve_tool_suggest_config_from_layer_stack;
 use codex_config::McpServerAuth;
 use codex_config::McpServerConfig;
 use codex_features::Feature;
@@ -208,9 +207,6 @@ impl Config {
             });
         if matches!(scope, RuntimeConfigRefresh::User) {
             config.active_project = incoming.active_project.clone();
-        }
-        if !matches!(scope, RuntimeConfigRefresh::Mcp) {
-            config.tool_suggest = resolve_tool_suggest_config_from_layer_stack(&layers);
         }
         config.config_layer_stack = layers
             .with_mcp_ema_cancellation(self.config_layer_stack.mcp_ema_cancellation().clone());

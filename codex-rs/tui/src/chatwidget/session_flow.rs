@@ -106,10 +106,6 @@ impl ChatWidget {
         self.daybreak_enabled = self.config.features.enabled(Feature::CliDaybreak)
             && session.daybreak_enabled
             && !matches!(display, SessionConfiguredDisplay::SideConversation);
-        // Local patch: OpenAI realtime voice was removed.
-        self.realtime_conversation_available_for_thread = false;
-        self.bottom_pane
-            .set_voice_command_enabled(self.realtime_conversation_available_for_thread);
         self.bottom_pane
             .set_queue_submissions(/*queue_submissions*/ false);
         if previous_thread_id != self.thread_id {
@@ -357,7 +353,6 @@ impl ChatWidget {
         self.current_rollout_path = rollout_path;
         self.clear_background_terminals();
         self.input_queue.clear();
-        self.reset_realtime_conversation();
         // Finish any output not yet drained from the old runtime without live completion actions.
         self.on_task_complete(
             /*last_agent_message*/ None, /*completion*/ None, /*from_replay*/ true,

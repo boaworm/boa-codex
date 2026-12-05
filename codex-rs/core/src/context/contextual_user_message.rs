@@ -11,7 +11,6 @@ use super::InternalModelContextFragment;
 use super::LegacyApplyPatchExecCommandWarning;
 use super::LegacyModelMismatchWarning;
 use super::LegacyUnifiedExecProcessLimitWarning;
-use super::RecommendedPluginsInstructions;
 use super::SubagentNotification;
 use super::TurnAborted;
 use super::UnsupportedMedia;
@@ -32,11 +31,23 @@ const CONTEXTUAL_USER_FRAGMENT_MATCHERS: &[fn(&str) -> bool] = &[
     SubagentNotification::matches_text,
     InternalModelContextFragment::matches_text,
     // compatibility for user-role recommendation messages in existing rollouts
-    RecommendedPluginsInstructions::matches_text,
+    is_recommended_plugins_text,
     LegacyUnifiedExecProcessLimitWarning::matches_text,
     LegacyApplyPatchExecCommandWarning::matches_text,
     LegacyModelMismatchWarning::matches_text,
 ];
+
+/// Plugin recommendations are no longer injected, but rollouts written while the feature existed
+/// still carry `<recommended_plugins>` text. This frozen matcher keeps those messages classified
+/// as hidden runtime context instead of visible user input.
+const RECOMMENDED_PLUGINS_START_MARKER: &str = "<recommended_plugins>";
+const RECOMMENDED_PLUGINS_END_MARKER: &str = "</recommended_plugins>";
+
+fn is_recommended_plugins_text(text: &str) -> bool {
+    let trimmed = text.trim();
+    trimmed.starts_with(RECOMMENDED_PLUGINS_START_MARKER)
+        && trimmed.ends_with(RECOMMENDED_PLUGINS_END_MARKER)
+}
 
 /// Hidden runtime context is not user authorization. Explicit user goal edits are.
 pub(crate) fn is_guardian_context_message(item: &ResponseItem) -> bool {

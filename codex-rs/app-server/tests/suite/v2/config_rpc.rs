@@ -2953,19 +2953,9 @@ fn assert_config_layers(
     } else {
         layers
     };
-    let [flags, user, system] = layers else {
-        panic!("expected session flags, user, and system layers, got {layers:?}");
+    let [user, system] = layers else {
+        panic!("expected user and system layers, got {layers:?}");
     };
-    assert_eq!(flags.name, ConfigLayerSource::SessionFlags);
-    assert_eq!(
-        flags.config,
-        json!({
-            "features": {
-                "tool_suggest": false,
-                "recommended_plugins": false,
-            },
-        })
-    );
     assert_eq!(
         user.name,
         ConfigLayerSource::User {

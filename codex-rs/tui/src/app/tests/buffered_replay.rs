@@ -259,7 +259,7 @@ fn evicted_voice_delegation_marker_still_suppresses_private_replay() {
     assert!(store.snapshot().events.is_empty());
     store.push_notification(delta("thread", "voice-turn", "unfinished"));
     assert!(store.snapshot().events.is_empty());
-    assert_eq!(store.snapshot().delegated_turns, vec!["voice-turn"]);
+    assert!(store.is_realtime_delegated_turn("voice-turn"));
     for notification in [
         ServerNotification::ReasoningSummaryPartAdded(
             codex_app_server_protocol::ReasoningSummaryPartAddedNotification {
@@ -594,7 +594,7 @@ async fn voice_handoff_replay_keeps_public_reasoning_and_hides_private_reasoning
     store.push_notification(delta(&thread_id.to_string(), "voice-turn", "private"));
     let snapshot = store.snapshot();
     assert!(snapshot.events.is_empty());
-    assert_eq!(snapshot.delegated_turns, vec!["voice-turn"]);
+    assert!(store.is_realtime_delegated_turn("voice-turn"));
 
     let mut app = make_test_app().await;
     let (widget, _sender, mut events, _ops) =

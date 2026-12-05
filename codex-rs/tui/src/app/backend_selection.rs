@@ -111,7 +111,7 @@ impl App {
     }
 
     pub(super) fn backend_draft(&self) -> Option<ThreadId> {
-        if self.voice_owner_thread_id().is_some() || !self.chat_widget.can_choose_new_backend() {
+        if !self.chat_widget.can_choose_new_backend() {
             return None;
         }
         let thread_id = self.current_displayed_thread_id()?;
@@ -165,9 +165,6 @@ impl App {
             || self.reject_pending_permission_root_switch()
         {
             return Ok(());
-        }
-        if self.voice_owner_thread_id().is_some() {
-            return Err("End the voice call before switching.".into());
         }
         let displayed_thread = self.current_displayed_thread_id();
         let outgoing_slot = backends.displayed;

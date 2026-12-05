@@ -1,4 +1,4 @@
-//! Sparse model-catalog wording for generic, selected, and recommended plugins.
+//! Sparse model-catalog wording for generic and selected plugins.
 
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -12,8 +12,6 @@ pub struct PluginMessages {
     pub generic: Option<GenericPluginMessages>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected: Option<SelectedPluginMessages>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub recommendations: Option<PluginRecommendationMessages>,
 }
 
 /// Literal generic plugin wording. Missing, null, blank, or invalid values use bundled text.
@@ -51,14 +49,6 @@ pub struct SelectedPluginMessages {
     /// Nonblank omission notice, up to 500 UTF-8 bytes, including any desired separator.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub omitted: Option<String>,
-}
-
-/// Literal recommendation introduction; plugin identities remain supplied by the harness.
-#[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq, Eq, TS, JsonSchema)]
-pub struct PluginRecommendationMessages {
-    /// Literal text, up to 500 UTF-8 bytes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub intro: Option<String>,
 }
 
 #[cfg(test)]

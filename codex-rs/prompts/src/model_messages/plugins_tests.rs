@@ -6,7 +6,6 @@ use super::ResolvedModelMessages;
 use codex_protocol::openai_models::GenericPluginMessages;
 use codex_protocol::openai_models::ModelMessages;
 use codex_protocol::openai_models::PluginMessages;
-use codex_protocol::openai_models::PluginRecommendationMessages;
 use codex_protocol::openai_models::SelectedPluginMessages;
 use pretty_assertions::assert_eq;
 
@@ -30,7 +29,6 @@ fn plugin_fields_fall_back_independently_without_losing_valid_siblings() {
                     closing: Some("closing".into()),
                     ..Default::default()
                 }),
-                recommendations: Some(PluginRecommendationMessages { intro: invalid }),
             }),
             ..Default::default()
         };
@@ -47,10 +45,6 @@ fn plugin_fields_fall_back_independently_without_losing_valid_siblings() {
             bundled.selected_plugin().search_tools
         );
         assert_eq!(selected.closing, "closing");
-        assert_eq!(
-            resolved.plugin_recommendations(),
-            bundled.plugin_recommendations()
-        );
     }
 }
 
@@ -125,9 +119,6 @@ fn plugin_wording_limits_count_utf8_bytes_and_keep_boundary_values_literal() {
                     omitted: Some(intro.clone()),
                     ..Default::default()
                 }),
-                recommendations: Some(PluginRecommendationMessages {
-                    intro: Some(intro.clone()),
-                }),
             }),
             ..Default::default()
         };
@@ -136,16 +127,13 @@ fn plugin_wording_limits_count_utf8_bytes_and_keep_boundary_values_literal() {
         };
         let generic = resolved.generic_plugin();
         let selected = resolved.selected_plugin();
-        let recommendations = resolved.plugin_recommendations();
         if expected_override {
             assert_eq!(generic.intro, intro);
             assert_eq!(generic.usage_instructions, usage);
             assert_eq!(selected.omitted, intro);
-            assert_eq!(recommendations.intro, intro);
         } else {
             assert_eq!(generic, bundled.generic_plugin());
             assert_eq!(selected, bundled.selected_plugin());
-            assert_eq!(recommendations, bundled.plugin_recommendations());
         }
         assert_eq!(generic.catalog_override, expected_override);
     }
@@ -196,9 +184,6 @@ fn plugin_wording_cannot_close_harness_fragments_or_insert_control_characters() 
                     omitted: Some(invalid.into()),
                     ..Default::default()
                 }),
-                recommendations: Some(PluginRecommendationMessages {
-                    intro: Some(invalid.into()),
-                }),
             }),
             ..Default::default()
         };
@@ -207,9 +192,5 @@ fn plugin_wording_cannot_close_harness_fragments_or_insert_control_characters() 
         };
         assert_eq!(resolved.generic_plugin(), bundled.generic_plugin());
         assert_eq!(resolved.selected_plugin(), bundled.selected_plugin());
-        assert_eq!(
-            resolved.plugin_recommendations(),
-            bundled.plugin_recommendations()
-        );
     }
 }

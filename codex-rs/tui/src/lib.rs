@@ -51,7 +51,6 @@ use codex_login::default_client::set_default_client_residency_requirement;
 use codex_login::enforce_login_restrictions;
 use codex_login::is_workload_identity_selected;
 use codex_protocol::ThreadId;
-use codex_protocol::auth::AuthMode;
 use codex_protocol::config_types::AltScreenMode;
 use codex_protocol::config_types::SandboxMode;
 use codex_rollout::StateDbHandle;
@@ -1757,12 +1756,6 @@ fn determine_alt_screen_mode(
     _terminal_app_over_ssh: bool,
 ) -> bool {
     false
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LoginStatus {
-    AuthMode(AuthMode),
-    NotAuthenticated,
 }
 
 async fn load_config_or_exit(

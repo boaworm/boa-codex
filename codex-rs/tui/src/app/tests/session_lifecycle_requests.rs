@@ -257,7 +257,6 @@ async fn snapshot_thread_switch_discards_queued_previous_history() -> Result<()>
         &mut app_server,
         next_thread_id,
         ThreadEventSnapshot {
-            delegated_turns: Vec::new(),
             session: Some(test_thread_session(
                 next_thread_id,
                 test_path_buf("/tmp/next"),

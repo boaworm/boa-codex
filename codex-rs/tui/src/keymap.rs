@@ -43,10 +43,6 @@ pub(crate) use vim_search::VimSearchKeymap;
 mod conflict_tests;
 
 #[cfg(test)]
-#[path = "keymap/voice_tests.rs"]
-mod voice_tests;
-
-#[cfg(test)]
 #[path = "keymap/global_find_tests.rs"]
 mod global_find_tests;
 
@@ -160,10 +156,6 @@ pub(crate) struct AppKeymap {
 pub(crate) struct ChatKeymap {
     /// Open the preset submenu.
     pub(crate) open_presets: Vec<KeyBinding>,
-    /// Start or stop a voice conversation.
-    pub(crate) toggle_voice: Vec<KeyBinding>,
-    /// Toggle capture in the active voice session.
-    pub(crate) toggle_voice_mute: Vec<KeyBinding>,
     pub(crate) chord_hints: Arc<RuntimeChordKeymap>,
     /// Interrupt the active turn.
     pub(crate) interrupt_turn: Vec<KeyBinding>,
@@ -731,15 +723,6 @@ impl RuntimeKeymap {
                     || configured_context_alias_is_used(&keymap.approval, alias)
             });
 
-        // Voice mute yields to existing shortcuts and chord prefixes.
-        let voice_mute_default_is_shadowed = keymap.chat.toggle_voice_mute.is_none()
-            && (configured_main_surface_alias_is_used(keymap, "f9")
-                || configured_context_alias_is_used(&keymap.vim_search, "f9")
-                || chords.bindings.iter().any(|binding| {
-                    binding.action.context.overlaps(KeymapContext::Voice)
-                        && binding.chord.prefix.parts() == key_hint::plain(KeyCode::F(9)).parts()
-                }));
-
         // New activity defaults yield to existing custom keys and chord prefixes.
         let focus_activity_defaults: Vec<_> = defaults
             .app
@@ -925,35 +908,8 @@ impl RuntimeKeymap {
             },
         };
 
-        // Voice yields to explicitly configured shortcuts and chord prefixes.
-        let voice_toggle_default_is_shadowed = keymap.chat.toggle_voice.is_none()
-            && (configured_main_surface_alias_is_used(keymap, "f8")
-                || configured_context_alias_is_used(&keymap.vim_search, "f8")
-                || chords.bindings.iter().any(|binding| {
-                    binding.action.context.overlaps(KeymapContext::Chat)
-                        && binding.chord.prefix.parts() == key_hint::plain(KeyCode::F(8)).parts()
-                }));
-
         let mut chat = ChatKeymap {
             open_presets: resolve_local!(keymap, defaults, chat, open_presets),
-            toggle_voice: if voice_toggle_default_is_shadowed {
-                Vec::new()
-            } else {
-                resolve_bindings(
-                    keymap.chat.toggle_voice.as_ref(),
-                    &defaults.chat.toggle_voice,
-                    "tui.keymap.chat.toggle_voice",
-                )?
-            },
-            toggle_voice_mute: if voice_mute_default_is_shadowed {
-                Vec::new()
-            } else {
-                resolve_bindings(
-                    keymap.chat.toggle_voice_mute.as_ref(),
-                    &defaults.chat.toggle_voice_mute,
-                    "tui.keymap.chat.toggle_voice_mute",
-                )?
-            },
             chord_hints: Arc::clone(&chords),
             interrupt_turn: resolve_bindings(
                 keymap.chat.interrupt_turn.as_ref(),
@@ -1931,8 +1887,6 @@ impl RuntimeKeymap {
             chords: Arc::default(),
             chat: ChatKeymap {
                 open_presets: Vec::new(),
-                toggle_voice: default_bindings![plain(KeyCode::F(8))],
-                toggle_voice_mute: default_bindings![plain(KeyCode::F(9))],
                 chord_hints: Arc::default(),
                 interrupt_turn: default_bindings![plain(KeyCode::Esc)],
                 decrease_reasoning_effort: default_bindings![
@@ -2251,7 +2205,6 @@ impl RuntimeKeymap {
                 &self.app.choose_cloud_environment,
             ),
             ("chat.open_presets", &self.chat.open_presets),
-            ("chat.toggle_voice", &self.chat.toggle_voice),
             ("composer.undo", &self.composer.undo),
             ("composer.redo", &self.composer.redo),
             (
@@ -2304,7 +2257,6 @@ impl RuntimeKeymap {
             ("global.sidebar_up", &self.app.sidebar_up),
             ("global.sidebar_down", &self.app.sidebar_down),
             ("chat.open_presets", &self.chat.open_presets),
-            ("chat.toggle_voice", &self.chat.toggle_voice),
             ("composer.undo", &self.composer.undo),
             ("composer.redo", &self.composer.redo),
         ] {
@@ -2379,11 +2331,6 @@ impl RuntimeKeymap {
             ("toggle_raw_output", self.app.toggle_raw_output.as_slice()),
             ("toggle_side_conversation", side_toggle_bindings.as_slice()),
             ("chat.open_presets", self.chat.open_presets.as_slice()),
-            ("chat.toggle_voice", self.chat.toggle_voice.as_slice()),
-            (
-                "chat.toggle_voice_mute",
-                self.chat.toggle_voice_mute.as_slice(),
-            ),
             ("chat.interrupt_turn", self.chat.interrupt_turn.as_slice()),
             (
                 "chat.decrease_reasoning_effort",
@@ -2567,11 +2514,6 @@ impl RuntimeKeymap {
                 ("copy", self.app.copy.as_slice()),
                 ("clear_terminal", self.app.clear_terminal.as_slice()),
                 ("chat.open_presets", self.chat.open_presets.as_slice()),
-                ("chat.toggle_voice", self.chat.toggle_voice.as_slice()),
-                (
-                    "chat.toggle_voice_mute",
-                    self.chat.toggle_voice_mute.as_slice(),
-                ),
                 ("chat.interrupt_turn", self.chat.interrupt_turn.as_slice()),
                 (
                     "chat.decrease_reasoning_effort",

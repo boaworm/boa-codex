@@ -23,11 +23,6 @@ use codex_config::config_toml::AutoReviewToml;
 use codex_config::config_toml::ConfigToml;
 use codex_config::config_toml::ExperimentalRequestUserInput;
 use codex_config::config_toml::ProjectConfig;
-use codex_config::config_toml::RealtimeConfig;
-use codex_config::config_toml::RealtimeToml;
-use codex_config::config_toml::RealtimeTransport;
-use codex_config::config_toml::RealtimeWsMode;
-use codex_config::config_toml::RealtimeWsVersion;
 use codex_config::config_toml::ToolsToml;
 use codex_config::loader::project_trust_key;
 use codex_config::permissions_toml::FilesystemPermissionToml;
@@ -63,8 +58,6 @@ use codex_config::types::ResumeCwdMode;
 use codex_config::types::SandboxWorkspaceWrite;
 use codex_config::types::SessionPickerViewMode;
 use codex_config::types::SkillsConfig;
-use codex_config::types::ToolSuggestDisabledTool;
-use codex_config::types::ToolSuggestDiscoverableType;
 use codex_config::types::Tui;
 use codex_config::types::TuiKeymap;
 use codex_config::types::TuiNotificationSettings;
@@ -97,7 +90,6 @@ use codex_protocol::permissions::FileSystemSandboxPolicy;
 use codex_protocol::permissions::FileSystemSpecialPath;
 use codex_protocol::permissions::NetworkSandboxPolicy;
 use codex_protocol::protocol::MultiAgentVersion;
-use codex_protocol::protocol::RealtimeVoice;
 use codex_protocol::protocol::SandboxPolicy;
 use codex_protocol_test_support::ContentItemTestExt;
 use codex_utils_path_uri::LegacyAppPathString;
@@ -12249,7 +12241,6 @@ shell_tool = false
 #[test_case::test_case(Feature::Personality; "personality")]
 #[test_case::test_case(Feature::GuardianThreadContext; "guardian thread context")]
 #[test_case::test_case(Feature::Worktrees; "worktrees")]
-#[test_case::test_case(Feature::RealtimeConversation; "realtime conversation")]
 #[test_case::test_case(Feature::ShellZshFork; "shell zsh fork")]
 #[test_case::test_case(Feature::UnifiedExecZshFork; "unified exec zsh fork")]
 fn retired_feature_requirements_do_not_pin_configured_values(
@@ -12302,7 +12293,7 @@ fn retired_feature_requirements_do_not_pin_configured_values(
                 usize::from(feature != Feature::Personality),
             ),
         );
-        if matches!(feature, Feature::Worktrees | Feature::RealtimeConversation) {
+        if matches!(feature, Feature::Worktrees) {
             assert!(
                 warnings[0].contains(&format!("Ignoring removed `features` requirement `{key}`"))
             );
@@ -13336,39 +13327,18 @@ made_up_feature = true
 }
 
 #[tokio::test]
-async fn tool_suggest_discoverables_load_from_config_toml() -> std::io::Result<()> {
+async fn retired_tool_suggest_table_is_absorbed() -> std::io::Result<()> {
+    // `[tool_suggest]` went away with the plugin install suggestion feature. The
+    // table is still absorbed by ConfigToml so existing config files keep
+    // loading, and it no longer reaches the resolved config or the warnings.
     let cfg: ConfigToml = toml::from_str(
         r#"
 [tool_suggest]
-discoverables = [
-  { type = "connector", id = "connector_alpha" },
-  { type = "plugin", id = "plugin_alpha@openai-curated" },
-  { type = "connector", id = "   " }
-]
+discoverables = [{ type = "connector", id = "connector_alpha" }]
+disabled_tools = [{ type = "plugin", id = "slack@openai-curated" }]
 "#,
     )
-    .expect("TOML deserialization should succeed");
-
-    assert_eq!(
-        cfg.tool_suggest,
-        Some(ToolSuggestConfig {
-            discoverables: vec![
-                ToolSuggestDiscoverable {
-                    kind: ToolSuggestDiscoverableType::Connector,
-                    id: "connector_alpha".to_string(),
-                },
-                ToolSuggestDiscoverable {
-                    kind: ToolSuggestDiscoverableType::Plugin,
-                    id: "plugin_alpha@openai-curated".to_string(),
-                },
-                ToolSuggestDiscoverable {
-                    kind: ToolSuggestDiscoverableType::Connector,
-                    id: "   ".to_string(),
-                },
-            ],
-            disabled_tools: Vec::new(),
-        })
-    );
+    .expect("[tool_suggest] should still load as an ignored table");
 
     let codex_home = TempDir::new()?;
     let config = Config::load_from_base_config_with_overrides(
@@ -13378,383 +13348,14 @@ discoverables = [
     )
     .await?;
 
-    assert_eq!(
-        config.tool_suggest,
-        ToolSuggestConfig {
-            discoverables: vec![
-                ToolSuggestDiscoverable {
-                    kind: ToolSuggestDiscoverableType::Connector,
-                    id: "connector_alpha".to_string(),
-                },
-                ToolSuggestDiscoverable {
-                    kind: ToolSuggestDiscoverableType::Plugin,
-                    id: "plugin_alpha@openai-curated".to_string(),
-                },
-            ],
-            disabled_tools: Vec::new(),
-        }
+    assert!(
+        !config
+            .startup_warnings
+            .iter()
+            .any(|warning| warning.contains("tool_suggest")),
+        "retired `[tool_suggest]` should not be reported as unrecognized: {:?}",
+        config.startup_warnings
     );
-    Ok(())
-}
-
-#[tokio::test]
-async fn tool_suggest_disabled_tools_load_from_config_toml() -> std::io::Result<()> {
-    let cfg: ConfigToml = toml::from_str(
-        r#"
-[tool_suggest]
-disabled_tools = [
-  { type = "connector", id = " connector_calendar " },
-  { type = "connector", id = "connector_calendar" },
-  { type = "connector", id = "   " },
-  { type = "plugin", id = "slack@openai-curated" }
-]
-"#,
-    )
-    .expect("TOML deserialization should succeed");
-
-    assert_eq!(
-        cfg.tool_suggest,
-        Some(ToolSuggestConfig {
-            discoverables: Vec::new(),
-            disabled_tools: vec![
-                ToolSuggestDisabledTool::connector(" connector_calendar "),
-                ToolSuggestDisabledTool::connector("connector_calendar"),
-                ToolSuggestDisabledTool::connector("   "),
-                ToolSuggestDisabledTool::plugin("slack@openai-curated"),
-            ],
-        })
-    );
-
-    let codex_home = TempDir::new()?;
-    let config = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await?;
-
-    assert_eq!(
-        config.tool_suggest,
-        ToolSuggestConfig {
-            discoverables: Vec::new(),
-            disabled_tools: vec![
-                ToolSuggestDisabledTool::connector("connector_calendar"),
-                ToolSuggestDisabledTool::plugin("slack@openai-curated"),
-            ],
-        }
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn tool_suggest_disabled_tools_merge_across_config_layers() -> std::io::Result<()> {
-    let codex_home = TempDir::new()?;
-    let workspace = TempDir::new()?;
-    let workspace_key = workspace.path().to_string_lossy().replace('\\', "\\\\");
-    std::fs::write(
-        codex_home.path().join(CONFIG_TOML_FILE),
-        format!(
-            r#"
-[projects."{workspace_key}"]
-trust_level = "trusted"
-
-[tool_suggest]
-disabled_tools = [
-  {{ type = "connector", id = " user_connector " }},
-  {{ type = "plugin", id = "shared_plugin" }},
-  {{ type = "connector", id = "project_connector" }},
-]
-"#
-        ),
-    )?;
-
-    let project_config_dir = workspace.path().join(".codex");
-    std::fs::create_dir_all(&project_config_dir)?;
-    std::fs::write(
-        project_config_dir.join(CONFIG_TOML_FILE),
-        r#"
-[tool_suggest]
-disabled_tools = [
-  { type = "connector", id = "project_connector" },
-  { type = "plugin", id = "project_plugin" },
-  { type = "plugin", id = "shared_plugin" },
-]
-"#,
-    )?;
-
-    let config = ConfigBuilder::without_managed_config_for_tests()
-        .codex_home(codex_home.path().to_path_buf())
-        .harness_overrides(ConfigOverrides {
-            cwd: Some(workspace.path().to_path_buf()),
-            ..Default::default()
-        })
-        .build()
-        .await?;
-
-    assert_eq!(
-        config.tool_suggest.disabled_tools,
-        vec![
-            ToolSuggestDisabledTool::connector("user_connector"),
-            ToolSuggestDisabledTool::plugin("shared_plugin"),
-            ToolSuggestDisabledTool::connector("project_connector"),
-            ToolSuggestDisabledTool::plugin("project_plugin"),
-        ]
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn experimental_realtime_start_instructions_load_from_config_toml() -> std::io::Result<()> {
-    let cfg: ConfigToml = toml::from_str(
-        r#"
-experimental_realtime_start_instructions = "start instructions from config"
-"#,
-    )
-    .expect("TOML deserialization should succeed");
-
-    assert_eq!(
-        cfg.experimental_realtime_start_instructions.as_deref(),
-        Some("start instructions from config")
-    );
-
-    let codex_home = TempDir::new()?;
-    let config = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await?;
-
-    assert_eq!(
-        config.experimental_realtime_start_instructions.as_deref(),
-        Some("start instructions from config")
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn experimental_realtime_ws_base_url_loads_from_config_toml() -> std::io::Result<()> {
-    let cfg: ConfigToml = toml::from_str(
-        r#"experimental_realtime_ws_base_url = "http://127.0.0.1:8011"
-experimental_realtime_webrtc_call_base_url = "http://127.0.0.1:8082/v1"
-"#,
-    )
-    .expect("TOML deserialization should succeed");
-
-    assert_eq!(
-        cfg.experimental_realtime_ws_base_url.as_deref(),
-        Some("http://127.0.0.1:8011")
-    );
-    assert_eq!(
-        cfg.experimental_realtime_webrtc_call_base_url.as_deref(),
-        Some("http://127.0.0.1:8082/v1")
-    );
-    let codex_home = TempDir::new()?;
-    let config = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await?;
-
-    assert_eq!(
-        config.experimental_realtime_ws_base_url.as_deref(),
-        Some("http://127.0.0.1:8011")
-    );
-    assert_eq!(
-        config.experimental_realtime_webrtc_call_base_url.as_deref(),
-        Some("http://127.0.0.1:8082/v1")
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn experimental_realtime_ws_backend_prompt_loads_from_config_toml() -> std::io::Result<()> {
-    let cfg: ConfigToml = toml::from_str(
-        r#"
-experimental_realtime_ws_backend_prompt = "prompt from config"
-"#,
-    )
-    .expect("TOML deserialization should succeed");
-
-    assert_eq!(
-        cfg.experimental_realtime_ws_backend_prompt.as_deref(),
-        Some("prompt from config")
-    );
-
-    let codex_home = TempDir::new()?;
-    let config = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await?;
-
-    assert_eq!(
-        config.experimental_realtime_ws_backend_prompt.as_deref(),
-        Some("prompt from config")
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn experimental_realtime_ws_startup_context_loads_from_config_toml() -> std::io::Result<()> {
-    let cfg: ConfigToml = toml::from_str(
-        r#"
-experimental_realtime_ws_startup_context = "startup context from config"
-"#,
-    )
-    .expect("TOML deserialization should succeed");
-
-    assert_eq!(
-        cfg.experimental_realtime_ws_startup_context.as_deref(),
-        Some("startup context from config")
-    );
-
-    let codex_home = TempDir::new()?;
-    let config = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await?;
-
-    assert_eq!(
-        config.experimental_realtime_ws_startup_context.as_deref(),
-        Some("startup context from config")
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn experimental_realtime_ws_model_loads_from_config_toml() -> std::io::Result<()> {
-    let cfg: ConfigToml = toml::from_str(
-        r#"
-experimental_realtime_ws_model = "realtime-test-model"
-"#,
-    )
-    .expect("TOML deserialization should succeed");
-
-    assert_eq!(
-        cfg.experimental_realtime_ws_model.as_deref(),
-        Some("realtime-test-model")
-    );
-
-    let codex_home = TempDir::new()?;
-    let config = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await?;
-
-    assert_eq!(
-        config.experimental_realtime_ws_model.as_deref(),
-        Some("realtime-test-model")
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn realtime_config_partial_table_uses_realtime_defaults() -> std::io::Result<()> {
-    let cfg: ConfigToml = toml::from_str(
-        r#"
-[realtime]
-voice = "marin"
-"#,
-    )
-    .expect("TOML deserialization should succeed");
-
-    let codex_home = TempDir::new()?;
-    let config = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await?;
-
-    assert_eq!(
-        config.realtime,
-        RealtimeConfig {
-            voice: Some(RealtimeVoice::Marin),
-            ..RealtimeConfig::default()
-        }
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn realtime_loads_from_config_toml() -> std::io::Result<()> {
-    let cfg: ConfigToml = toml::from_str(
-        r#"
-[realtime]
-version = "v2"
-type = "transcription"
-transport = "webrtc"
-voice = "cedar"
-"#,
-    )
-    .expect("TOML deserialization should succeed");
-
-    assert_eq!(
-        cfg.realtime,
-        Some(RealtimeToml {
-            version: Some(RealtimeWsVersion::V2),
-            session_type: Some(RealtimeWsMode::Transcription),
-            transport: Some(RealtimeTransport::WebRtc),
-            voice: Some(RealtimeVoice::Cedar),
-        })
-    );
-
-    let codex_home = TempDir::new()?;
-    let config = Config::load_from_base_config_with_overrides(
-        cfg,
-        ConfigOverrides::default(),
-        codex_home.abs(),
-    )
-    .await?;
-
-    assert_eq!(
-        config.realtime,
-        RealtimeConfig {
-            version: RealtimeWsVersion::V2,
-            session_type: RealtimeWsMode::Transcription,
-            transport: RealtimeTransport::WebRtc,
-            voice: Some(RealtimeVoice::Cedar),
-        }
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn realtime_audio_loads_from_config_toml() -> std::io::Result<()> {
-    for selection in ["1", "[1, 2]"] {
-        let cfg: ConfigToml = toml::from_str(&format!(
-            "[audio]\nmicrophone = \"USB Mic\"\nmicrophone_channel = {selection}\nspeaker = \"Desk Speakers\"\n"
-        )).expect("TOML deserialization should succeed");
-        let expected_audio = cfg.audio.as_ref().unwrap().clone();
-        let codex_home = TempDir::new()?;
-        let config = Config::load_from_base_config_with_overrides(
-            cfg,
-            ConfigOverrides::default(),
-            codex_home.abs(),
-        )
-        .await?;
-        assert_eq!(
-            config.realtime_audio,
-            codex_config::config_toml::RealtimeAudioConfig {
-                microphone: Some("USB Mic".into()),
-                speaker: Some("Desk Speakers".into()),
-                microphone_channel: expected_audio.microphone_channel,
-            }
-        );
-    }
-    for invalid in ["0", "[1, 0]"] {
-        assert!(
-            toml::from_str::<ConfigToml>(&format!("[audio]\nmicrophone_channel = {invalid}"))
-                .is_err()
-        );
-    }
     Ok(())
 }
 

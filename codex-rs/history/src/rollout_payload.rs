@@ -5,7 +5,6 @@ use super::CompactedItem;
 use super::EventMsg;
 use super::InterAgentCommunication;
 use super::McpResourceOriginCheckpoint;
-use super::RealtimeItem;
 use super::ResponseItem;
 use super::ResponseItemEnvelope;
 use super::RolloutItem;
@@ -28,6 +27,7 @@ use codex_utils_absolute_path::AbsolutePathBuf;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::Serialize;
+use serde_json::Value;
 
 const CODE_MODE_DELIVERY_COMPLETE: &str = "codex:code-mode-delivery:v1:complete";
 const CODE_MODE_DELIVERY_INCOMPLETE: &str = "codex:code-mode-delivery:v1:incomplete:";
@@ -76,8 +76,10 @@ pub(super) enum RolloutItemWire<'a> {
     EventMsg {
         payload: Cow<'a, EventMsg>,
     },
+    /// Retired realtime presentation record. The tag is kept so old rollout lines still
+    /// decode; the payload is carried as opaque JSON and is never written again.
     RealtimeItem {
-        payload: Cow<'a, RealtimeItem>,
+        payload: Value,
     },
 }
 
@@ -274,7 +276,7 @@ impl<'a> From<&'a RolloutItem> for RolloutItemWire<'a> {
                 payload: Cow::Borrowed(payload),
             },
             RolloutItem::RealtimeItem(payload) => Self::RealtimeItem {
-                payload: Cow::Borrowed(payload),
+                payload: payload.clone(),
             },
         }
     }
@@ -361,7 +363,7 @@ impl From<RolloutItemWire<'_>> for RolloutItem {
                 Self::SecurityRiskScore(payload.into_owned())
             }
             RolloutItemWire::EventMsg { payload } => Self::EventMsg(payload.into_owned()),
-            RolloutItemWire::RealtimeItem { payload } => Self::RealtimeItem(payload.into_owned()),
+            RolloutItemWire::RealtimeItem { payload } => Self::RealtimeItem(payload),
         }
     }
 }

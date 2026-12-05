@@ -18,7 +18,6 @@ use crate::compact_remote_v2::BackgroundCompactionCandidate;
 use crate::compact_remote_v2::run_inline_remote_auto_compact_task as run_inline_remote_auto_compact_task_v2;
 use crate::connectors;
 use crate::context::ContextualUserFragment;
-use crate::context::UserVerificationNotice;
 use crate::context_manager::rejected_audio;
 use crate::cyber_access_program;
 use crate::environment_selection::TurnEnvironmentSnapshot;
@@ -71,8 +70,6 @@ use crate::tools::ToolRouter;
 use crate::tools::context::SharedTurnDiffTracker;
 use crate::tools::parallel::ToolCallRuntime;
 use crate::tools::registry::ToolArgumentDiffConsumer;
-use crate::tools::router::ToolSuggestCandidates;
-use crate::tools::router::ToolSuggestPresentation;
 use crate::tools::router::record_registration_metrics;
 use crate::tools::spec_plan::build_tool_router;
 use crate::turn_diff_tracker::TurnDiffTracker;
@@ -85,7 +82,6 @@ use codex_analytics::TurnResolvedConfigFact;
 use codex_analytics::build_track_events_context;
 use codex_async_utils::OrCancelExt;
 use codex_connectors::AppToolPolicyEvaluator;
-use codex_core_plugins::RecommendedPluginCandidatesInput;
 use codex_extension_api::ExtensionData;
 use codex_extension_api::TurnInputContext;
 use codex_extension_api::TurnInputEnvironment;
@@ -95,7 +91,6 @@ use codex_file_system::FindUpErrorPolicy;
 use codex_file_system::find_nearest_ancestor_with_markers;
 use codex_history::ResponseItemEnvelope;
 use codex_hooks::SamplingKind;
-use codex_login::CodexAuth;
 use codex_model_provider::RemoteCompactionSupport;
 use codex_protocol::ResponseItemId;
 use codex_protocol::config_types::AutoCompactTokenLimitScope;
@@ -136,10 +131,8 @@ use codex_skills_extension::HostSkillsSnapshot;
 use codex_skills_extension::InjectedHostSkillPrompts;
 use codex_skills_extension::validate_required_skills;
 use codex_thread_store::PersistContext;
-use codex_tools::DiscoverableTool;
 use codex_tools::ToolName;
 use codex_tools::ToolSpec;
-use codex_tools::filter_request_plugin_install_discoverable_tools_for_client;
 use codex_user_input::ResolvedUserInput;
 use codex_utils_path_uri::PathUri;
 use codex_utils_stream_parser::AssistantTextChunk;
@@ -511,7 +504,7 @@ pub(crate) async fn run_turn(
         model: turn_context.model_info().slug.clone(),
         cyber_access_program: turn_context.cyber_access_program,
         comp_hash: turn_context.model_info().comp_hash.clone(),
-        realtime_active: Some(turn_context.realtime_active),
+        realtime_active: None,
     }))
     .await;
     for response_item in injection_items {
@@ -1056,12 +1049,6 @@ pub(crate) async fn run_turn(
                     ControlFlow::Continue(e) => e,
                 };
                 info!("Turn error: {e:#}");
-                if matches!(
-                    e.details(),
-                    CodexErrorDetails::MisalignmentPolicyViolation { .. }
-                ) {
-                    sess.conversation.retire_handoffs_for_misalignment().await;
-                }
                 let error = e.to_codex_protocol_error();
                 sess.emit_turn_error_lifecycle(turn_context.as_ref(), error.clone(), e.details())
                     .await;
@@ -1204,14 +1191,7 @@ pub(crate) async fn run_hooks_and_record_input_entries(
     ) {
         let (input_item, additional_context) = input_item?;
         let hook_outcome = inspect_pending_input(sess, turn_context, &input_item).await;
-        let realtime_handoff_id = match input_item.as_ref() {
-            TurnInput::UserInput { metadata, .. } => metadata.realtime_handoff_id,
-            _ => None,
-        };
         if hook_outcome.should_stop {
-            if let Some(id) = realtime_handoff_id {
-                sess.reject_realtime_handoff(id).await;
-            }
             blocked_input = true;
             record_additional_contexts(sess, turn_context, hook_outcome.additional_contexts).await;
         } else {
@@ -1250,7 +1230,6 @@ pub(crate) async fn run_hooks_and_record_input_entries(
         super::file_audio::resolve_pending(sess).await;
     }
     if let Some(error) = input_error {
-        sess.conversation.stop_for_history_recovery().await;
         return Err(CodexErr::Io(error));
     }
     Ok(blocked_input && !accepted_user_input)
@@ -2299,32 +2278,6 @@ async fn run_sampling_request(
     }
 }
 
-pub(super) enum PreparedToolRecommendations {
-    Endpoint(Vec<DiscoverableTool>),
-    Legacy(Option<CodexAuth>),
-}
-
-impl PreparedToolRecommendations {
-    #[instrument(name = "plugins.recommendations.load", level = "info", skip_all)]
-    pub(super) async fn load(sess: &Session, turn_context: &TurnContext) -> Self {
-        let auth = sess.services.auth_manager.auth().await;
-        let endpoint_candidates = sess
-            .services
-            .plugins_manager
-            .recommended_plugin_candidates_for_config(RecommendedPluginCandidatesInput {
-                plugins_config: &turn_context.config.plugins_config_input(),
-                auth: auth.as_ref(),
-                disabled_tools: &turn_context.config.tool_suggest.disabled_tools,
-                app_server_client_name: turn_context.app_server_client_name.as_deref(),
-            })
-            .await;
-        match endpoint_candidates {
-            Some(tools) => Self::Endpoint(tools),
-            None => Self::Legacy(auth),
-        }
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 #[instrument(level = "trace",
     skip_all,
@@ -2341,69 +2294,18 @@ pub(super) async fn built_tools(
     environments: &TurnEnvironmentSnapshot,
     mcp: &Arc<codex_mcp::McpBinding>,
     step_store: &ExtensionData,
-    prepared_recommendations: Option<PreparedToolRecommendations>,
     dynamic_tools: &[codex_protocol::dynamic_tools::DynamicToolSpec],
 ) -> CodexResult<Arc<ToolRouter>> {
-    let apps_enabled = turn_context.apps_enabled();
-    let tool_suggest_candidates = match prepared_recommendations {
-        Some(PreparedToolRecommendations::Endpoint(tools)) => Some(ToolSuggestCandidates {
-            tools,
-            presentation: ToolSuggestPresentation::RecommendationContext,
-        }),
-        Some(PreparedToolRecommendations::Legacy(auth)) if apps_enabled => {
-            let accessible_connectors =
-                connectors::accessible_connectors_from_mcp_tools(mcp.tools());
-            let loaded_plugin_app_connector_ids = mcp
-                .config()
-                .connector_snapshot
-                .connector_ids()
-                .iter()
-                .map(|connector_id| connector_id.0.clone())
-                .collect::<Vec<_>>();
-            match connectors::list_tool_suggest_discoverable_tools_with_auth(
-                &turn_context.config,
-                sess.services.plugins_manager.as_ref(),
-                auth.as_ref(),
-                &accessible_connectors,
-                &loaded_plugin_app_connector_ids,
-            )
-            .instrument(trace_span!("built_tools.load_discoverable_tools"))
-            .await
-            {
-                Ok(tools) => {
-                    let tools = filter_request_plugin_install_discoverable_tools_for_client(
-                        tools,
-                        turn_context.app_server_client_name.as_deref(),
-                    );
-                    (!tools.is_empty()).then_some(ToolSuggestCandidates {
-                        tools,
-                        presentation: ToolSuggestPresentation::ListTool,
-                    })
-                }
-                Err(err) => {
-                    warn!("failed to load discoverable tool suggestions: {err:#}");
-                    None
-                }
-            }
-        }
-        Some(PreparedToolRecommendations::Legacy(_)) | None => None,
-    };
     let router = build_tool_router(
         sess,
         turn_context,
         model_info,
         environments,
         mcp,
-        apps_enabled,
+        turn_context.apps_enabled(),
         step_store,
-        tool_suggest_candidates.as_ref(),
         dynamic_tools,
     )?;
-    if let Some(candidates) = tool_suggest_candidates
-        && candidates.presentation == ToolSuggestPresentation::RecommendationContext
-    {
-        step_store.insert(candidates);
-    }
     Ok(Arc::new(router))
 }
 
@@ -2604,145 +2506,6 @@ pub(super) fn agent_message_text(item: &codex_protocol::items::AgentMessageItem)
             codex_protocol::items::AgentMessageContent::Text { text } => text.as_str(),
         })
         .collect()
-}
-
-#[derive(Debug, PartialEq)]
-pub(super) enum RealtimeEventText {
-    Handoff(String, Option<MessagePhase>),
-    QuietReasoning(String),
-}
-
-pub(super) fn realtime_text_for_event(msg: &EventMsg) -> Option<RealtimeEventText> {
-    match msg {
-        EventMsg::ElicitationRequest(request)
-            if matches!(
-                &request.request,
-                codex_protocol::approvals::ElicitationRequest::UserVerification { .. }
-            ) =>
-        {
-            Some(RealtimeEventText::Handoff(
-                UserVerificationNotice
-                    .render()
-                    .into_text()
-                    .unwrap_or_default(),
-                None,
-            ))
-        }
-        EventMsg::AgentMessage(event) => Some(RealtimeEventText::Handoff(
-            event.message.clone(),
-            event.phase.clone(),
-        )),
-        EventMsg::ItemCompleted(event) => match &event.item {
-            TurnItem::AgentMessage(item) => Some(RealtimeEventText::Handoff(
-                agent_message_text(item),
-                item.phase.clone(),
-            )),
-            TurnItem::Reasoning(item) => item
-                .summary_text
-                .iter()
-                .rev()
-                .map(|summary| summary.trim())
-                .find(|summary| !summary.is_empty())
-                .map(|summary| RealtimeEventText::QuietReasoning(summary.to_owned())),
-            _ => None,
-        },
-        EventMsg::ExecApprovalRequest(_)
-        | EventMsg::RequestPermissions(_)
-        | EventMsg::ApplyPatchApprovalRequest(_)
-        | EventMsg::RequestUserInput(_)
-        | EventMsg::ElicitationRequest(_) => {
-            let message = if matches!(
-                msg,
-                EventMsg::RequestUserInput(_) | EventMsg::ElicitationRequest(_)
-            ) {
-                "I need your input. Please respond in the app."
-            } else {
-                "I need your approval to continue. Please review the request in the app."
-            };
-            serde_json::to_string(msg)
-                .ok()
-                .map(|request| RealtimeEventText::Handoff(format!("{message}\n\n{request}"), None))
-        }
-        EventMsg::Error(_)
-        | EventMsg::Warning(_)
-        | EventMsg::AuthRecoveryStarted(_)
-        | EventMsg::AuthRecoveryCompleted(_)
-        | EventMsg::GuardianWarning(_)
-        | EventMsg::RealtimeConversationStarted(_)
-        | EventMsg::RealtimeConversationSdp(_)
-        | EventMsg::RealtimeConversationRealtime(_)
-        | EventMsg::RealtimeConversationClosed(_)
-        | EventMsg::ModelReroute(_)
-        | EventMsg::ModelVerification(_)
-        | EventMsg::TurnModerationMetadata(_)
-        | EventMsg::SafetyBuffering(_)
-        | EventMsg::ContextCompacted(_)
-        | EventMsg::ThreadRolledBack(_)
-        | EventMsg::TurnStarted(_)
-        | EventMsg::ThreadSettingsApplied(_)
-        | EventMsg::TurnComplete(_)
-        | EventMsg::TokenCount(_)
-        | EventMsg::UserMessage(_)
-        | EventMsg::AgentReasoning(_)
-        | EventMsg::AgentReasoningRawContent(_)
-        | EventMsg::AgentReasoningSectionBreak(_)
-        | EventMsg::SessionConfigured(_)
-        | EventMsg::EnvironmentConnected(_)
-        | EventMsg::EnvironmentDisconnected(_)
-        | EventMsg::ThreadGoalUpdated(_)
-        | EventMsg::ThreadQueueChanged(_)
-        | EventMsg::McpStartupUpdate(_)
-        | EventMsg::McpStartupComplete(_)
-        | EventMsg::McpToolCallBegin(_)
-        | EventMsg::McpToolCallEnd(_)
-        | EventMsg::ElicitationAbandoned(_)
-        | EventMsg::NetworkApprovalResolved { .. }
-        | EventMsg::WebSearchBegin(_)
-        | EventMsg::WebSearchEnd(_)
-        | EventMsg::ExecCommandBegin(_)
-        | EventMsg::ExecCommandOutputDelta(_)
-        | EventMsg::TerminalInteraction(_)
-        | EventMsg::ExecCommandEnd(_)
-        | EventMsg::PatchApplyBegin(_)
-        | EventMsg::PatchApplyUpdated(_)
-        | EventMsg::PatchApplyEnd(_)
-        | EventMsg::ImageGenerationBegin(_)
-        | EventMsg::ImageGenerationEnd(_)
-        | EventMsg::ViewImageToolCall(_)
-        | EventMsg::DynamicToolCallRequest(_)
-        | EventMsg::DynamicToolCallResponse(_)
-        | EventMsg::GuardianAssessment(_)
-        | EventMsg::DeprecationNotice(_)
-        | EventMsg::StreamError(_)
-        | EventMsg::TurnDiff(_)
-        | EventMsg::RealtimeConversationListVoicesResponse(_)
-        | EventMsg::PlanUpdate(_)
-        | EventMsg::TurnAborted(_)
-        | EventMsg::ShutdownComplete
-        | EventMsg::EnteredReviewMode(_)
-        | EventMsg::ExitedReviewMode(_)
-        | EventMsg::RawResponseItem(_)
-        | EventMsg::PrivateSessionEvent(_)
-        | EventMsg::RawResponseCompleted(_)
-        | EventMsg::ItemStarted(_)
-        | EventMsg::HookStarted(_)
-        | EventMsg::HookCompleted(_)
-        | EventMsg::AgentMessageContentDelta(_)
-        | EventMsg::PlanDelta(_)
-        | EventMsg::ReasoningContentDelta(_)
-        | EventMsg::ReasoningRawContentDelta(_)
-        | EventMsg::CollabAgentSpawnBegin(_)
-        | EventMsg::CollabAgentSpawnEnd(_)
-        | EventMsg::CollabAgentInteractionBegin(_)
-        | EventMsg::CollabAgentInteractionEnd(_)
-        | EventMsg::CollabWaitingBegin(_)
-        | EventMsg::CollabWaitingEnd(_)
-        | EventMsg::CollabCloseBegin(_)
-        | EventMsg::CollabCloseEnd(_)
-        | EventMsg::CollabResumeBegin(_)
-        | EventMsg::CollabResumeEnd(_)
-        | EventMsg::SubAgentActivity(_) => None,
-    }
 }
 
 /// Split the stream into normal assistant text vs. proposed plan content.

@@ -34,7 +34,6 @@ use crate::context::ManagedDeveloperInstructions;
 use crate::context::ModelSwitchInstructions;
 use crate::context::MultiAgentRoleInstructions;
 use crate::context::NetworkRuleSaved;
-use crate::context::RecommendedPluginsInstructions;
 use crate::context::world_state::Placement;
 use crate::context::world_state::WorldState;
 use crate::context::world_state::WorldStateSnapshot;
@@ -50,8 +49,6 @@ use crate::image_preparation::ImagePreparationMode;
 use crate::image_preparation::ImageResizeNoticeMode;
 use crate::image_preparation::prepare_response_items as prepare_image_response_items;
 use crate::parse_turn_item;
-use crate::realtime_conversation::RealtimeConversationManager;
-use crate::realtime_history::RealtimeEventOrder;
 use crate::session::step_context::StepContext;
 use crate::session::step_settings::ResolvedStepSettings;
 use crate::session::step_settings::StepSettings;
@@ -281,8 +278,6 @@ mod mcp_runtime;
 mod model_catalog_settings;
 pub(crate) mod multi_agents;
 mod plugin_selection;
-mod realtime_handoff;
-mod realtime_history;
 mod retained_context;
 mod review;
 mod rollout_budget;
@@ -324,12 +319,8 @@ use self::session::SessionSettingsCommit;
 pub(crate) use self::session::SessionSettingsUpdate;
 #[cfg(test)]
 use self::turn::AssistantMessageStreamParsers;
-use self::turn::PreparedToolRecommendations;
-use self::turn::RealtimeEventText;
-use self::turn::agent_message_text;
 #[cfg(test)]
 use self::turn::collect_explicit_app_ids_from_skill_items;
-use self::turn::realtime_text_for_event;
 use self::turn_context::TurnContext;
 #[cfg(test)]
 mod rollout_reconstruction_tests;
@@ -363,9 +354,7 @@ use crate::tools::network_approval::build_blocked_request_observer;
 use crate::tools::network_approval::build_network_policy_decider;
 #[cfg(test)]
 use crate::tools::parallel::ToolCallRuntime;
-use crate::tools::router::ToolSuggestCandidates;
 use crate::tools::sandboxing::ApprovalStore;
-use crate::tools::spec_plan::tool_suggest_enabled;
 use crate::turn_timing::TurnTimingState;
 use crate::turn_timing::record_turn_ttfm_metric;
 use crate::unified_exec::UnifiedExecProcessManager;
@@ -457,11 +446,6 @@ pub(crate) enum TokenUsageContext {
 pub(crate) enum NetworkApprovalTurn {
     Originating,
     AnyActive,
-}
-
-enum RealtimeRecord<'a> {
-    Handoff(&'a crate::realtime_history::handoff::PreparedRealtimeInput),
-    Chunk,
 }
 
 /// Queue and lifecycle endpoints for a running [`Session`].
@@ -626,7 +610,6 @@ impl Session {
                 thread_id: self.thread_id(),
                 tools: state.persisted_dynamic_tools.to_vec(),
             })),
-            observation_clock_floor_ms: None,
             multi_agent_version: self.multi_agent_version(),
             last_started_turn_id: state.last_started_turn_id.clone(),
             turn_attribution: state.turn_attribution.clone(),
@@ -2009,11 +1992,6 @@ impl Session {
         turn_context: &Arc<TurnContext>,
         rollout_items: &[RolloutItem],
     ) -> Option<PreviousTurnSettings> {
-        if let Some(history) = &self.realtime_history {
-            let mut history = history.lock().await;
-            history.observation_clock.restore(rollout_items);
-            history.restore_handoffs(rollout_items);
-        }
         let rollout_reconstruction::RolloutReconstruction {
             mut history,
             rejected_audio_file_ids,
@@ -2830,10 +2808,6 @@ impl Session {
         self.send_event_raw(event).await;
         self.maybe_publish_terminal_agent_result(turn_context, &legacy_source)
             .await;
-        self.maybe_mirror_event_text_to_realtime(&legacy_source)
-            .await;
-        self.maybe_clear_realtime_handoff_for_event(&legacy_source)
-            .await;
 
         let show_raw_agent_reasoning = self.show_raw_agent_reasoning();
         for legacy in legacy_source.as_legacy_events(show_raw_agent_reasoning) {
@@ -2940,66 +2914,6 @@ impl Session {
         }
     }
 
-    async fn maybe_mirror_event_text_to_realtime(&self, msg: &EventMsg) {
-        if self.conversation.running_state().await.is_none() {
-            return;
-        }
-        match msg {
-            EventMsg::ItemStarted(event) => {
-                if let TurnItem::AgentMessage(item) = &event.item {
-                    self.conversation
-                        .register_handoff_stream_item(
-                            item.id.clone(),
-                            item.phase.clone(),
-                            agent_message_text(item),
-                        )
-                        .await;
-                }
-                return;
-            }
-            EventMsg::AgentMessageContentDelta(event) => {
-                if let Err(err) = self
-                    .conversation
-                    .stream_handoff_delta(&event.item_id, event.delta.clone())
-                    .await
-                {
-                    debug!("failed to stream event text to realtime conversation: {err}");
-                }
-                return;
-            }
-            EventMsg::ItemCompleted(event) => {
-                if let TurnItem::AgentMessage(item) = &event.item
-                    && self.conversation.finish_handoff_stream_item(&item.id).await
-                {
-                    return;
-                }
-            }
-            _ => {}
-        }
-        let result = match realtime_text_for_event(msg) {
-            Some(RealtimeEventText::Handoff(text, phase)) => {
-                self.conversation.handoff_out(text, phase).await
-            }
-            Some(RealtimeEventText::QuietReasoning(text)) => {
-                self.conversation.send_reasoning_status(&text).await
-            }
-            None => return,
-        };
-        if let Err(err) = result {
-            debug!("failed to mirror event text to realtime conversation: {err}");
-        }
-    }
-
-    async fn maybe_clear_realtime_handoff_for_event(&self, msg: &EventMsg) {
-        if !matches!(msg, EventMsg::TurnComplete(_)) {
-            return;
-        }
-        if let Err(err) = self.conversation.handoff_complete().await {
-            debug!("failed to finalize realtime handoff output: {err}");
-        }
-        self.conversation.clear_active_handoff().await;
-    }
-
     pub(crate) async fn send_event_raw(&self, event: Event) {
         // Keep event persistence out of callers' stack frames.
         Box::pin(self.send_event_raw_with_persistence(event, /*persist*/ true)).await;
@@ -3022,32 +2936,7 @@ impl Session {
         let flush_guardian_completion = persist
             && matches!(event.msg, EventMsg::TurnComplete(_))
             && self.is_private_guardian_reviewer().await;
-        // Keep realtime reduction, canonical append, and delivery in the same order.
-        // This lock must not acquire SessionState or ActiveTurn: event producers can
-        // already hold those locks. Host presentation policies are synchronous.
-        let mut realtime_history = match &self.realtime_history {
-            Some(history) => {
-                let history = history.lock().await;
-                history.should_observe(&event.msg).then_some(history)
-            }
-            None => None,
-        };
         self.services.mcp_runtime.observe_event(&event.msg);
-        let (before_event, after_event) = match realtime_history.as_mut() {
-            Some(history) => {
-                let effects = history.observe(&event.msg);
-                match effects.order {
-                    RealtimeEventOrder::BeforeEvent => (Some(effects), None),
-                    RealtimeEventOrder::AfterEvent => (None, Some(effects)),
-                }
-            }
-            None => (None, None),
-        };
-        if let Some(effects) = before_event
-            && let Err(error) = self.send_realtime_history_effects(&event.id, effects).await
-        {
-            warn!("failed to persist realtime history: {error}");
-        }
         // Persist the event into rollout storage; the store applies its persistence policy.
         if persist {
             let rollout_items = vec![RolloutItem::EventMsg(event.msg.clone())];
@@ -3056,13 +2945,8 @@ impl Session {
         self.services
             .rollout_thread_trace
             .record_protocol_event(&event.msg);
-        if let Some(effects) = after_event
-            && let Err(error) = self.send_realtime_history_effects(&event.id, effects).await
-        {
-            warn!("failed to persist realtime history: {error}");
-        }
         // Save the completed review and its terminal event together before the parent sees
-        // the decision. Turn completion skips its separate before/after barriers for this case.
+        // the decision.
         if flush_guardian_completion && let Err(err) = self.flush_rollout().await {
             warn!("failed to flush completed Guardian review: {err}");
         }
@@ -4098,27 +3982,16 @@ impl Session {
     ) {
         // Ordinary history persistence retains its existing best-effort behavior.
         let _ = self
-            .record_prepared_items(
-                turn_context,
-                model_info,
-                items,
-                image_preparations,
-                /*realtime*/ None,
-            )
+            .record_prepared_items(turn_context, model_info, items, image_preparations)
             .await;
     }
 
-    #[expect(
-        clippy::await_holding_invalid_type,
-        reason = "a durable realtime admission must publish history atomically with respect to other history writers"
-    )]
     async fn record_prepared_items(
         &self,
         turn_context: &TurnContext,
         model_info: &ModelInfo,
         mut items: Vec<ResponseItemEnvelope>,
         image_preparations: Vec<ImagePreparationMetadata>,
-        realtime: Option<RealtimeRecord<'_>>,
     ) -> std::io::Result<()> {
         // Save the originating history budget for replay.
         // Preserve any existing tool-specific override.
@@ -4139,25 +4012,7 @@ impl Session {
         let has_user_turn_boundary = items
             .iter()
             .any(|envelope| crate::context_manager::is_user_turn_boundary(&envelope.item));
-        // Thread settings precede the first accepted input. Keep the persistence lock
-        // through its seal, and clear the pending flag only after the seal succeeds.
-        let realtime_settings_guard = if realtime.is_some()
-            && has_user_turn_boundary
-            && self.reference_context_item().await.is_none()
-        {
-            Some(thread_settings::acquire_persistence_lock(self).await)
-        } else {
-            None
-        };
-        let realtime_initial_settings = realtime_settings_guard.is_some()
-            && self.reference_context_item().await.is_none()
-            && self.state.lock().await.initial_settings_pending();
-        let realtime_settings_event = if realtime_initial_settings {
-            Some(thread_settings::applied_event(self).await)
-        } else {
-            None
-        };
-        let mut response_items = items
+        let response_items = items
             .iter()
             .map(|envelope| envelope.item.clone())
             .collect::<Vec<_>>();
@@ -4196,56 +4051,10 @@ impl Session {
                         });
                 }
             }
-            if let Some(RealtimeRecord::Handoff(prepared)) = &realtime {
-                let envelope = if let Some(cached) = &prepared.cached_envelope {
-                    cached.clone()
-                } else {
-                    let [envelope] = items.as_slice() else {
-                        return Err(std::io::Error::other(
-                            "realtime admission must contain one input",
-                        ));
-                    };
-                    envelope.clone()
-                };
-                let envelope = self
-                    .record_realtime_handoff_input(
-                        &mut state,
-                        &turn_context.sub_id,
-                        envelope,
-                        prepared,
-                        realtime_settings_event,
-                        policy,
-                    )
-                    .await?;
-                if realtime_initial_settings {
-                    state.take_initial_settings_pending();
-                }
-                response_items = vec![envelope.item.clone()];
-                items = vec![envelope];
-            } else if matches!(&realtime, Some(RealtimeRecord::Chunk)) {
-                let [envelope] = items.as_slice() else {
-                    return Err(std::io::Error::other(
-                        "realtime chunk must contain one input",
-                    ));
-                };
-                let envelope = self
-                    .record_realtime_chunk_input(
-                        &mut state,
-                        envelope.clone(),
-                        realtime_settings_event,
-                        policy,
-                    )
-                    .await?;
-                if realtime_initial_settings {
-                    state.take_initial_settings_pending();
-                }
-                response_items = vec![envelope.item];
-            } else {
-                state
-                    .pending_audio_duration_ids
-                    .extend(file_audio::file_ids(&items).cloned());
-                state.history.record_annotated_items(&mut items, policy);
-            }
+            state
+                .pending_audio_duration_ids
+                .extend(file_audio::file_ids(&items).cloned());
+            state.history.record_annotated_items(&mut items, policy);
             state
                 .current_time_reminder
                 .note_recorded_items(&response_items);
@@ -4258,32 +4067,27 @@ impl Session {
                     metadata: image,
                 });
         }
-        if let Some(RealtimeRecord::Handoff(prepared)) = &realtime {
-            self.finish_realtime_handoff(prepared, &items[0]).await;
-        } else if !matches!(&realtime, Some(RealtimeRecord::Chunk)) {
-            let settings_guard =
-                if has_user_turn_boundary && self.reference_context_item().await.is_none() {
-                    Some(thread_settings::acquire_persistence_lock(self).await)
-                } else {
-                    None
-                };
-            let initial_settings = if settings_guard.is_some()
-                && self.reference_context_item().await.is_none()
-                && self.state.lock().await.take_initial_settings_pending()
-            {
-                Some(thread_settings::applied_event(self).await)
+        let settings_guard =
+            if has_user_turn_boundary && self.reference_context_item().await.is_none() {
+                Some(thread_settings::acquire_persistence_lock(self).await)
             } else {
                 None
             };
-            let rollout_items = initial_settings
-                .into_iter()
-                .map(RolloutItem::EventMsg)
-                .chain(items.into_iter().map(RolloutItem::ResponseItem))
-                .collect::<Vec<_>>();
-            self.persist_rollout_items(&rollout_items).await;
-            drop(settings_guard);
-        }
-        drop(realtime_settings_guard);
+        let initial_settings = if settings_guard.is_some()
+            && self.reference_context_item().await.is_none()
+            && self.state.lock().await.take_initial_settings_pending()
+        {
+            Some(thread_settings::applied_event(self).await)
+        } else {
+            None
+        };
+        let rollout_items = initial_settings
+            .into_iter()
+            .map(RolloutItem::EventMsg)
+            .chain(items.into_iter().map(RolloutItem::ResponseItem))
+            .collect::<Vec<_>>();
+        self.persist_rollout_items(&rollout_items).await;
+        drop(settings_guard);
         if turn_context.config.memories.disable_on_external_context
             && let Some(item) = response_items
                 .iter()
@@ -4581,24 +4385,15 @@ impl Session {
             }
             let captured_executor_discovery_v2 = executor_capability_discovery_v2.as_deref();
             let catalogs = self.lock_cloud_catalogs().await;
-            let (mcp, prepared_recommendations) = tokio::join!(
-                // MCP refresh can be large; keep it off the sampling request's stack.
-                Box::pin(self.mcp_runtime_for_step(
-                    turn_context.as_ref(),
-                    &selected_capability_roots,
-                    captured_executor_discovery_v2,
-                    required_servers,
-                    required_plugins,
-                )),
-                async {
-                    if tool_suggest_enabled(&turn_context) {
-                        Some(PreparedToolRecommendations::load(self, &turn_context).await)
-                    } else {
-                        None
-                    }
-                },
-            );
-            let mcp = mcp?;
+            // MCP refresh can be large; keep it off the sampling request's stack.
+            let mcp = Box::pin(self.mcp_runtime_for_step(
+                turn_context.as_ref(),
+                &selected_capability_roots,
+                captured_executor_discovery_v2,
+                required_servers,
+                required_plugins,
+            ))
+            .await?;
             // Skill and hook admission must use the policy published with this binding.
             let mut plugin_config = turn_context.config.as_ref().clone();
             plugin_config.plugins = mcp.config().plugins.clone();
@@ -4695,7 +4490,6 @@ impl Session {
                 &environments,
                 &mcp,
                 &extension_data,
-                prepared_recommendations,
                 &dynamic_tools,
             )
             .await?;
@@ -4720,7 +4514,6 @@ impl Session {
                 .features
                 .enabled(Feature::InstantInterrupt)
                 .then(CancellationToken::new),
-            realtime: self.conversation.snapshot().await,
             settings,
             token_budget,
             session_telemetry,
@@ -4955,10 +4748,6 @@ impl Session {
         // Wait for accepted updates to finish persisting, then keep later updates from
         // overtaking the current settings snapshot while its checkpoint is written.
         let _settings_guard = thread_settings::acquire_persistence_lock(self).await;
-        let observation_clock_floor_ms = match &self.realtime_history {
-            Some(history) => history.lock().await.observation_clock.floor_ms(),
-            None => None,
-        };
         let (compacted_item, world_state_baseline, started_item) = {
             let mut state = self.state.lock().await;
             let complete_replacement =
@@ -5049,10 +4838,7 @@ impl Session {
             state
                 .history
                 .set_world_state_baseline(world_state_baseline.clone());
-            let resume_metadata = CompactionResumeMetadata {
-                observation_clock_floor_ms,
-                ..self.compaction_resume_metadata(&state)
-            };
+            let resume_metadata = self.compaction_resume_metadata(&state);
             let compacted_item = CompactedItem {
                 message: metadata.message,
                 replacement_history: Some(replacement_history),
@@ -5240,32 +5026,6 @@ impl Session {
             developer_sections
                 .push(DeveloperInstructions::new(developer_instructions).render_fragment());
         }
-        let step_candidates = step_context.extension_data.get::<ToolSuggestCandidates>();
-        // Prompt-only recommendations have no install handler to capture candidates for the step.
-        let prompt_only_candidates = if !tool_suggest_enabled(turn_context)
-            && turn_context
-                .config
-                .features
-                .plugin_recommendations_enabled()
-        {
-            let started_at = std::time::Instant::now();
-            let recommendations = PreparedToolRecommendations::load(self, turn_context).await;
-            turn_context.session_telemetry.record_duration(
-                "codex.initial_context.plugin_recommendations_wait_ms",
-                started_at.elapsed(),
-                &[],
-            );
-            match recommendations {
-                PreparedToolRecommendations::Endpoint(tools) => Some(tools),
-                PreparedToolRecommendations::Legacy(_) => None,
-            }
-        } else {
-            None
-        };
-        let recommended_plugin_candidates = step_candidates
-            .as_deref()
-            .map(|candidates| candidates.tools.as_slice())
-            .or(prompt_only_candidates.as_deref());
         let context_contributors = self.services.extensions.context_contributors().to_vec();
         for contributor in &context_contributors {
             for fragment in contributor
@@ -5410,19 +5170,6 @@ impl Session {
                     "user" => contextual_user_sections.push(fragment.render_fragment()),
                     _ => {}
                 }
-            }
-
-            if next_item.is_none()
-                && let Some(recommended_plugins) =
-                    recommended_plugin_candidates.and_then(|plugins| {
-                        RecommendedPluginsInstructions::from_plugins(
-                            plugins,
-                            &ResolvedModelMessages::from_model(&step_context.settings.model_info)
-                                .plugin_recommendations(),
-                        )
-                    })
-            {
-                developer_sections.push(recommended_plugins.render_fragment());
             }
 
             if let Some(developer_message) = crate::context_manager::updates::build_rendered_message(
@@ -6077,10 +5824,6 @@ impl Session {
         metadata: UserInputMetadata,
         persist_context: PersistContext,
     ) -> std::io::Result<()> {
-        let realtime = match metadata.realtime_handoff_id {
-            Some(id) => self.pending_realtime_handoff(id, input).await,
-            None => None,
-        };
         let display_input = input
             .iter()
             .map(ResolvedUserInput::to_user_input)
@@ -6124,18 +5867,9 @@ impl Session {
             &user_image_content_indices,
         );
         if let Err(error) = self
-            .record_prepared_items(
-                turn_context,
-                model_info,
-                prepared_items,
-                image_preparations,
-                realtime.as_ref().map(RealtimeRecord::Handoff),
-            )
+            .record_prepared_items(turn_context, model_info, prepared_items, image_preparations)
             .await
         {
-            if let Some(prepared) = realtime {
-                self.reject_realtime_handoff(prepared.id).await;
-            }
             return Err(error);
         }
         if metadata.origin.is_user() {
@@ -6144,7 +5878,6 @@ impl Session {
                 .track_accepted_user_input(&turn_context.sub_id, metadata.used_dictation);
         }
         // Existing clients use this accepted input item to identify delegated turns.
-        // The realtime receipt adds provenance without changing that live contract.
         user_message_item.client_id = client_id;
         let turn_item = TurnItem::UserMessage(user_message_item);
         self.emit_turn_item_started(turn_context, &turn_item).await;

@@ -70,7 +70,6 @@ use crate::marketplace_upgrade::ConfiguredMarketplaceUpgradeOutcome;
 use crate::marketplace_upgrade::upgrade_configured_git_marketplaces_with_mode;
 use crate::remote::CODEX_PRODUCT_SKU;
 use crate::remote::InstalledPluginDisplayAssets;
-use crate::remote::RecommendedPluginsMode;
 use crate::remote::RemoteInstalledPlugin;
 use crate::remote::RemoteInstalledPluginBundleSyncError;
 use crate::remote::RemoteInstalledPluginBundleSyncOutcome;
@@ -91,7 +90,6 @@ use crate::startup_sync::read_curated_plugins_sha;
 use crate::store::PluginInstallResult as StorePluginInstallResult;
 use crate::store::PluginStore;
 use crate::store::PluginStoreError;
-use crate::tool_suggest_metadata::ToolSuggestMetadataCache;
 use codex_analytics::AnalyticsEventsClient;
 use codex_analytics::PluginInstallSource;
 use codex_config::ConfigLayerStack;
@@ -101,8 +99,6 @@ use codex_config::set_user_plugin_enabled;
 use codex_config::skill_config_rules_from_stack;
 use codex_config::types::PluginConfig;
 use codex_config::types::PluginsConfigToml;
-use codex_config::types::ToolSuggestDisabledTool;
-use codex_config::types::ToolSuggestDiscoverableType;
 use codex_connectors::ConnectorSnapshot;
 use codex_connectors::PluginConnectorSource;
 use codex_features::RuntimeAuthMode;
@@ -126,9 +122,6 @@ use codex_runtime_agent_instance::RuntimeAuthSlot;
 use codex_skills::SkillMetadata;
 use codex_skills::SkillRootLoader;
 use codex_skills::SkillRootSnapshots;
-use codex_tools::DiscoverablePluginInfo;
-use codex_tools::DiscoverableTool;
-use codex_tools::filter_request_plugin_install_discoverable_tools_for_client;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_path_uri::PathUri;
 use codex_utils_plugins::PluginIdentity;
@@ -145,7 +138,6 @@ use std::sync::OnceLock;
 use std::sync::RwLock;
 use std::time::Duration;
 use std::time::Instant;
-use tokio::sync::OnceCell;
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::sync::Semaphore;
 use tokio::sync::mpsc;
@@ -169,7 +161,6 @@ pub struct PluginsConfigInput {
     pub remote_plugin_enabled: bool,
     pub chatgpt_base_url: String,
     pub product_sku: Option<String>,
-    plugin_recommendations_enabled: bool,
     http_client_factory: HttpClientFactory,
     remote_http_clients: Arc<OnceLock<Arc<dyn HttpClientSelector>>>,
     runtime_http_clients: Arc<OnceLock<Arc<dyn HttpClientSelector>>>,
@@ -198,16 +189,10 @@ impl PluginsConfigInput {
             chatgpt_base_url,
             http_client_factory,
             product_sku,
-            plugin_recommendations_enabled: false,
             remote_http_clients: Arc::new(OnceLock::new()),
             runtime_http_clients: Arc::new(OnceLock::new()),
             runtime_auth_mode: None,
         }
-    }
-
-    pub fn with_plugin_recommendations_enabled(mut self, enabled: bool) -> Self {
-        self.plugin_recommendations_enabled = enabled;
-        self
     }
 
     pub fn with_runtime_auth_mode(mut self, mode: Option<RuntimeAuthMode>) -> Self {
@@ -272,14 +257,6 @@ pub struct EffectivePluginsChange {
     pub materialized_remote_plugins: Vec<RemotePluginMaterialization>,
 }
 
-/// Inputs used to select endpoint-backed plugin install candidates.
-pub struct RecommendedPluginCandidatesInput<'a> {
-    pub plugins_config: &'a PluginsConfigInput,
-    pub auth: Option<&'a CodexAuth>,
-    pub disabled_tools: &'a [ToolSuggestDisabledTool],
-    pub app_server_client_name: Option<&'a str>,
-}
-
 #[derive(Clone, Hash, PartialEq, Eq)]
 struct PluginServiceCacheKey {
     product_sku: String,
@@ -292,25 +269,6 @@ struct PluginServiceScope {
     account_id: Option<String>,
     chatgpt_user_id: Option<String>,
     is_workspace_account: bool,
-}
-
-#[derive(Default)]
-struct RecommendationCacheEntry {
-    fetch_result: OnceCell<Result<RecommendedPluginsMode, ()>>,
-    fallback: RecommendedPluginsMode,
-}
-
-impl RecommendationCacheEntry {
-    fn for_refresh(&self) -> Arc<Self> {
-        let fallback = match self.fetch_result.get() {
-            Some(Ok(mode)) => mode,
-            Some(Err(())) | None => &self.fallback,
-        };
-        Arc::new(Self {
-            fetch_result: OnceCell::new(),
-            fallback: fallback.clone(),
-        })
-    }
 }
 
 #[derive(Clone)]
@@ -343,8 +301,6 @@ impl RemoteInstalledPluginsAuthIdentity {
 struct RemoteInstalledPluginsCache {
     generation: u64,
     auth_identity: Option<RemoteInstalledPluginsAuthIdentity>,
-    // The installed cache is shared across backends; compare inventories only within this scope.
-    snapshot_scope: Option<PluginServiceScope>,
     reconciliation: ReconciliationState,
     plugins: Option<Vec<RemoteInstalledPlugin>>,
     pending_runtime_change: Option<uuid::Uuid>,
@@ -535,22 +491,6 @@ fn plugin_service_scope(chatgpt_base_url: &str, auth: Option<&CodexAuth>) -> Plu
     }
 }
 
-fn installed_plugin_recommendation_state(
-    plugins: &[RemoteInstalledPlugin],
-) -> HashSet<(&str, &str, &str, bool)> {
-    plugins
-        .iter()
-        .map(|plugin| {
-            (
-                plugin.marketplace_name.as_str(),
-                plugin.name.as_str(),
-                plugin.id.as_str(),
-                plugin.enabled,
-            )
-        })
-        .collect()
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginInstallRequest {
     pub plugin_name: String,
@@ -677,7 +617,6 @@ pub struct PluginsManager {
     codex_home: PathBuf,
     store: PluginStore,
     featured_plugin_ids_cache: RwLock<Option<CachedFeaturedPluginIds>>,
-    recommended_plugins_cache: Mutex<HashMap<PluginServiceCacheKey, Arc<RecommendationCacheEntry>>>,
     configured_marketplace_upgrade_state: RwLock<ConfiguredMarketplaceUpgradeState>,
     non_curated_cache_refresh_lock: Semaphore,
     non_curated_cache_refresh_state: RwLock<NonCuratedCacheRefreshState>,
@@ -686,7 +625,6 @@ pub struct PluginsManager {
     loaded_plugins_cache: Mutex<LoadedPluginsCache>,
     loaded_plugins_load_semaphore: Semaphore,
     skill_root_loader: Arc<dyn SkillRootLoader<PluginSkillRoot>>,
-    tool_suggest_metadata_cache: ToolSuggestMetadataCache,
     remote_installed_plugins_cache: RwLock<RemoteInstalledPluginsCache>,
     remote_installed_plugin_bundle_sync_gate: Arc<Semaphore>,
     remote_installed_plugins_cache_refresh_state: RwLock<RemoteInstalledPluginsCacheRefreshState>,
@@ -890,13 +828,10 @@ impl PluginsManager {
         let remote_installed_plugin_bundle_sync_gate =
             crate::remote::remote_installed_plugin_bundle_sync_gate(&codex_home);
         let store = PluginStore::new(codex_home.clone());
-        let tool_suggest_metadata_cache =
-            ToolSuggestMetadataCache::new(Arc::clone(&store.manifest_cache));
         Self {
             codex_home,
             store,
             featured_plugin_ids_cache: RwLock::new(None),
-            recommended_plugins_cache: Mutex::new(HashMap::new()),
             configured_marketplace_upgrade_state: RwLock::new(
                 ConfiguredMarketplaceUpgradeState::default(),
             ),
@@ -909,7 +844,6 @@ impl PluginsManager {
             loaded_plugins_cache: Mutex::new(LoadedPluginsCache::default()),
             loaded_plugins_load_semaphore: Semaphore::new(/*permits*/ 1),
             skill_root_loader,
-            tool_suggest_metadata_cache,
             remote_installed_plugins_cache: RwLock::new(RemoteInstalledPluginsCache::default()),
             remote_installed_plugin_bundle_sync_gate,
             remote_installed_plugins_cache_refresh_state: RwLock::new(
@@ -1137,36 +1071,7 @@ impl PluginsManager {
         *featured_plugin_ids_cache = None;
     }
 
-    pub fn clear_recommended_plugins_cache(&self) {
-        self.recommended_plugins_cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
-    }
-
-    /// Reload the affected actors' SKU-specific catalogs on demand after a known tooling change.
-    pub fn invalidate_recommendations_for_actors<'a>(
-        &self,
-        chatgpt_base_url: &str,
-        actors: impl IntoIterator<Item = &'a CodexAuth>,
-    ) {
-        let scopes = actors
-            .into_iter()
-            .map(|auth| plugin_service_scope(chatgpt_base_url, Some(auth)))
-            .collect::<Vec<_>>();
-        let mut cache = self
-            .recommended_plugins_cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (key, entry) in cache.iter_mut() {
-            if scopes.contains(&key.scope) {
-                *entry = entry.for_refresh();
-            }
-        }
-    }
-
     fn clear_loaded_plugins_cache(&self) {
-        self.tool_suggest_metadata_cache.clear();
         let mut cache = match self.loaded_plugins_cache.lock() {
             Ok(cache) => cache,
             Err(err) => err.into_inner(),
@@ -1187,8 +1092,6 @@ impl PluginsManager {
             if let Some(on_effective_plugins_changed) = on_effective_plugins_changed {
                 on_effective_plugins_changed(EffectivePluginsChange::default());
             }
-        } else {
-            self.tool_suggest_metadata_cache.clear();
         }
     }
 
@@ -1488,31 +1391,6 @@ impl PluginsManager {
         )
     }
 
-    pub fn cached_global_remote_discoverable_plugins_for_config(
-        &self,
-        config: &PluginsConfigInput,
-        auth: Option<&CodexAuth>,
-    ) -> Vec<crate::remote::RemoteDiscoverablePlugin> {
-        if !config.plugins_enabled || !config.remote_plugin_enabled {
-            return Vec::new();
-        }
-        let Some(auth) = auth.filter(|auth| auth.uses_codex_backend()) else {
-            return Vec::new();
-        };
-        let Some(account_id) = auth.get_account_id() else {
-            return Vec::new();
-        };
-        if account_id.is_empty() {
-            return Vec::new();
-        }
-
-        crate::remote::cached_global_remote_discoverable_plugins(
-            self.codex_home.as_path(),
-            &self.remote_plugin_service_config(config),
-            auth,
-        )
-    }
-
     pub async fn build_and_cache_remote_installed_plugin_marketplaces(
         &self,
         config: &PluginsConfigInput,
@@ -1556,7 +1434,6 @@ impl PluginsManager {
             generation,
             plugins,
             auth,
-            Some(&config.chatgpt_base_url),
             RemoteInstalledPluginsCachePublication::Refresh(display_assets),
         ) else {
             let auth_identity = RemoteInstalledPluginsAuthIdentity::from_auth(auth);
@@ -1603,7 +1480,6 @@ impl PluginsManager {
         let cache_changed = if cache.auth_identity.as_ref() != Some(&auth_identity) {
             cache.generation = cache.generation.wrapping_add(1);
             cache.auth_identity = Some(auth_identity);
-            cache.snapshot_scope = None;
             cache.reconciliation = ReconciliationState::Idle;
             cache.pending_runtime_change = None;
             cache.plugins.take().is_some()
@@ -1693,7 +1569,6 @@ impl PluginsManager {
         generation: u64,
         mut plugins: Vec<RemoteInstalledPlugin>,
         auth: Option<&CodexAuth>,
-        chatgpt_base_url: Option<&str>,
         publication: RemoteInstalledPluginsCachePublication,
     ) -> Option<InstalledPluginCacheUpdate> {
         let auth_identity = RemoteInstalledPluginsAuthIdentity::from_auth(auth);
@@ -1741,14 +1616,6 @@ impl PluginsManager {
         }
         let previous = cache.plugins.as_deref();
         let payload_changed = previous != Some(plugins.as_slice());
-        let snapshot_scope = chatgpt_base_url.map(|url| plugin_service_scope(url, auth));
-        let installed_state_changed = snapshot_scope.is_some()
-            && (cache.snapshot_scope != snapshot_scope
-                || payload_changed
-                    && previous.is_none_or(|old| {
-                        installed_plugin_recommendation_state(old)
-                            != installed_plugin_recommendation_state(&plugins)
-                    }));
         let metadata_changed = payload_changed
             && previous.is_none_or(|old| {
                 !crate::remote_metadata::installed_plugin_metadata_eq(old, &plugins)
@@ -1770,11 +1637,7 @@ impl PluginsManager {
         if payload_changed {
             cache.plugins = Some(plugins);
         }
-        cache.snapshot_scope = snapshot_scope;
         drop(cache);
-        if installed_state_changed && let Some(chatgpt_base_url) = chatgpt_base_url {
-            self.invalidate_recommendations_for_actors(chatgpt_base_url, auth);
-        }
         if let Some(change_id) = metadata_change_id {
             tracing::info!(%change_id, ?changes, initial_snapshot, reconciliation_retry = needs_effective_plugins_refresh, is_reconcile, "installed plugin runtime metadata invalidated");
             self.clear_loaded_plugins_cache();
@@ -1800,7 +1663,6 @@ impl PluginsManager {
             generation,
             plugins,
             auth.as_ref(),
-            /*chatgpt_base_url*/ None,
             RemoteInstalledPluginsCachePublication::Refresh(InstalledPluginDisplayAssets::Include),
         )
         .expect("test cache generation should remain current")
@@ -1815,7 +1677,6 @@ impl PluginsManager {
         };
         cache.generation = cache.generation.wrapping_add(1);
         cache.auth_identity = None;
-        cache.snapshot_scope = None;
         cache.reconciliation = ReconciliationState::Idle;
         cache.pending_runtime_change = None;
         if cache.plugins.take().is_none() {
@@ -1836,7 +1697,6 @@ impl PluginsManager {
         }
         cache.generation = cache.generation.wrapping_add(1);
         cache.auth_identity = None;
-        cache.snapshot_scope = None;
         cache.reconciliation = ReconciliationState::Idle;
         cache.pending_runtime_change = None;
         if cache.plugins.take().is_none() {
@@ -1860,18 +1720,6 @@ impl PluginsManager {
             on_effective_plugins_changed,
             EffectivePluginsChange::default(),
         );
-
-        if !config.plugin_recommendations_enabled {
-            return;
-        }
-
-        let manager = Arc::clone(self);
-        let config = config.clone();
-        tokio::spawn(async move {
-            manager
-                .recommended_plugins_mode_for_config(&config, auth.as_ref())
-                .await;
-        });
     }
 
     fn maybe_start_remote_installed_plugins_cache_refresh_after_mutation(
@@ -1880,7 +1728,6 @@ impl PluginsManager {
         auth: Option<CodexAuth>,
         on_effective_plugins_changed: Option<EffectivePluginsChangedCallback>,
     ) {
-        self.invalidate_recommendations_for_actors(&config.chatgpt_base_url, auth.iter());
         self.maybe_start_remote_installed_plugins_cache_refresh_with_notify(
             config,
             auth,
@@ -2134,7 +1981,6 @@ impl PluginsManager {
             generation,
             result.installed_plugins,
             auth,
-            Some(&config.chatgpt_base_url),
             RemoteInstalledPluginsCachePublication::Reconcile,
         ) else {
             return Err(RemoteInstalledPluginBundleSyncError::Superseded);
@@ -2255,106 +2101,6 @@ impl PluginsManager {
         .await?;
         self.write_featured_plugin_ids_cache(cache_key, &featured_plugin_ids);
         Ok(featured_plugin_ids)
-    }
-
-    #[instrument(
-        level = "trace",
-        skip_all,
-        fields(
-            plugins_enabled = config.plugins_enabled,
-            remote_plugin_enabled = config.remote_plugin_enabled
-        )
-    )]
-    pub async fn recommended_plugins_mode_for_config(
-        &self,
-        config: &PluginsConfigInput,
-        auth: Option<&CodexAuth>,
-    ) -> RecommendedPluginsMode {
-        if !config.plugins_enabled
-            || !config.remote_plugin_enabled
-            || !auth.is_some_and(CodexAuth::uses_codex_backend)
-        {
-            return RecommendedPluginsMode::Legacy;
-        }
-
-        let cache_key = plugin_service_cache_key(config, auth);
-        let entry = {
-            let mut cache = self
-                .recommended_plugins_cache
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let entry = cache.entry(cache_key).or_default();
-            // Existing waiters share the failed attempt. The next lookup starts a new one.
-            if entry.fetch_result.get().is_some_and(Result::is_err) {
-                *entry = entry.for_refresh();
-            }
-            Arc::clone(entry)
-        };
-
-        entry
-            .fetch_result
-            .get_or_init(|| async {
-                crate::remote::fetch_recommended_plugins(
-                    &self.remote_plugin_service_config(config),
-                    auth,
-                )
-                .await
-                .map_err(|err| {
-                    warn!(
-                        sub_error_type = err.sub_error_type(),
-                        "failed to load recommended plugins"
-                    );
-                })
-            })
-            .await
-            .as_ref()
-            .unwrap_or(&entry.fallback)
-            .clone()
-    }
-
-    /// Returns endpoint recommendations eligible for installation in the current client.
-    /// `None` selects the legacy discovery workflow.
-    #[instrument(level = "trace", skip_all)]
-    pub async fn recommended_plugin_candidates_for_config(
-        &self,
-        input: RecommendedPluginCandidatesInput<'_>,
-    ) -> Option<Vec<DiscoverableTool>> {
-        let RecommendedPluginsMode::Endpoint { plugins } = self
-            .recommended_plugins_mode_for_config(input.plugins_config, input.auth)
-            .await
-        else {
-            return None;
-        };
-        if plugins.is_empty() {
-            return Some(Vec::new());
-        }
-
-        let disabled_plugin_ids = input
-            .disabled_tools
-            .iter()
-            .filter(|tool| tool.kind == ToolSuggestDiscoverableType::Plugin)
-            .map(|tool| tool.id.as_str())
-            .collect::<HashSet<_>>();
-
-        let candidates = plugins
-            .into_iter()
-            .filter(|plugin| !disabled_plugin_ids.contains(plugin.config_id.as_str()))
-            .map(|plugin| {
-                DiscoverableTool::from(DiscoverablePluginInfo {
-                    id: plugin.config_id,
-                    remote_plugin_id: Some(plugin.remote_plugin_id),
-                    name: plugin.display_name,
-                    description: None,
-                    has_skills: false,
-                    mcp_server_names: Vec::new(),
-                    app_connector_ids: Vec::new(),
-                })
-            })
-            .collect();
-        Some(filter_request_plugin_install_discoverable_tools_for_client(
-            candidates,
-            input.app_server_client_name,
-        ))
     }
 
     pub async fn install_plugin(
@@ -2830,24 +2576,6 @@ impl PluginsManager {
             /*include_openai_curated*/ true,
         );
         self.list_marketplaces_with_policy(config, &marketplace_roots)
-    }
-
-    pub(crate) async fn tool_suggest_metadata_for_marketplace_plugin(
-        &self,
-        marketplace_name: &str,
-        plugin: &ConfiguredMarketplacePlugin,
-        skill_config_rules: &SkillConfigRules,
-    ) -> Result<PluginCapabilitySummary, MarketplaceError> {
-        let fragment = self
-            .tool_suggest_metadata_cache
-            .metadata_for_plugin(
-                marketplace_name,
-                plugin,
-                self.restriction_product,
-                self.skill_root_loader.as_ref(),
-            )
-            .await?;
-        Ok(fragment.project(skill_config_rules, self.auth_mode()))
     }
 
     pub async fn read_plugin_for_config(
@@ -3595,7 +3323,6 @@ impl PluginsManager {
                         request.generation,
                         plugins,
                         request.auth.as_ref(),
-                        Some(&request.service_config.chatgpt_base_url),
                         RemoteInstalledPluginsCachePublication::Refresh(
                             InstalledPluginDisplayAssets::Include,
                         ),

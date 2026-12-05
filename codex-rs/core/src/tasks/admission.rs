@@ -146,11 +146,6 @@ impl Session {
                 .execution_mode_for_event(HookEventName::UserPromptSubmit)
                 .is_some()
             {
-                if let TurnInput::UserInput { metadata, .. } = item.as_ref()
-                    && let Some(uuid) = metadata.realtime_handoff_id
-                {
-                    self.reject_realtime_handoff(uuid).await;
-                }
                 continue;
             }
             if let Some(additional_context) = additional_context {
@@ -171,7 +166,6 @@ impl Session {
             }
         }
         if let Some(error) = input_error {
-            self.conversation.stop_for_history_recovery().await;
             return Err(CodexErr::Io(error));
         }
         Ok(())

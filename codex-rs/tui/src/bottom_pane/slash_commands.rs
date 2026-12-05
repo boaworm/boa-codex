@@ -62,7 +62,6 @@ pub(crate) struct BuiltinCommandFlags {
     pub(crate) service_tier_commands_enabled: bool,
     pub(crate) daybreak_command_description: Option<&'static str>,
     pub(crate) goal_command_enabled: bool,
-    pub(crate) voice_command_enabled: bool,
     pub(crate) worktrees_enabled: bool,
     pub(crate) allow_elevate_sandbox: bool,
     pub(crate) side_conversation_active: bool,
@@ -185,7 +184,6 @@ mod tests {
             service_tier_commands_enabled: true,
             daybreak_command_description: Some(""),
             goal_command_enabled: true,
-            voice_command_enabled: true,
             worktrees_enabled: true,
             allow_elevate_sandbox: true,
             side_conversation_active: false,
@@ -293,13 +291,6 @@ mod tests {
         let mut flags = all_enabled_flags();
         flags.goal_command_enabled = false;
         assert_eq!(find_builtin_command("goal", flags), None);
-    }
-
-    #[test]
-    fn voice_command_is_hidden_when_disabled() {
-        let mut flags = all_enabled_flags();
-        flags.voice_command_enabled = false;
-        assert_eq!(find_builtin_command("voice", flags), None);
     }
 
     #[test]

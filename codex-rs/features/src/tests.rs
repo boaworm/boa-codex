@@ -1052,6 +1052,25 @@ fn retired_worktree_and_voice_config_overrides_are_ignored() {
 }
 
 #[test]
+fn retired_plugin_recommendation_config_overrides_are_ignored() {
+    for enabled in [false, true] {
+        let features_toml = FeaturesToml::from(BTreeMap::from([
+            ("tool_suggest".to_string(), enabled),
+            ("recommended_plugins".to_string(), enabled),
+        ]));
+        let features = Features::from_sources(
+            FeatureConfigSource {
+                features: Some(&features_toml),
+                ..Default::default()
+            },
+            FeatureConfigSource::default(),
+            FeatureOverrides::default(),
+        );
+        assert_eq!(features, Features::with_defaults());
+    }
+}
+
+#[test]
 fn model_change_suppression_config_preserves_omission_and_explicit_values() {
     for (input, expected) in [
         ("", false),

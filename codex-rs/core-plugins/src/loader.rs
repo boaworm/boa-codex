@@ -984,17 +984,6 @@ pub(crate) struct PluginSkillInventory {
 }
 
 impl PluginSkillInventory {
-    pub(crate) fn has_enabled_skills(&self, skill_config_rules: &SkillConfigRules) -> bool {
-        contains_enabled_skill(
-            &self.skills,
-            &skill_config_rules.resolve_disabled_paths(
-                self.skills
-                    .iter()
-                    .map(|skill| (skill.name.as_str(), &skill.path_to_skills_md)),
-            ),
-        )
-    }
-
     pub(crate) fn resolve(self, skill_config_rules: &SkillConfigRules) -> ResolvedPluginSkills {
         let disabled_skill_paths = skill_config_rules.resolve_disabled_paths(
             self.skills

@@ -80,9 +80,7 @@ const SUPPORTED_EXPERIMENTAL_FEATURE_ENABLEMENT: &[&str] = &[
     "mcp_shared_repl_cwd",
     "memories",
     "mentions_v2",
-    "realtime_frames_local",
     "remote_plugin",
-    "tool_suggest",
     "windows_sandbox_service",
 ];
 
@@ -391,9 +389,6 @@ impl ConfigRequestProcessor {
         let config = self.load_latest_config(/*fallback_cwd*/ None).await?;
         self.thread_manager.set_api_key_model_discovery_enabled(
             config.features.enabled(Feature::ApiKeyModelDiscovery),
-        );
-        self.thread_manager.set_realtime_frames_local_enabled(
-            config.features.enabled(Feature::RealtimeFramesLocal),
         );
         if should_start_background_rollout_migration && config.features.enabled(feature) {
             self.thread_manager.start_background_rollout_migration();
@@ -1038,7 +1033,6 @@ mod tests {
     use codex_config::NewThreadModelDefaultsToml;
     use codex_config::WindowsRequirementsToml;
     use codex_config::types::FeedbackConfigToml;
-    use codex_config::types::ToolSuggestDisabledTool;
     use codex_exec_server::EnvironmentManager;
     use codex_login::CodexAuth;
     use codex_protocol::config_types::ForcedLoginMethod;
@@ -1098,7 +1092,7 @@ client_id = "mcp-client"
         std::fs::write(&requirements_path, "[mcp_servers]\n")?;
         std::fs::write(
             home.path().join(codex_config::CONFIG_TOML_FILE),
-            "[tool_suggest]\ndisabled_tools = [{ type = 'connector', id = 'calendar' }]\n",
+            "# user layer changed\n",
         )?;
         reload_user_config(&config_manager, &thread_manager).await;
 
@@ -1113,10 +1107,6 @@ client_id = "mcp-client"
             Some(&BTreeMap::new())
         );
         assert!(!refreshed.mcp_servers.get()["enterprise"].enabled);
-        assert_eq!(
-            refreshed.tool_suggest.disabled_tools,
-            vec![ToolSuggestDisabledTool::connector("calendar")]
-        );
         Ok(())
     }
 

@@ -50,7 +50,6 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
-use tracing::instrument;
 use url::Url;
 
 mod catalog_cache;
@@ -116,11 +115,7 @@ const REMOTE_PLUGIN_CATALOG_TIMEOUT: Duration = Duration::from_secs(30);
 const REMOTE_INSTALLED_PLUGINS_FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 // Allow 20,000 installed plugins without unbounded cursor history.
 const MAX_REMOTE_INSTALLED_PLUGIN_PAGES: usize = 100;
-const RECOMMENDED_PLUGINS_TIMEOUT: Duration = Duration::from_secs(5);
 const REMOTE_PLUGIN_LIST_PAGE_LIMIT: u32 = 200;
-const MAX_RECOMMENDED_PLUGINS: usize = 50;
-const MAX_RECOMMENDED_PLUGIN_NAME_LEN: usize = 64;
-const MAX_RECOMMENDED_PLUGIN_DISPLAY_NAME_LEN: usize = 64;
 const MAX_REMOTE_DEFAULT_PROMPT_COUNT: usize = 3;
 const MAX_REMOTE_DEFAULT_PROMPT_LEN: usize = 128;
 const INVALID_REQUEST_ERROR_CODE: i64 = -32600;
@@ -469,34 +464,6 @@ pub struct RemotePluginSkill {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RemotePluginSkillDetail {
     pub contents: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RemoteDiscoverablePlugin {
-    pub config_id: String,
-    pub remote_plugin_id: String,
-    pub name: String,
-    pub description: Option<String>,
-    pub has_skills: bool,
-    pub app_ids: Vec<String>,
-    pub install_policy: PluginInstallPolicy,
-    pub availability: PluginAvailability,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RecommendedPlugin {
-    pub config_id: String,
-    pub remote_plugin_id: String,
-    pub display_name: String,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum RecommendedPluginsMode {
-    #[default]
-    Legacy,
-    Endpoint {
-        plugins: Vec<RecommendedPlugin>,
-    },
 }
 
 pub fn is_valid_remote_plugin_id(plugin_id: &str) -> bool {
@@ -908,19 +875,6 @@ struct RemotePluginListResponse {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-struct RecommendedPluginsResponse {
-    enabled: bool,
-    plugins: Vec<RecommendedPluginItem>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-struct RecommendedPluginItem {
-    id: String,
-    name: String,
-    display_name: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 struct RemotePluginInstalledResponse {
     plugins: Vec<RemotePluginInstalledItem>,
     pagination: RemotePluginPagination,
@@ -1157,119 +1111,6 @@ pub fn invalidate_cached_remote_plugin_catalog_scopes(
     }
 }
 
-#[instrument(
-    name = "plugins.recommendations.fetch_catalog",
-    level = "info",
-    skip_all
-)]
-pub async fn fetch_recommended_plugins(
-    config: &RemotePluginServiceConfig,
-    auth: Option<&CodexAuth>,
-) -> Result<RecommendedPluginsMode, RemotePluginCatalogError> {
-    let auth = ensure_chatgpt_auth(auth)?;
-    let base_url = config.chatgpt_base_url.trim_end_matches('/');
-    let mut url = Url::parse(&format!("{base_url}/ps/plugins/suggested/codex"))
-        .map_err(RemotePluginCatalogError::InvalidBaseUrl)?;
-    url.query_pairs_mut()
-        .append_pair("scope", "GLOBAL")
-        .append_pair("includeInstalled", "false");
-    let url = url.to_string();
-    let request = authenticated_request(config, Method::GET, &url, auth)
-        .await?
-        .timeout(RECOMMENDED_PLUGINS_TIMEOUT);
-    let response: RecommendedPluginsResponse = send_and_decode(request, &url).await?;
-    Ok(recommended_plugins_mode(response))
-}
-
-#[instrument(level = "trace", skip_all)]
-pub(crate) async fn fetch_recommended_plugin_install_metadata(
-    config: &RemotePluginServiceConfig,
-    auth: Option<&CodexAuth>,
-    plugin_id: &str,
-) -> Result<Option<Vec<String>>, RemotePluginCatalogError> {
-    let auth = ensure_chatgpt_auth(auth)?;
-    let plugin = match fetch_plugin_detail_with_timeout(
-        config,
-        auth,
-        plugin_id,
-        /*include_download_urls*/ false,
-        RECOMMENDED_PLUGINS_TIMEOUT,
-    )
-    .await
-    {
-        Ok(plugin) => plugin,
-        Err(RemotePluginCatalogError::UnexpectedStatus {
-            status: StatusCode::NOT_FOUND,
-            ..
-        }) => return Ok(None),
-        Err(err) => return Err(err),
-    };
-    if plugin.id != plugin_id {
-        return Err(RemotePluginCatalogError::UnexpectedPluginId {
-            expected: plugin_id.to_string(),
-            actual: plugin.id,
-        });
-    }
-    if plugin.availability != PluginAvailability::Available
-        || plugin.installation_policy != PluginInstallPolicy::Available
-    {
-        return Ok(None);
-    }
-
-    let (app_connector_ids, _) =
-        effective_remote_plugin_apps_and_mcp_servers(&plugin.release, auth);
-    Ok(Some(app_connector_ids))
-}
-
-fn recommended_plugins_mode(response: RecommendedPluginsResponse) -> RecommendedPluginsMode {
-    if !response.enabled {
-        return RecommendedPluginsMode::Legacy;
-    }
-
-    let mut plugins = BTreeMap::new();
-    for plugin in response.plugins {
-        if !is_valid_remote_plugin_id(&plugin.id)
-            || plugin.name.chars().count() > MAX_RECOMMENDED_PLUGIN_NAME_LEN
-        {
-            continue;
-        }
-        let plugin_id = match PluginId::new(
-            plugin.name.clone(),
-            REMOTE_GLOBAL_MARKETPLACE_NAME.to_string(),
-        ) {
-            Ok(plugin_id) => plugin_id,
-            Err(err) => {
-                tracing::warn!(
-                    plugin_name = plugin.name,
-                    error = %err,
-                    "ignoring invalid recommended plugin"
-                );
-                continue;
-            }
-        };
-        let display_name = non_empty_string(Some(&plugin.display_name))
-            .unwrap_or_else(|| plugin.name.clone())
-            .chars()
-            .take(MAX_RECOMMENDED_PLUGIN_DISPLAY_NAME_LEN)
-            .collect();
-        let config_id = plugin_id.as_key();
-        plugins
-            .entry(config_id.clone())
-            .or_insert(RecommendedPlugin {
-                config_id,
-                remote_plugin_id: plugin.id,
-                display_name,
-            });
-    }
-
-    RecommendedPluginsMode::Endpoint {
-        plugins: plugins
-            .into_values()
-            .take(MAX_RECOMMENDED_PLUGINS)
-            .collect(),
-    }
-}
-
 pub(crate) fn has_fresh_cached_remote_plugin_catalog(
     codex_home: &Path,
     config: &RemotePluginServiceConfig,
@@ -1286,34 +1127,6 @@ pub(crate) fn has_fresh_cached_remote_plugin_catalog(
         scope,
         RemotePluginCatalogCacheMode::PreferFreshCache,
     )
-}
-
-pub fn cached_global_remote_discoverable_plugins(
-    codex_home: &Path,
-    config: &RemotePluginServiceConfig,
-    auth: &CodexAuth,
-) -> Vec<RemoteDiscoverablePlugin> {
-    catalog_cache::load_cached_directory_plugins(
-        codex_home,
-        config,
-        auth,
-        RemotePluginScope::Global,
-        /*collection*/ None,
-        RemotePluginCatalogCacheMode::PreferCache,
-    )
-    .map(|cached| cached.plugins)
-    .unwrap_or_default()
-    .into_iter()
-    .filter_map(
-        |plugin| match remote_discoverable_plugin_from_directory_item(&plugin) {
-            Ok(plugin) => Some(plugin),
-            Err(err) => {
-                tracing::warn!(error = %err, "ignoring cached remote plugin recommendation entry");
-                None
-            }
-        },
-    )
-    .collect()
 }
 
 pub async fn fetch_openai_curated_remote_collection_marketplace(
@@ -1956,34 +1769,6 @@ fn build_remote_plugin_summary(
         eligible_plan_types: plugin.eligible_plan_types.clone(),
         interface: remote_plugin_interface_to_info(plugin),
         keywords: plugin.release.keywords.clone(),
-    })
-}
-
-fn remote_discoverable_plugin_from_directory_item(
-    plugin: &RemotePluginDirectoryItem,
-) -> Result<RemoteDiscoverablePlugin, RemotePluginCatalogError> {
-    let marketplace_name = remote_plugin_canonical_marketplace_name(plugin)?;
-    let plugin_id =
-        PluginId::new(plugin.name.clone(), marketplace_name.to_string()).map_err(|err| {
-            RemotePluginCatalogError::UnexpectedResponse(format!(
-                "invalid remote plugin config id for `{}` in `{marketplace_name}`: {err}",
-                plugin.name
-            ))
-        })?;
-    let display_name =
-        non_empty_string(Some(&plugin.release.display_name)).unwrap_or_else(|| plugin.name.clone());
-    let description = non_empty_string(plugin.release.interface.short_description.as_deref())
-        .or_else(|| non_empty_string(Some(&plugin.release.description)));
-
-    Ok(RemoteDiscoverablePlugin {
-        config_id: plugin_id.as_key(),
-        remote_plugin_id: plugin.id.clone(),
-        name: display_name,
-        description,
-        has_skills: !plugin.release.skills.is_empty(),
-        app_ids: plugin.release.app_ids.clone(),
-        install_policy: plugin.installation_policy,
-        availability: plugin.availability,
     })
 }
 

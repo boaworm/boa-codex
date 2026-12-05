@@ -1,7 +1,5 @@
 exports_files([
-    "opusic_sys_install_headers.patch",
     "protobuf_windows_arm64_seh.patch",
-    "opusic-sys_presume_neon.patch",
     "llvm_mingw_import_warnings.patch",
     "rules_rust_declared_msvc_linker.patch",
     "rules_rs_bindgen_v0_0_4.patch",

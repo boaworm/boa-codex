@@ -180,10 +180,11 @@ single_version_override(
 
 bazel_dep(name = "rules_python", version = "2.4.2")
 
-voice_python = use_extension("@rules_python//python/extensions:python.bzl", "python")
-voice_python.defaults(python_version = "3.11")
-voice_python.toolchain(python_version = "3.12")
-use_repo(voice_python, "python_3_12")
+# Python toolchains for the pip hub below (schema_python parses uv.lock at 3.12).
+python_toolchains = use_extension("@rules_python//python/extensions:python.bzl", "python")
+python_toolchains.defaults(python_version = "3.11")
+python_toolchains.toolchain(python_version = "3.12")
+use_repo(python_toolchains, "python_3_12")
 
 pip = use_extension("@rules_python//python/extensions:pip.bzl", "pip")
 pip.parse(
@@ -202,14 +203,8 @@ pip.parse(
 )
 use_repo(pip, "schema_python")
 
-# Use the existing pinned Make build for foreign_cc consumers, including the
-# native voice pkg-config bootstrap, instead of a PATH-provided Make.
+# Use the existing pinned Make build for foreign_cc consumers instead of a PATH-provided Make.
 register_toolchains("@rules_foreign_cc//toolchains:built_make_toolchain")
-
-foreign_cc_tools = use_extension("@rules_foreign_cc//foreign_cc:extensions.bzl", "tools")
-use_repo(foreign_cc_tools, "cmake-3.31.8-windows-x86_64", "ninja_1.13.0_win", "pkgconfig_src")
-
-register_toolchains("//third_party/voice:windows_ninja_toolchain")
 
 single_version_override(
     module_name = "rules_rs",
@@ -579,33 +574,6 @@ use_repo(wine, "wine_toolchains")
 
 register_toolchains("@wine_toolchains//:all")
 
-voice_sources = use_extension("//third_party/voice:extensions.bzl", "voice_sources")
-use_repo(
-    voice_sources,
-    "voice_archive_glib",
-    "voice_archive_gst_plugins_base",
-    "voice_archive_gst_plugins_good",
-    "voice_archive_gstreamer",
-    "voice_archive_libffi",
-    "voice_archive_meson",
-    "voice_archive_ninja",
-    "voice_archive_opus",
-    "voice_archive_pcre2",
-    "voice_archive_proxy_libintl",
-    "voice_archive_zlib",
-    "voice_glib",
-    "voice_gst_plugins_base",
-    "voice_gst_plugins_good",
-    "voice_gstreamer",
-    "voice_libffi",
-    "voice_meson",
-    "voice_ninja",
-    "voice_opus",
-    "voice_pcre2",
-    "voice_proxy_libintl",
-    "voice_zlib",
-)
-
 new_local_repository(
     name = "v8_targets",
     build_file = "//third_party/v8:BUILD.bazel",
@@ -684,33 +652,6 @@ crate.annotation(
 
 inject_repo(crate, "llvm", "llvm-project", "macos_sdk")
 
-# The bundled Opus encoder uses CMake; supply executable tools and their data,
-# rather than relying on a build worker's PATH. Versions are pinned by the module.
-crate.annotation(
-    build_script_data = ["//third_party/voice:opus-toolchain.cmake"],
-    build_script_env = {
-        "CMAKE": "$${pwd}/$(CMAKE)",
-        "CMAKE_GENERATOR": "Ninja",
-        "CMAKE_TOOLCHAIN_FILE": "$(execpath @@//third_party/voice:opus-toolchain.cmake)",
-        "CODEX_VOICE_NINJA": "$${pwd}/$(NINJA)",
-    },
-    build_script_toolchains = [
-        "@rules_foreign_cc//toolchains:current_cmake_toolchain",
-        "@rules_foreign_cc//toolchains:current_ninja_toolchain",
-    ],
-    build_script_tools = [
-        "@rules_foreign_cc//toolchains:current_cmake_toolchain",
-        "@rules_foreign_cc//toolchains:current_ninja_toolchain",
-    ],
-    crate = "opusic-sys",
-    patch_args = ["-p1"],
-    patches = [
-        "//patches:opusic_sys_install_headers.patch",
-        # Presuming NEON must include its implementations without requiring RTCD.
-        "//patches:opusic-sys_presume_neon.patch",
-    ],
-)
-
 # The musl CLI's allocator needs declared native tools and consistent header flags.
 crate.annotation(
     build_script_env = {
@@ -760,104 +701,6 @@ crate.annotation(
         "//patches:windows-link.patch",
     ],
 )
-
-bazel_dep(name = "alsa_lib", version = "1.2.9.bcr.4")
-
-crate.annotation(
-    crate = "alsa-sys",
-    gen_build_script = "off",
-    deps = ["@alsa_lib"],
-)
-
-inject_repo(crate, "alsa_lib")
-
-# Keep upstream pkg-config version probes, but link only the prepared runtime.
-# system-deps applies these path/flag overrides after a successful version probe.
-[
-    crate.annotation(
-        build_script_data = [
-            "//third_party/voice:native_link",
-            "//third_party/voice:native_sdk",
-        ],
-        build_script_env = {
-            "PKG_CONFIG": "$(execpath @@//third_party/voice:pkg_config)",
-            "PKG_CONFIG_LIBDIR": "$(execpath @@//third_party/voice:native_sdk)/lib/pkgconfig",
-            "PKG_CONFIG_PATH": "",
-        } | {
-            "SYSTEM_DEPS_" + key + "_SEARCH_NATIVE": "$(execpath @@//third_party/voice:native_link)/.."
-            for key in keys
-        } | {
-            # GStreamer's .pc files add an absolute rpath; CcInfo supplies the
-            # relative Bazel runpath instead. Library/version checks still run.
-            "SYSTEM_DEPS_" + key + "_LDFLAGS": ""
-            for key in keys
-            if key.startswith("GSTREAMER_")
-        },
-        build_script_tools = ["//third_party/voice:pkg_config"],
-        crate = name,
-        gen_build_script = "on",
-        version = version,
-        deps = ["//third_party/voice:native_link"],
-    )
-    for name, version, keys in [
-        (
-            "glib-sys",
-            "0.22.8",
-            [
-                "GLIB_2_0",
-                "GOBJECT_2_0",
-            ],
-        ),
-        (
-            "gobject-sys",
-            "0.22.6",
-            ["GOBJECT_2_0"],
-        ),
-        (
-            "gio-sys",
-            "0.22.8",
-            ["GIO_2_0"],
-        ),
-        (
-            "gstreamer-sys",
-            "0.25.2",
-            ["GSTREAMER_1_0"],
-        ),
-        (
-            "gstreamer-base-sys",
-            "0.25.3",
-            ["GSTREAMER_BASE_1_0"],
-        ),
-        (
-            "gstreamer-app-sys",
-            "0.25.0",
-            ["GSTREAMER_APP_1_0"],
-        ),
-        (
-            "gstreamer-audio-sys",
-            "0.25.3",
-            ["GSTREAMER_AUDIO_1_0"],
-        ),
-        (
-            "glib-sys",
-            "0.22.9",
-            [
-                "GLIB_2_0",
-                "GOBJECT_2_0",
-            ],
-        ),
-        (
-            "gobject-sys",
-            "0.22.9",
-            ["GOBJECT_2_0"],
-        ),
-        (
-            "gio-sys",
-            "0.22.9",
-            ["GIO_2_0"],
-        ),
-    ]
-]
 
 bazel_dep(name = "rules_license", version = "1.0.0")
 

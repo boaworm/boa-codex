@@ -245,11 +245,6 @@ impl App {
             return false;
         }
         if !self.reconnect.offline {
-            if let Some(owner) = self.background_voice.as_mut() {
-                owner.record_realtime_disconnect_failure();
-                owner.reset_realtime_conversation();
-            }
-            self.retire_background_voice();
             self.saved_openings.abandon();
             if let Some(pane) = self.sidebars.get_mut(&self.sidebar_parent()) {
                 pane.opening = None;

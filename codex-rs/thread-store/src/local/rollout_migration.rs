@@ -1220,11 +1220,6 @@ impl LocalThreadStore {
                     } else {
                         project_rollout_line(&line)
                     },
-                    realtime_item: if is_inherited_subagent_history {
-                        None
-                    } else {
-                        line.item.realtime_item().map(std::borrow::Cow::into_owned)
-                    },
                 },
             )));
             offset = next_offset;

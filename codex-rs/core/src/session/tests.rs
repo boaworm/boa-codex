@@ -45,7 +45,6 @@ use crate::environment_selection::TurnEnvironmentState;
 use crate::function_tool::FunctionCallError;
 use crate::hook_mcp_executor::CoreHookMcpExecutor;
 use crate::plugins::plugins_manager_for_config;
-use crate::realtime_conversation::RealtimeConversationSnapshot;
 use crate::session::step_context::StepContext;
 use crate::shell::default_user_shell;
 use crate::shell_snapshot::ShellSnapshot;
@@ -65,7 +64,6 @@ use codex_config::Sourced;
 use codex_config::loader::project_trust_key;
 use codex_config::types::McpServerConfig;
 use codex_config::types::McpServerTransportConfig;
-use codex_config::types::ToolSuggestDisabledTool;
 use codex_config::types::WindowsSandboxModeToml;
 use core_test_support::test_codex::TurnInputRequest as ExternalTurnInputRequest;
 
@@ -178,7 +176,6 @@ use codex_protocol::models::InternalChatMessageMetadataPassthrough;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::CodexErrorInfo;
-use codex_protocol::protocol::ConversationAudioParams;
 use codex_protocol::protocol::CreditsSnapshot;
 use codex_protocol::protocol::GranularApprovalConfig;
 use codex_protocol::protocol::HistoryPosition;
@@ -187,10 +184,6 @@ use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::NetworkApprovalProtocol;
 use codex_protocol::protocol::RateLimitSnapshot;
 use codex_protocol::protocol::RateLimitWindow;
-use codex_protocol::protocol::RealtimeAudioFrame;
-use codex_protocol::protocol::RealtimeConversationListVoicesResponseEvent;
-use codex_protocol::protocol::RealtimeVoice;
-use codex_protocol::protocol::RealtimeVoicesList;
 use codex_protocol::protocol::SessionMeta;
 use codex_protocol::protocol::SessionMetaLine;
 use codex_protocol::protocol::ThreadSettingsOverrides;
@@ -309,10 +302,6 @@ impl StepContext {
             ),
             settings: Arc::new(settings),
             session_telemetry: turn.session_telemetry.clone(),
-            realtime: RealtimeConversationSnapshot {
-                active: turn.realtime_active,
-                mode_instructions: None,
-            },
             turn: Arc::clone(&turn),
             inherited_environments: environments.clone(),
             environments,
@@ -1036,7 +1025,6 @@ pub(crate) async fn tool_registry_for_test_step(
         step_context.turn.model_info(),
         &step_context.environments,
         step_context.mcp.as_ref(),
-        /*tool_suggest_candidates*/ None,
         /*wait_for_environment_tool_config*/ None,
     );
     let hosted_specs = crate::tools::spec_plan::append_source_tools(
@@ -1970,35 +1958,6 @@ async fn refresh_runtime_config_refreshes_hooks() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn reload_user_config_layer_updates_effective_tool_suggest_config() {
-    let (session, _turn_context) = make_session_and_context().await;
-    let codex_home = session.codex_home().await;
-    std::fs::create_dir_all(&codex_home).expect("create codex home");
-    let config_toml_path = codex_home.join(CONFIG_TOML_FILE);
-    std::fs::write(
-        &config_toml_path,
-        r#"[tool_suggest]
-disabled_tools = [
-  { type = "connector", id = " calendar " },
-  { type = "plugin", id = "slack@openai-curated" },
-]
-"#,
-    )
-    .expect("write user config");
-
-    session.reload_user_config_layer().await;
-
-    let config = session.get_config().await;
-    assert_eq!(
-        config.tool_suggest.disabled_tools,
-        vec![
-            ToolSuggestDisabledTool::connector("calendar"),
-            ToolSuggestDisabledTool::plugin("slack@openai-curated"),
-        ]
-    );
-}
-
-#[tokio::test]
 async fn refresh_runtime_config_updates_runtime_refreshable_fields_and_keeps_session_static_settings()
  {
     let (session, _turn_context) = make_session_and_context().await;
@@ -2009,12 +1968,6 @@ async fn refresh_runtime_config_updates_runtime_refreshable_fields_and_keeps_ses
         r#"[apps.calendar]
 enabled = false
 destructive_enabled = false
-
-[tool_suggest]
-disabled_tools = [
-  { type = "connector", id = " calendar " },
-  { type = "plugin", id = "slack@openai-curated" },
-]
 "#,
     )
     .expect("write user config");
@@ -2064,13 +2017,6 @@ disabled_tools = [
     assert_eq!(
         config.features.enabled(Feature::CodexAppsMcp20260728),
         apps_protocol_enabled
-    );
-    assert_eq!(
-        config.tool_suggest.disabled_tools,
-        vec![
-            ToolSuggestDisabledTool::connector("calendar"),
-            ToolSuggestDisabledTool::plugin("slack@openai-curated"),
-        ]
     );
 }
 
@@ -3704,8 +3650,8 @@ async fn config_change_contributor_observes_effective_config_changes() {
     struct RecordedConfigChange {
         previous_model: Option<String>,
         new_model: Option<String>,
-        previous_disabled_tools: Vec<ToolSuggestDisabledTool>,
-        new_disabled_tools: Vec<ToolSuggestDisabledTool>,
+        previous_startup_grace: std::time::Duration,
+        new_startup_grace: std::time::Duration,
         saw_session_store: bool,
         saw_thread_store: bool,
     }
@@ -3728,8 +3674,8 @@ async fn config_change_contributor_observes_effective_config_changes() {
                 .push(RecordedConfigChange {
                     previous_model: previous_config.model.clone(),
                     new_model: new_config.model.clone(),
-                    previous_disabled_tools: previous_config.tool_suggest.disabled_tools.clone(),
-                    new_disabled_tools: new_config.tool_suggest.disabled_tools.clone(),
+                    previous_startup_grace: previous_config.mcp_optional_startup_grace,
+                    new_startup_grace: new_config.mcp_optional_startup_grace,
                     saw_session_store: session_store.get::<SessionConfigMarker>().is_some(),
                     saw_thread_store: thread_store.get::<ThreadConfigMarker>().is_some(),
                 });
@@ -3753,12 +3699,7 @@ async fn config_change_contributor_observes_effective_config_changes() {
         .insert(ThreadConfigMarker);
 
     let original_model = session.collaboration_mode().await.model().to_string();
-    let original_disabled_tools = session
-        .get_config()
-        .await
-        .tool_suggest
-        .disabled_tools
-        .clone();
+    let original_startup_grace = session.get_config().await.mcp_optional_startup_grace;
     let next_model = if original_model == "gpt-5.4" {
         "gpt-5.2"
     } else {
@@ -3784,38 +3725,31 @@ async fn config_change_contributor_observes_effective_config_changes() {
     std::fs::create_dir_all(&codex_home).expect("create codex home");
     std::fs::write(
         codex_home.join(CONFIG_TOML_FILE),
-        r#"[tool_suggest]
-disabled_tools = [
-  { type = "connector", id = " calendar " },
-  { type = "plugin", id = "slack@openai-curated" },
-]
-"#,
+        "mcp_optional_startup_grace_ms = 1234\n",
     )
     .expect("write user config");
     let current_config = session.get_config().await;
+    let previous_refreshed_startup_grace = current_config.mcp_optional_startup_grace;
     let next_config = load_latest_config_for_session(&session).await;
+    let expected_startup_grace = next_config.mcp_optional_startup_grace;
     let _ = session
         .refresh_runtime_config(current_config, next_config)
         .await;
 
-    let expected_disabled_tools = vec![
-        ToolSuggestDisabledTool::connector("calendar"),
-        ToolSuggestDisabledTool::plugin("slack@openai-curated"),
-    ];
     let expected = vec![
         RecordedConfigChange {
             previous_model: Some(original_model),
             new_model: Some(next_model.to_string()),
-            previous_disabled_tools: original_disabled_tools.clone(),
-            new_disabled_tools: original_disabled_tools.clone(),
+            previous_startup_grace: original_startup_grace,
+            new_startup_grace: original_startup_grace,
             saw_session_store: true,
             saw_thread_store: true,
         },
         RecordedConfigChange {
             previous_model: Some(next_model.to_string()),
             new_model: Some(next_model.to_string()),
-            previous_disabled_tools: original_disabled_tools,
-            new_disabled_tools: expected_disabled_tools,
+            previous_startup_grace: previous_refreshed_startup_grace,
+            new_startup_grace: expected_startup_grace,
             saw_session_store: true,
             saw_thread_store: true,
         },
@@ -4248,7 +4182,7 @@ async fn record_initial_history_forked_hydrates_previous_turn_settings() {
         comp_hash: None,
         collaboration_mode: Some(turn_context.collaboration_mode()),
         multi_agent_version: None,
-        realtime_active: Some(turn_context.realtime_active),
+        realtime_active: None,
         cyber_access_program: None,
         effort: turn_context.reasoning_effort().cloned(),
         summary: Some(codex_protocol::config_types::ReasoningSummary::Auto),
@@ -4305,7 +4239,7 @@ async fn record_initial_history_forked_hydrates_previous_turn_settings() {
             model: previous_model.to_string(),
             comp_hash: None,
             cyber_access_program: None,
-            realtime_active: Some(turn_context.realtime_active),
+            realtime_active: None,
         })
     );
     assert_eq!(raw_history_items(&history), Vec::<ResponseItem>::new());
@@ -5977,7 +5911,6 @@ async fn compaction_persists_resume_metadata_and_companion_records() {
             thread_id: session.thread_id(),
             tools: Vec::new(),
         })),
-        observation_clock_floor_ms: None,
         multi_agent_version: Some(MultiAgentVersion::V2),
         last_started_turn_id: Some(turn_context.sub_id.clone()),
         turn_attribution: Some(codex_history::TurnAttribution {
@@ -6786,8 +6719,6 @@ pub(crate) async fn make_session_and_context() -> (Session, TurnContext) {
         mcp_prewarm_tx: async_channel::bounded(1).0,
         mcp_prewarm_shutdown: CancellationToken::new(),
         mcp_prewarm_task: std::sync::Mutex::new(None),
-        conversation: Arc::new(RealtimeConversationManager::new()),
-        realtime_history: None,
         active_turn: Mutex::new(None),
         async_hook_results,
         input_queue: super::input_queue::InputQueue::new(),
@@ -8031,36 +7962,6 @@ fn submission_dispatch_span_prefers_submission_trace_context() {
     );
 }
 
-#[test]
-fn submission_dispatch_span_uses_debug_for_realtime_audio() {
-    let _trace_test_context = install_test_tracing("codex-core-tests");
-
-    let dispatch_span = submission_dispatch_span(&Submission {
-        turn_extension_init: None,
-        id: "sub-1".into(),
-        op: Op::RealtimeConversationAudio(ConversationAudioParams {
-            frame: RealtimeAudioFrame {
-                data: "ZmFrZQ==".into(),
-                sample_rate: 16_000,
-                num_channels: 1,
-                samples_per_channel: Some(160),
-                item_id: None,
-            },
-        })
-        .into(),
-        parent_turn_id: None,
-        root_turn_id: None,
-        residency_guard: None,
-        message_delivery: None,
-        trace: None,
-    });
-
-    assert_eq!(
-        dispatch_span.metadata().expect("span metadata").level(),
-        &tracing::Level::DEBUG
-    );
-}
-
 #[tokio::test]
 async fn turn_environments_set_primary_environment() {
     let (session, _turn_context, _rx) = make_session_and_context_with_rx().await;
@@ -9146,8 +9047,6 @@ where
         mcp_prewarm_tx: async_channel::bounded(1).0,
         mcp_prewarm_shutdown: CancellationToken::new(),
         mcp_prewarm_task: std::sync::Mutex::new(None),
-        conversation: Arc::new(RealtimeConversationManager::new()),
-        realtime_history: None,
         active_turn: Mutex::new(None),
         async_hook_results,
         input_queue: super::input_queue::InputQueue::new(),
@@ -10472,156 +10371,6 @@ async fn record_context_update_items(
     history.raw_items().skip(previous_len).cloned().collect()
 }
 
-#[tokio::test]
-async fn record_context_updates_emits_realtime_start_when_session_becomes_live() {
-    let (session, previous_context) = make_session_and_context().await;
-    let previous_context = Arc::new(previous_context);
-    let mut current_context = previous_context
-        .with_model(
-            previous_context.model_info().slug.clone(),
-            &session.services.models_manager,
-        )
-        .await;
-    current_context.realtime_active = true;
-
-    let update_items =
-        record_context_update_items(&session, previous_context, current_context).await;
-
-    let developer_texts = developer_input_texts(&update_items);
-    assert!(
-        developer_texts
-            .iter()
-            .any(|text| text.contains("<realtime_conversation>")),
-        "expected a realtime start update, got {developer_texts:?}"
-    );
-}
-
-#[tokio::test]
-async fn record_context_updates_emits_realtime_end_when_session_stops_being_live() {
-    let (session, mut previous_context) = make_session_and_context().await;
-    previous_context.realtime_active = true;
-    let mut current_context = previous_context
-        .with_model(
-            previous_context.model_info().slug.clone(),
-            &session.services.models_manager,
-        )
-        .await;
-    current_context.realtime_active = false;
-
-    let update_items =
-        record_context_update_items(&session, Arc::new(previous_context), current_context).await;
-
-    let developer_texts = developer_input_texts(&update_items);
-    assert!(
-        developer_texts
-            .iter()
-            .any(|text| text.contains("<realtime_conversation>")),
-        "expected a realtime end update, got {developer_texts:?}"
-    );
-}
-
-#[tokio::test]
-async fn build_initial_context_reuses_in_flight_recommendation_prewarm() {
-    use wiremock::Mock;
-    use wiremock::ResponseTemplate;
-    use wiremock::matchers::method;
-    use wiremock::matchers::path;
-    use wiremock::matchers::query_param;
-
-    core_test_support::skip_if_no_network!();
-
-    let server = start_mock_server().await;
-    Mock::given(method("GET"))
-        .and(path("/ps/plugins/suggested/codex"))
-        .and(query_param("scope", "GLOBAL"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "enabled": true,
-            "plugins": [{
-                "id": "plugin_github",
-                "name": "github",
-                "display_name": "GitHub"
-            }]
-        })))
-        .expect(1)
-        .mount(&server)
-        .await;
-    let (session, turn_context, _rx_event) = make_session_and_context_with_auth_and_config_and_rx(
-        CodexAuth::create_dummy_chatgpt_auth_for_testing(),
-        /*dynamic_tools*/ Vec::new(),
-        |config| {
-            config.chatgpt_base_url = server.uri();
-            config
-                .features
-                .disable(Feature::ToolSuggest)
-                .expect("test config should allow feature update");
-            for enabled_feature in [
-                Feature::Apps,
-                Feature::Plugins,
-                Feature::RemotePlugin,
-                Feature::RecommendedPlugins,
-            ] {
-                config
-                    .features
-                    .enable(enabled_feature)
-                    .expect("test config should allow feature update");
-            }
-        },
-    )
-    .await;
-    let plugins_manager = &session.services.plugins_manager;
-    let plugins_config = turn_context.config.plugins_config_input();
-    let auth = session.services.auth_manager.auth().await;
-    // Cached plugin loading and auth let initial context reach the shared recommendation lookup
-    // without awaiting unrelated I/O.
-    plugins_manager.plugins_for_config(&plugins_config).await;
-    let prewarm =
-        plugins_manager.recommended_plugins_mode_for_config(&plugins_config, auth.as_ref());
-    tokio::pin!(prewarm);
-    assert!(futures::poll!(prewarm.as_mut()).is_pending());
-
-    // Keep the OnceCell initializer unpolled while first-thread context joins its in-flight fetch.
-    // This does not depend on how quickly the HTTP server returns its response.
-    let world_state = WorldState::default();
-    let step_context = StepContext::for_test(Arc::clone(&turn_context));
-    let initial_context =
-        session.build_initial_context_with_world_state(&step_context, &world_state);
-    tokio::pin!(initial_context);
-    assert!(futures::poll!(initial_context.as_mut()).is_pending());
-
-    let (_, (initial_context, _)) = tokio::join!(prewarm, initial_context);
-    let initial_context =
-        crate::context_manager::updates::merge_world_state_updates(initial_context);
-    assert_eq!(
-        developer_input_texts(&initial_context)
-            .into_iter()
-            .filter(|text| text.starts_with("<recommended_plugins>"))
-            .collect::<Vec<_>>(),
-        vec![concat!(
-            "<recommended_plugins>\n",
-            "Here is a list of plugins that are available but not installed.\n\n",
-            "- GitHub (github@openai-curated-remote)\n",
-            "</recommended_plugins>",
-        )]
-    );
-    server.verify().await;
-}
-
-#[tokio::test]
-async fn build_initial_context_describes_active_realtime_state() {
-    let (session, mut turn_context) = make_session_and_context().await;
-    turn_context.realtime_active = true;
-    let turn_context = Arc::new(turn_context);
-
-    let initial_context = build_initial_context(&session, &turn_context).await;
-    let developer_texts = developer_input_texts(&initial_context);
-    assert!(
-        developer_texts
-            .iter()
-            .any(|text| text.contains("<realtime_conversation>")),
-        "expected initial context to describe active realtime state, got {developer_texts:?}"
-    );
-}
-
 async fn make_multi_agent_v2_usage_hint_test_session(
     enable_multi_agent_v2: bool,
 ) -> (Arc<Session>, Arc<TurnContext>) {
@@ -10910,31 +10659,6 @@ async fn build_initial_context_omits_multi_agent_v2_usage_hints_when_hint_is_emp
     let initial_context = build_initial_context(&session, &turn_context).await;
 
     assert!(multi_agent_role_messages(&initial_context).is_empty());
-}
-
-#[tokio::test]
-async fn build_initial_context_restates_realtime_start_when_reference_context_is_missing() {
-    let (session, mut turn_context) = make_session_and_context().await;
-    turn_context.realtime_active = true;
-    let previous_turn_settings = PreviousTurnSettings {
-        model: turn_context.model_info().slug.clone(),
-        comp_hash: None,
-        cyber_access_program: None,
-        realtime_active: Some(true),
-    };
-
-    session
-        .set_previous_turn_settings(Some(previous_turn_settings))
-        .await;
-    let turn_context = Arc::new(turn_context);
-    let initial_context = build_initial_context(&session, &turn_context).await;
-    let developer_texts = developer_input_texts(&initial_context);
-    assert!(
-        developer_texts
-            .iter()
-            .any(|text| text.contains("<realtime_conversation>")),
-        "expected initial context to restate active realtime when the reference context is missing, got {developer_texts:?}"
-    );
 }
 
 fn file_system_policy_with_unreadable_glob(turn_context: &TurnContext) -> FileSystemSandboxPolicy {
@@ -11431,7 +11155,7 @@ async fn record_context_updates_and_set_reference_context_item_persists_full_rei
             model: previous_context.model_info().slug.clone(),
             comp_hash: None,
             cyber_access_program: None,
-            realtime_active: Some(previous_context.realtime_active),
+            realtime_active: None,
         }))
         .await;
     let turn_context = Arc::new(turn_context);
@@ -11496,52 +11220,6 @@ async fn run_user_shell_command_does_not_set_reference_context_item() {
     assert!(
         session.reference_context_item().await.is_none(),
         "standalone shell tasks should not mutate previous context"
-    );
-}
-
-#[tokio::test]
-async fn realtime_conversation_list_voices_emits_builtin_list() {
-    let (session, _turn_context, rx) = make_session_and_context_with_rx().await;
-
-    handlers::realtime_conversation_list_voices(&session, "sub-id".to_string()).await;
-
-    let event = rx.recv().await.expect("event");
-    let voices = match event.msg {
-        EventMsg::RealtimeConversationListVoicesResponse(
-            RealtimeConversationListVoicesResponseEvent { voices },
-        ) => voices,
-        msg => panic!("expected list voices response, got {msg:?}"),
-    };
-    assert_eq!(
-        voices,
-        RealtimeVoicesList {
-            v1: vec![
-                RealtimeVoice::Juniper,
-                RealtimeVoice::Maple,
-                RealtimeVoice::Spruce,
-                RealtimeVoice::Ember,
-                RealtimeVoice::Vale,
-                RealtimeVoice::Breeze,
-                RealtimeVoice::Arbor,
-                RealtimeVoice::Sol,
-                RealtimeVoice::Cove,
-            ],
-            v2: vec![
-                RealtimeVoice::Alloy,
-                RealtimeVoice::Ash,
-                RealtimeVoice::Ballad,
-                RealtimeVoice::Coral,
-                RealtimeVoice::Echo,
-                RealtimeVoice::Sage,
-                RealtimeVoice::Shimmer,
-                RealtimeVoice::Verse,
-                RealtimeVoice::Marin,
-                RealtimeVoice::Cedar,
-            ],
-            v3: RealtimeVoicesList::builtin().v3,
-            default_v1: RealtimeVoice::Cove,
-            default_v2: RealtimeVoice::Marin,
-        },
     );
 }
 
@@ -12013,7 +11691,7 @@ async fn interrupting_compaction_fallback_retains_last_known_step_context() {
             model: "gpt-5.4".to_string(),
             comp_hash: Some("old".to_string()),
             cyber_access_program: None,
-            realtime_active: Some(turn.realtime_active),
+            realtime_active: None,
         }))
         .await;
     session

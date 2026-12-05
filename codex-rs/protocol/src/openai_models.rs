@@ -44,7 +44,6 @@ pub use memento_v2::NotesToolMessages;
 mod plugins;
 pub use plugins::GenericPluginMessages;
 pub use plugins::PluginMessages;
-pub use plugins::PluginRecommendationMessages;
 pub use plugins::SelectedPluginMessages;
 #[path = "openai_models/guardian.rs"]
 mod guardian;

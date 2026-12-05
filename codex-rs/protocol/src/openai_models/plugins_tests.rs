@@ -9,7 +9,7 @@ fn plugin_messages_preserve_sparse_nested_and_literal_wire_values() {
     for plugins in [
         serde_json::Value::Null,
         json!({}),
-        json!({"generic": {}, "selected": {}, "recommendations": {}}),
+        json!({"generic": {}, "selected": {}}),
         json!({
             "generic": {"intro": "", "usage_instructions": " \r\n\t"},
             "selected": {
@@ -20,8 +20,7 @@ fn plugin_messages_preserve_sparse_nested_and_literal_wire_values() {
                 "mcp_servers": "{{ mcp_servers }}",
                 "closing": "é".repeat(251),
                 "omitted": "omitted"
-            },
-            "recommendations": {"intro": "recommendations"}
+            }
         }),
     ] {
         let messages: ModelMessages = serde_json::from_value(json!({"plugins": plugins})).unwrap();

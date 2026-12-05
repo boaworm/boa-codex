@@ -6,7 +6,6 @@ use app_test_support::TestAppServer;
 use app_test_support::create_mock_responses_server_repeating_assistant;
 use codex_app_server_protocol::ConfigReadParams;
 use codex_app_server_protocol::ConfigReadResponse;
-use codex_app_server_protocol::ConfigRequirementsReadResponse;
 use codex_app_server_protocol::ExperimentalFeature;
 use codex_app_server_protocol::ExperimentalFeatureEnablementSetParams;
 use codex_app_server_protocol::ExperimentalFeatureEnablementSetResponse;
@@ -36,10 +35,6 @@ async fn experimental_feature_list_returns_feature_metadata_with_stage() -> Resu
     let config = ConfigBuilder::default()
         .codex_home(codex_home.path().to_path_buf())
         .fallback_cwd(Some(codex_home.path().to_path_buf()))
-        .cli_overrides(vec![
-            ("features.tool_suggest".to_string(), false.into()),
-            ("features.recommended_plugins".to_string(), false.into()),
-        ])
         .loader_overrides(LoaderOverrides::with_managed_config_path_for_tests(
             codex_home.path().join("managed_config.toml"),
         ))
@@ -95,52 +90,6 @@ async fn experimental_feature_list_returns_feature_metadata_with_stage() -> Resu
     };
 
     assert_eq!(actual, expected);
-    Ok(())
-}
-
-#[tokio::test]
-async fn experimental_feature_list_reports_managed_in_app_voice() -> Result<()> {
-    let codex_home = TempDir::new()?;
-    std::fs::write(
-        codex_home.path().join("requirements.toml"),
-        "[features]\nin_app_voice = false\n",
-    )?;
-    let mut mcp = TestAppServer::builder()
-        .with_codex_home(codex_home.path())
-        .build_initialized_with_timeout(DEFAULT_TIMEOUT)
-        .await?;
-
-    let request_id = mcp.send_config_requirements_read_request().await?;
-    let requirements =
-        read_response::<ConfigRequirementsReadResponse>(&mut mcp, request_id).await?;
-    let request_id = mcp
-        .send_experimental_feature_list_request(ExperimentalFeatureListParams::default())
-        .await?;
-    let features = read_response::<ExperimentalFeatureListResponse>(&mut mcp, request_id).await?;
-
-    assert_eq!(
-        (
-            requirements
-                .requirements
-                .and_then(|requirements| requirements.feature_requirements),
-            features
-                .data
-                .into_iter()
-                .find(|feature| feature.name == "in_app_voice"),
-        ),
-        (
-            Some(BTreeMap::from([("in_app_voice".to_string(), false)])),
-            Some(ExperimentalFeature {
-                name: "in_app_voice".to_string(),
-                stage: ExperimentalFeatureStage::Stable,
-                display_name: None,
-                description: None,
-                announcement: None,
-                enabled: false,
-                default_enabled: true,
-            }),
-        ),
-    );
     Ok(())
 }
 
@@ -361,7 +310,6 @@ async fn experimental_feature_enablement_set_only_updates_named_features() -> Re
             ("auth_elicitation".to_string(), true),
             ("memories".to_string(), true),
             ("remote_plugin".to_string(), true),
-            ("tool_suggest".to_string(), false),
         ]),
     )
     .await?;
@@ -373,7 +321,6 @@ async fn experimental_feature_enablement_set_only_updates_named_features() -> Re
                 ("auth_elicitation".to_string(), true),
                 ("memories".to_string(), true),
                 ("remote_plugin".to_string(), true),
-                ("tool_suggest".to_string(), false),
             ]),
         }
     );
@@ -407,13 +354,6 @@ async fn experimental_feature_enablement_set_only_updates_named_features() -> Re
             .get("features")
             .and_then(|features| features.get("remote_plugin")),
         Some(&json!(true))
-    );
-    assert_eq!(
-        config
-            .additional
-            .get("features")
-            .and_then(|features| features.get("tool_suggest")),
-        Some(&json!(false))
     );
 
     Ok(())

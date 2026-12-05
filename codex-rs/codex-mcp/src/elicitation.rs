@@ -29,7 +29,6 @@ use codex_protocol::mcp::ClientMcpExtensions;
 use codex_protocol::mcp::OPENAI_ELICITATION_EXTENSION_ID;
 use codex_protocol::mcp::RequestId as ProtocolRequestId;
 use codex_protocol::mcp_approval_meta::APPROVAL_KIND_KEY;
-use codex_protocol::mcp_approval_meta::APPROVAL_KIND_TOOL_SUGGESTION;
 use codex_protocol::mcp_approval_meta::APPROVALS_REVIEWER_KEY;
 use codex_protocol::mcp_approval_meta::STRICT_AUTO_REVIEW_KEY;
 use codex_protocol::protocol::AskForApproval;
@@ -48,6 +47,13 @@ use tokio::sync::oneshot;
 static NEXT_ELICITATION_REQUEST_ID: AtomicU64 = AtomicU64::new(0);
 
 const STRICT_AUTO_REVIEW_DECLINE_MESSAGE: &str = "Automated review of this operation failed. Do not proceed without asking the user for explicit approval.";
+
+/// `codex_approval_kind` value that once drove Codex's plugin install suggestion
+/// dialog. It is a Codex-internal discriminator and no longer a kind Codex ever
+/// emits, so it is deliberately not part of `mcp_approval_meta`: an MCP server
+/// that claims a Codex-internal approval kind in its own `_meta` must never be
+/// handed to the client-facing approval path. Declined before review.
+const REJECTED_SERVER_APPROVAL_KIND: &str = "tool_suggestion";
 
 #[path = "user_verification_elicitation.rs"]
 mod user_verification_elicitation;
@@ -483,7 +489,7 @@ impl ElicitationRequestManager {
                     .meta()
                     .and_then(|meta| meta.get(APPROVAL_KIND_KEY))
                     .and_then(serde_json::Value::as_str)
-                    == Some(APPROVAL_KIND_TOOL_SUGGESTION)
+                    == Some(REJECTED_SERVER_APPROVAL_KIND)
                 {
                     return Ok(ElicitationResponse {
                         action: ElicitationAction::Decline,

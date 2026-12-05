@@ -1191,7 +1191,9 @@ async fn test_list_threads_scans_past_head_for_user_event() {
     for event in [
         user_event.to_owned(),
         user_event.replace(r#""event_msg""#, r#""event\u005fmsg""#),
-        user_event.replace(r#""user_message""#, "20"),
+        // Variant index of EventMsg::UserMessage (local patch: 20 -> 16 after the four
+        // realtime events before it were deleted; Codex itself always writes the name).
+        user_event.replace(r#""user_message""#, "16"),
     ] {
         fs::write(
             &path,

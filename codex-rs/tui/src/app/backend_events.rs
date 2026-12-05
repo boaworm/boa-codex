@@ -68,9 +68,6 @@ impl App {
                 {
                     input.pending_thread_settings = Some(settings.clone());
                 }
-                if self.voice_owner_thread_id() == Some(thread_id) {
-                    self.deliver_background_voice_notification(thread_id, notification);
-                }
             }
             return;
         }

@@ -60,6 +60,121 @@ fn header_auth_exposes_a_valid_chatgpt_account_id() {
 }
 
 #[tokio::test]
+async fn stored_chatgpt_credentials_load_as_no_auth_and_never_refresh() -> anyhow::Result<()> {
+    let home = tempdir()?;
+    write_auth_file(
+        AuthFileParams {
+            openai_api_key: None,
+            chatgpt_plan_type: Some("pro".into()),
+            chatgpt_account_id: Some(WORKSPACE_ID_ALLOWED.into()),
+        },
+        home.path(),
+    )?;
+
+    // Point the token authority at a mock server and backdate the last refresh, so a
+    // credential that is allowed to load would refresh on first use.
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/oauth/token"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({ "access_token": "must-not-happen" })),
+        )
+        .mount(&server)
+        .await;
+    let storage = FileAuthStorage::new(home.path().to_path_buf());
+    let mut stored = storage.load()?.context("stored credentials")?;
+    let tokens = stored.tokens.as_mut().context("stored tokens")?;
+    tokens.oauth_provenance = Some(AccountOAuthProvenance {
+        issuer: server.uri(),
+        client_id: "codex-client".into(),
+    });
+    stored.last_refresh = Some(Utc::now() - chrono::Duration::days(30));
+    storage.save(&stored)?;
+    assert_eq!(
+        stored.resolved_mode(),
+        AuthMode::Chatgpt,
+        "fixture must be a ChatGPT-backed credential"
+    );
+
+    let auth = super::load_auth(
+        home.path(),
+        /*enable_codex_api_key_env*/ false,
+        AuthCredentialsStoreMode::File,
+        /*allowed_login_methods*/ None,
+        /*forced_chatgpt_workspace_id*/ None,
+        /*chatgpt_base_url*/ None,
+        AuthKeyringBackendKind::Direct,
+        /*agent_identity_authapi_base_url*/ None,
+        &crate::test_support::transport_default_auth_route_config(),
+        /*cached_auth*/ None,
+        /*allowed_auth_modes*/ None,
+    )
+    .await?;
+    assert!(auth.is_none(), "stored ChatGPT credentials must be ignored");
+
+    let manager = AuthManager::new_from_auth_config(
+        build_config(
+            home.path(),
+            /*forced_login_method*/ None,
+            /*forced_chatgpt_workspace_id*/ None,
+        )
+        .await,
+        /*enable_codex_api_key_env*/ false,
+        /*allowed_auth_modes*/ None,
+    )
+    .await;
+    assert!(
+        manager.auth().await.is_none(),
+        "no credential may be handed out"
+    );
+    assert_eq!(manager.get_api_auth_mode(), None);
+    assert!(
+        manager
+            .auth_cached()
+            .is_none_or(|auth| !auth.uses_codex_backend()),
+        "no ChatGPT-backed credential may be cached"
+    );
+    let requests = server
+        .received_requests()
+        .await
+        .context("failed to fetch token requests")?;
+    assert!(requests.is_empty(), "no token refresh request may be made");
+    Ok(())
+}
+
+#[tokio::test]
+async fn stored_api_key_credentials_still_load() -> anyhow::Result<()> {
+    let home = tempdir()?;
+    write_auth_file(
+        AuthFileParams {
+            openai_api_key: Some("sk-test-key".to_string()),
+            chatgpt_plan_type: None,
+            chatgpt_account_id: None,
+        },
+        home.path(),
+    )?;
+
+    let auth = super::load_auth(
+        home.path(),
+        /*enable_codex_api_key_env*/ false,
+        AuthCredentialsStoreMode::File,
+        /*allowed_login_methods*/ None,
+        /*forced_chatgpt_workspace_id*/ None,
+        /*chatgpt_base_url*/ None,
+        AuthKeyringBackendKind::Direct,
+        /*agent_identity_authapi_base_url*/ None,
+        &crate::test_support::transport_default_auth_route_config(),
+        /*cached_auth*/ None,
+        /*allowed_auth_modes*/ None,
+    )
+    .await?
+    .expect("api key auth loads");
+    assert_eq!(auth.auth_mode(), AuthMode::ApiKey);
+    assert_eq!(auth.api_key(), Some("sk-test-key"));
+    Ok(())
+}
+
+#[tokio::test]
 #[serial(codex_auth_env)]
 async fn cancelled_refresh_marks_only_started_exchanges_as_unsettled() -> anyhow::Result<()> {
     let _access_token_guard = remove_access_token_env_var();

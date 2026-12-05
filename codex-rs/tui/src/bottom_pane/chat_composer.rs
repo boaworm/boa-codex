@@ -14,7 +14,7 @@
 //! search, or blocking view. The app reads clipboard text asynchronously and delivers a normal
 //! paste only while the same thread, draft, and cursor remain eligible. Intervening input or focus
 //! loss cancels the pending paste; a late clipboard result cannot overwrite newer input.
-//! The live voice strip renders after effort ignition, followed by the Astra sparkle when eligible.
+//! The Astra sparkle renders after effort ignition when eligible.
 //! Owned transcripts keep persistent status below the composer and hints on a separate final row.
 //! Shortcut help opens a grouped action list above the composer and can switch to a keyboard.
 //! Its close hint replaces the final shortcuts row so input and persistent status stay anchored.
@@ -244,7 +244,7 @@
 //! erases a held slash also clears the tracked command. An empty main-composer `Esc`
 //! can stop the active flourish. Once shown, it fades out by 15 seconds; command entry, popups, and
 //! focus loss hide the field without restarting that deadline. Rendering runs after the textarea,
-//! placeholder, effort ignition, and voice strip, and draws only in eligible blank cells without
+//! placeholder, effort ignition, and sparkle, and draws only in eligible blank cells without
 //! overwriting the placeholder or normal cursor. Hidden frames do not schedule animation redraws;
 //! motion settings, the starfield preference, and true-color support also gate the effect.
 //!
@@ -690,7 +690,6 @@ pub(crate) struct ChatComposer {
     service_tier_commands: Vec<ServiceTierCommand>,
     mentions_v2_enabled: bool,
     goal_command_enabled: bool,
-    voice_command_enabled: bool,
     worktrees_enabled: bool,
     windows_degraded_sandbox_active: bool,
     side_conversation_active: bool,
@@ -850,7 +849,6 @@ impl ChatComposer {
                     .primary_hint(KeymapContext::Chat, "decrease_reasoning_effort"),
                 reasoning_up_key: default_keymap
                     .primary_hint(KeymapContext::Chat, "increase_reasoning_effort"),
-                toggle_voice_key: default_keymap.primary_hint(KeymapContext::Chat, "toggle_voice"),
             }),
             has_focus: has_input_focus,
             frame_requester: None,
@@ -880,7 +878,6 @@ impl ChatComposer {
             service_tier_commands: Vec::new(),
             mentions_v2_enabled: false,
             goal_command_enabled: false,
-            voice_command_enabled: false,
             worktrees_enabled: false,
             windows_degraded_sandbox_active: false,
             side_conversation_active: false,
@@ -1096,10 +1093,6 @@ impl ChatComposer {
         self.update_slash_command_catalog(|composer| composer.goal_command_enabled = enabled);
     }
 
-    pub fn set_voice_command_enabled(&mut self, enabled: bool) {
-        self.update_slash_command_catalog(|composer| composer.voice_command_enabled = enabled);
-    }
-
     fn update_slash_command_catalog(&mut self, update: impl FnOnce(&mut Self)) {
         update(self);
         self.sync_popups();
@@ -1157,7 +1150,6 @@ impl ChatComposer {
             keymap.primary_hint(KeymapContext::Chat, "decrease_reasoning_effort");
         self.footer.reasoning_up_key =
             keymap.primary_hint(KeymapContext::Chat, "increase_reasoning_effort");
-        self.footer.toggle_voice_key = keymap.primary_hint(KeymapContext::Chat, "toggle_voice");
     }
 
     /// Return the contexts whose handlers can consume the next composer key.
@@ -9588,13 +9580,13 @@ mod tests {
     #[test]
     fn dynamic_slash_command_becomes_editable_and_is_not_exported() {
         let (mut composer, _rx) = new_test_composer();
-        composer.set_voice_command_enabled(/*enabled*/ true);
-        type_chars_humanlike(&mut composer, &['/', 'v', 'o', 'i', 'c', 'e', ' ']);
+        composer.set_goal_command_enabled(/*enabled*/ true);
+        type_chars_humanlike(&mut composer, &['/', 'g', 'o', 'a', 'l', ' ']);
         assert_eq!(composer.draft.textarea.text_elements().len(), 1);
 
-        composer.set_voice_command_enabled(/*enabled*/ false);
+        composer.set_goal_command_enabled(/*enabled*/ false);
 
-        assert_eq!(composer.current_text(), "/voice ");
+        assert_eq!(composer.current_text(), "/goal ");
         assert!(composer.draft.textarea.text_elements().is_empty());
         assert!(composer.text_elements().is_empty());
     }

@@ -27,8 +27,6 @@ const MCP_SERVERS: &str =
     "- MCP servers from this plugin available in this session: {{ mcp_servers }}.";
 const CLOSING: &str = "Use these plugin-associated capabilities to help solve the task.";
 const OMITTED: &str = "\n- Additional plugin capabilities omitted to fit the context limit.";
-const RECOMMENDATIONS_INTRO: &str =
-    "Here is a list of plugins that are available but not installed.";
 
 /// Generic wording and its source, retained by the usage-guidance lifecycle.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,12 +46,6 @@ pub struct ResolvedSelectedPluginMessages {
     pub mcp_servers: String,
     pub closing: String,
     pub omitted: String,
-}
-
-/// Bounded introduction independent of recommendation eligibility and plugin identities.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ResolvedPluginRecommendationMessages {
-    pub intro: String,
 }
 
 impl<'a> ResolvedModelMessages<'a> {
@@ -134,21 +126,6 @@ impl<'a> ResolvedModelMessages<'a> {
         }
     }
 
-    /// Resolves the introduction to the list of recommended plugins.
-    pub fn plugin_recommendations(self) -> ResolvedPluginRecommendationMessages {
-        let recommendations = self
-            .plugin_messages()
-            .and_then(|messages| messages.recommendations.as_ref());
-        ResolvedPluginRecommendationMessages {
-            intro: literal(
-                recommendations.and_then(|messages| messages.intro.as_deref()),
-                RECOMMENDATIONS_INTRO,
-                MAX_WORDING_BYTES,
-            )
-            .text()
-            .to_owned(),
-        }
-    }
 }
 
 fn literal<'a>(

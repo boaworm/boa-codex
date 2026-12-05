@@ -246,7 +246,6 @@ mod platform_actions;
 mod plugin_mentions;
 pub(crate) mod provider;
 mod rate_limit_refresh;
-mod realtime_delivery;
 mod reasoning_replay;
 mod recap;
 mod reconnect;
@@ -293,7 +292,6 @@ mod user_turn_submission;
 mod user_verification;
 mod user_verification_errors;
 mod user_verification_requests;
-mod voice_owner;
 #[cfg(test)]
 #[path = "app/warnings_tests.rs"]
 mod warnings_tests;
@@ -628,12 +626,6 @@ pub(crate) struct App {
     windows_sandbox: WindowsSandboxState,
 
     thread_event_channels: HashMap<ThreadId, ThreadEventChannel>,
-    pending_realtime_speech_replay: HashMap<ThreadId, Vec<(String, ThreadItemPayload)>>,
-    pending_realtime_transcript_replay:
-        HashMap<ThreadId, VecDeque<crate::chatwidget::RealtimeTranscriptRecord>>,
-    realtime_replay_order: VecDeque<ThreadId>,
-    background_voice: Option<Box<ChatWidget>>,
-    background_voice_error: Option<(ThreadId, String)>,
     temporary_structured_requests: HashMap<
         ThreadId,
         (
@@ -1170,23 +1162,8 @@ impl App {
             return Ok(AppRunControl::Continue);
         }
         self.cancel_primed_browsing_for_event(&event);
-        let voice_toggle = |app: &Self, key: KeyEvent| {
-            key.kind == KeyEventKind::Press
-                && app
-                    .active_keymap_contexts()
-                    .contains_action(crate::keymap::KeymapActionId {
-                        context: crate::keymap::KeymapContext::Chat,
-                        action: "toggle_voice",
-                    })
-                && app.keymap.chat.toggle_voice.is_pressed(key)
-        };
-        // Transcript interactions consume otherwise-unhandled keys; let enabled voice controls
-        // reach App.
-        if !matches!(&event, TuiEvent::Key(key)
-            if voice_toggle(self, *key)
-                && (!self.transcript_view.owns_interaction_key(*key)
-                    || self.transcript_view.is_select_mode()))
-            && !composer_paste
+        // Transcript interactions consume otherwise-unhandled keys.
+        if !composer_paste
             && self.handle_owned_transcript_event(tui, app_server, &event)?
         {
             return Ok(AppRunControl::Continue);
@@ -1349,9 +1326,6 @@ impl App {
                     }
                     // Allow widgets to process any pending timers before rendering.
                     let had_active_modal = self.chat_widget.has_active_modal();
-                    if let Some(owner) = self.background_voice.as_mut() {
-                        owner.refresh_realtime_microphone_level();
-                    }
                     self.chat_widget.pre_draw_tick();
                     self.refresh_agents_overview_usage(app_server, tui.frame_requester());
                     self.render_chat_widget_frame(tui, screen_size)?;

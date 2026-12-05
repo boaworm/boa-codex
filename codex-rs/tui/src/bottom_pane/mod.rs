@@ -106,8 +106,8 @@ pub(crate) use action_required_title::ACTION_REQUIRED_PREVIEW_PREFIX;
 pub(crate) use action_required_title::build_action_required_title_text;
 pub(crate) use actionable_banner::ActionableBanner;
 pub(crate) use actionable_banner::BannerDismissal;
+#[cfg(test)]
 pub(crate) use app_link_view::AppLinkElicitationTarget;
-pub(crate) use app_link_view::AppLinkSuggestionType;
 pub(crate) use app_link_view::AppLinkView;
 pub(crate) use app_link_view::AppLinkViewParams;
 pub(crate) use approval_overlay::ApplyPatchApprovalRequest;
@@ -493,7 +493,7 @@ impl BottomPane {
                 .filter(|action| {
                     matches!(
                         action.context,
-                        KeymapContext::Global | KeymapContext::Chat | KeymapContext::Voice
+                        KeymapContext::Global | KeymapContext::Chat
                     )
                 })
                 .any(|action| {
@@ -507,7 +507,7 @@ impl BottomPane {
             && !self.keymap.chords.bindings.iter().any(|binding| {
                 matches!(
                     binding.action.context,
-                    KeymapContext::Global | KeymapContext::Chat | KeymapContext::Voice
+                    KeymapContext::Global | KeymapContext::Chat
                 ) && binding.chord.prefix.is_press(left)
             })
     }
@@ -655,11 +655,6 @@ impl BottomPane {
 
     pub fn set_goal_command_enabled(&mut self, enabled: bool) {
         self.composer.set_goal_command_enabled(enabled);
-        self.request_redraw();
-    }
-
-    pub fn set_voice_command_enabled(&mut self, enabled: bool) {
-        self.composer.set_voice_command_enabled(enabled);
         self.request_redraw();
     }
 
@@ -2171,75 +2166,6 @@ impl BottomPane {
         } else {
             request
         };
-
-        if let Some(tool_suggestion) = request.tool_suggestion()
-            && let Some(install_url) = tool_suggestion.install_url.clone()
-        {
-            let Some(install_url) = app_link_view::validate_external_url(
-                &install_url,
-                /*require_chatgpt_host*/ false,
-            ) else {
-                self.app_event_tx.resolve_elicitation(
-                    request.thread_id(),
-                    request.server_name().to_string(),
-                    request.request_id().clone(),
-                    codex_app_server_protocol::McpServerElicitationAction::Decline,
-                    /*content*/ None,
-                    /*meta*/ None,
-                );
-                return;
-            };
-            let suggestion_type = match tool_suggestion.suggest_type {
-                mcp_server_elicitation::ToolSuggestionType::Install => {
-                    AppLinkSuggestionType::Install
-                }
-                mcp_server_elicitation::ToolSuggestionType::Enable => AppLinkSuggestionType::Enable,
-            };
-            let is_installed = matches!(
-                tool_suggestion.suggest_type,
-                mcp_server_elicitation::ToolSuggestionType::Enable
-            );
-            let view = AppLinkView::new_with_keymap(
-                AppLinkViewParams {
-                    app_id: tool_suggestion.tool_id.clone(),
-                    title: tool_suggestion.tool_name.clone(),
-                    description: None,
-                    instructions: match suggestion_type {
-                        AppLinkSuggestionType::Install => {
-                            "Install this app in your browser, then return here.".to_string()
-                        }
-                        AppLinkSuggestionType::Enable => {
-                            "Enable this app to use it for the current request.".to_string()
-                        }
-                        AppLinkSuggestionType::Auth => unreachable!(
-                            "auth uses URL mode elicitation, not tool suggestion forms"
-                        ),
-                        AppLinkSuggestionType::ExternalAction => unreachable!(
-                            "external actions use URL mode elicitation, not tool suggestion forms"
-                        ),
-                    },
-                    url: install_url.into(),
-                    is_installed,
-                    is_enabled: false,
-                    suggest_reason: Some(tool_suggestion.suggest_reason.clone()),
-                    suggestion_type: Some(suggestion_type),
-                    elicitation_target: Some(AppLinkElicitationTarget {
-                        thread_id: request.thread_id(),
-                        server_name: request.server_name().to_string(),
-                        request_id: request.request_id().clone(),
-                    }),
-                },
-                self.app_event_tx.clone(),
-                self.keymap.list.clone(),
-            );
-            self.pause_status_timer_for_modal();
-            self.set_composer_input_enabled(
-                /*enabled*/ false,
-                Some("Respond to the tool suggestion to continue.".to_string()),
-            );
-            self.push_view(Box::new(view));
-            return;
-        }
 
         let modal = McpServerElicitationOverlay::new_with_keymap(
             request,

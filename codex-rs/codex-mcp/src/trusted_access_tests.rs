@@ -11,9 +11,7 @@ use codex_exec_server::HttpRedirectPolicy;
 use codex_exec_server::HttpRequestParams;
 use codex_exec_server::HttpRequestResponse;
 use codex_exec_server::HttpResponseBodyStream;
-use codex_login::AuthCredentialsStoreMode;
 use codex_login::AuthHeaders;
-use codex_login::AuthKeyringBackendKind;
 use codex_login::AuthManager;
 use codex_login::CodexAuth;
 use codex_login::ExternalAuth;
@@ -246,51 +244,6 @@ async fn delivers_account_bound_verified_access_to_the_calling_plugin() {
             stream_response: true,
         }]
     );
-}
-
-#[tokio::test]
-async fn rejects_auth_without_a_nonempty_account_id() -> anyhow::Result<()> {
-    for account_id in [None, Some(""), Some(" ")] {
-        let home = tempfile::tempdir()?;
-        std::fs::write(
-            home.path().join("auth.json"),
-            serde_json::to_vec(&json!({
-                "auth_mode": "chatgpt",
-                "tokens": {
-                    "id_token": "header.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF91c2VyX2lkIjoidXNlci1hIn19.signature",
-                    "access_token": "synthetic-access-token",
-                    "refresh_token": "synthetic-refresh-token",
-                    "account_id": account_id
-                },
-                "last_refresh": "2099-01-01T00:00:00Z"
-            }))?,
-        )?;
-        let auth = CodexAuth::from_auth_storage(
-            home.path(),
-            AuthCredentialsStoreMode::File,
-            /*chatgpt_base_url*/ None,
-            AuthKeyringBackendKind::default(),
-            &codex_login::test_support::transport_default_auth_route_config(),
-        )
-        .await?
-        .expect("managed ChatGPT auth");
-        let client = Arc::new(RecordingHttpClient::new(
-            /*status*/ 200,
-            cyber_response(
-                "active",
-                json!([{ "level": "tac1", "source": "individual" }]),
-            ),
-        ));
-        assert_eq!(
-            context(auth, client.clone())
-                .add_context(/*meta*/ None)
-                .await,
-            Some(expected_metadata("unknown", json!([]))),
-            "account_id={account_id:?}"
-        );
-        assert!(client.requests.lock().expect("inspect requests").is_empty());
-    }
-    Ok(())
 }
 
 #[tokio::test]

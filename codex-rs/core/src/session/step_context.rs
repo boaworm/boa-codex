@@ -5,7 +5,6 @@ use std::sync::Arc;
 use crate::agents_md::LoadedAgentsMd;
 use crate::config::TokenBudgetConfig;
 use crate::environment_selection::TurnEnvironmentSnapshot;
-use crate::realtime_conversation::RealtimeConversationSnapshot;
 use crate::session::step_settings::ResolvedStepSettings;
 use crate::session::turn_context::TurnContext;
 use crate::session::turn_context::TurnEnvironment;
@@ -35,8 +34,6 @@ pub(crate) struct StepContext {
     pub(crate) turn_cancellation: CancellationToken,
     /// Preempts this request and yields its code-mode observations when user input arrives.
     pub(crate) preempt: Option<CancellationToken>,
-    /// Realtime call activity and instructions captured for this sampling request.
-    pub(crate) realtime: RealtimeConversationSnapshot,
     /// One immutable settings version captured before request preparation.
     pub(crate) settings: Arc<ResolvedStepSettings>,
     /// None until the first Plan turn. Carried into replacement context during compaction.
@@ -99,11 +96,10 @@ impl StepContext {
 
     /// Persist the context captured for this request, even after a live update.
     pub(crate) fn to_turn_context_item(&self) -> TurnContextItem {
-        let mut item = self.turn.context_item_with_mode(
+        let item = self.turn.context_item_with_mode(
             self.active_collaboration_mode
                 .map(|_| self.settings.effective_collaboration_mode()),
         );
-        item.realtime_active = Some(self.realtime.active);
         item
     }
 

@@ -28,6 +28,7 @@ impl From<Op> for SubmissionOp {
 }
 
 impl SubmissionOp {
+    #[cfg(test)]
     pub(crate) fn as_protocol(&self) -> Option<&Op> {
         match self {
             Self::Protocol(op) => Some(op),

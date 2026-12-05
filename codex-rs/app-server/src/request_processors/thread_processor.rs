@@ -4,8 +4,6 @@ mod daemon_continuation;
 #[path = "daemon_snapshot.rs"]
 mod daemon_snapshot;
 
-#[path = "realtime_history.rs"]
-mod realtime_history;
 
 mod resume_permit;
 mod workspace_switching;
@@ -1117,7 +1115,6 @@ impl ThreadRequestProcessor {
             ThreadTimelineListResponse {
                 data: page.items,
                 next_cursor: page.next_cursor,
-                active_realtime_session_at_page_start: page.active_realtime_session_at_page_start,
             }
             .into(),
         ))

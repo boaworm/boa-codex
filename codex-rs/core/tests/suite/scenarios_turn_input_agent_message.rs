@@ -9,15 +9,16 @@ use codex_features::Feature;
 use codex_protocol::AgentPath;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::InterAgentCommunication;
-use codex_protocol::protocol::Op;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::SubAgentSource;
+use codex_protocol::protocol::ThreadSettingsOverrides;
 use core_test_support::context_snapshot;
 use core_test_support::context_snapshot::ContextSnapshotOptions;
 use core_test_support::context_snapshot::SnapshotEntry;
 use core_test_support::responses;
 use core_test_support::streaming_sse::StreamingSseChunk;
 use core_test_support::streaming_sse::start_streaming_sse_server;
+use core_test_support::submit_thread_settings;
 use core_test_support::test_codex::test_codex;
 use core_test_support::wait_for_event;
 use pretty_assertions::assert_eq;
@@ -145,11 +146,7 @@ async fn agent_followup_preserves_native_boundaries(
             .to_model_input_item(),
         ])
         .await?;
-    child.submit(Op::RealtimeConversationListVoices).await?;
-    wait_for_event(&child, |event| {
-        matches!(event, EventMsg::RealtimeConversationListVoicesResponse(_))
-    })
-    .await;
+    submit_thread_settings(&child, ThreadSettingsOverrides::default()).await?;
     let message = |text: &str| {
         TurnInputRequest::new(TurnInput::InterAgentCommunication(
             InterAgentCommunication::new(

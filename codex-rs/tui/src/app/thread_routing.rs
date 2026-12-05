@@ -14,9 +14,6 @@ use codex_app_server_protocol::TurnInterruptResponse;
 use codex_app_server_protocol::WarningNotification;
 use codex_utils_path_uri::PathUri;
 
-// Leave time for side-thread cleanup and unsubscribe inside the two-second exit budget.
-const REALTIME_STOP_TIMEOUT: Duration = Duration::from_secs(/*secs*/ 1);
-
 impl App {
     pub(super) fn displayed_conversation_backend_id(&self) -> Option<crate::backend_id::BackendId> {
         self.current_displayed_thread_id()
@@ -29,34 +26,45 @@ impl App {
             .or(self.app_server_backend_id)
     }
 
-    pub(super) async fn stop_realtime_conversation(&mut self, app_server: &mut AppServerSession) {
-        let thread_id = self
-            .background_voice
-            .as_mut()
-            .and_then(|owner| owner.reset_realtime_conversation())
-            .or_else(|| self.chat_widget.reset_realtime_conversation());
-        self.retire_background_voice();
-        let Some(thread_id) = thread_id else {
-            return;
-        };
-        match tokio::time::timeout(
-            REALTIME_STOP_TIMEOUT,
-            app_server.thread_realtime_stop(thread_id),
-        )
-        .await
-        {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => {
-                tracing::warn!(%thread_id, %error, "failed to stop voice conversation");
+    /// Drop subscriptions for every thread the app is leaving, keeping the destination,
+    /// side threads, and threads with pending agents-overview work.
+    pub(super) async fn detach_current_thread_for_navigation(
+        &mut self,
+        app_server: &mut AppServerSession,
+        destination: Option<ThreadId>,
+    ) {
+        app_server.task_search.cancel();
+        let thread_ids: Vec<_> = self
+            .thread_event_channels
+            .iter()
+            .filter(|(_, channel)| {
+                channel
+                    .backend_id
+                    .is_none_or(|owner| owner == app_server.backend_id())
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for thread_id in thread_ids {
+            if destination == Some(thread_id)
+                || self.side_threads.contains_key(&thread_id)
+                || self
+                    .agents_overview
+                    .dispatched_requests
+                    .contains_key(&thread_id)
+                || self.agents_overview.blank_sessions.contains_key(&thread_id)
+            {
+                continue;
             }
-            Err(_) => {
-                tracing::warn!(%thread_id, "timed out stopping voice conversation");
+            self.cancel_cloud_inventory_refresh(app_server).await;
+            if let Err(err) = app_server.thread_unsubscribe(thread_id).await {
+                tracing::warn!("failed to unsubscribe thread {thread_id}: {err}");
             }
+            self.abort_thread_event_listener(thread_id);
+            self.pending_server_profiles.remove(&thread_id);
         }
     }
 
     pub(super) async fn shutdown_current_thread(&mut self, app_server: &mut AppServerSession) {
-        self.stop_realtime_conversation(app_server).await;
         self.detach_current_thread_for_navigation(app_server, /*destination*/ None)
             .await;
     }
@@ -1037,7 +1045,6 @@ impl App {
         thread_id: ThreadId,
         notification: ServerNotification,
     ) -> Result<()> {
-        self.deliver_background_voice_notification(thread_id, &notification);
         if self.abandoned_side_threads.contains(&thread_id) {
             return Ok(());
         }
@@ -1174,13 +1181,6 @@ impl App {
                 guard.push_notification_ref(&notification);
                 Some(notification)
             } else {
-                if self
-                    .background_voice
-                    .as_ref()
-                    .is_none_or(|owner| owner.thread_id() != Some(thread_id))
-                {
-                    self.retain_inactive_realtime_transcript(thread_id, &notification);
-                }
                 if let Some(companion) = self.side_companions.get_mut(&thread_id)
                     && companion.apply_notification(&notification, &guard, || {
                         self.chat_widget.new_status_indicator()
@@ -1204,9 +1204,6 @@ impl App {
                         | ServerNotification::McpToolCallProgress(_)
                         | ServerNotification::FileChangePatchUpdated(_)
                         | ServerNotification::ServerRequestResolved(_)
-                        | ServerNotification::ThreadRealtimeOutputAudioDelta(_)
-                        | ServerNotification::ThreadRealtimeSdp(_)
-                        | ServerNotification::ThreadRealtimeItemAdded(_)
                         | ServerNotification::RawResponseItemCompleted(_)
                         | ServerNotification::RawResponseCompleted(_)
                 );
@@ -1570,10 +1567,6 @@ impl App {
             }
         }
         let should_buffer_initial_replay = !turns.is_empty();
-        let replayed_final_items = realtime_delivery::completed_agent_items_from_turns(&turns);
-        let replayed_voice_texts = realtime_delivery::replayed_voice_texts_from_turns(&turns);
-        let retained_assistant_captions =
-            self.prepare_realtime_transcript_replay(replayed_voice_texts);
         if should_buffer_initial_replay {
             self.app_event_tx
                 .send(AppEvent::BeginInitialHistoryReplayBuffer);
@@ -1593,11 +1586,6 @@ impl App {
             self.app_event_tx
                 .send(AppEvent::RestoreBackgroundTerminals(thread_id));
         }
-        self.restore_realtime_replay_state_after_replay(
-            &replayed_final_items,
-            retained_assistant_captions,
-        );
-        self.restore_voice_owner_after_replay();
         let pending = std::mem::take(&mut self.pending_primary_events);
         for pending_event in pending {
             match pending_event {
@@ -1820,8 +1808,6 @@ impl App {
             );
         }
         let mut reasoning_replay = reasoning_replay::ReasoningReplay::new(&mut snapshot);
-        let replayed_final_items = realtime_delivery::completed_agent_items(&snapshot);
-        let replayed_voice_texts = realtime_delivery::replayed_voice_texts(&snapshot);
         replay_filter::omit_completed_agent_deltas(&mut snapshot.events);
         let request_changes = snapshot
             .events
@@ -1867,12 +1853,6 @@ impl App {
             } else {
                 self.chat_widget.handle_thread_session(session);
             }
-        }
-        let retained_assistant_captions =
-            self.prepare_realtime_transcript_replay(replayed_voice_texts);
-        for turn_id in &snapshot.delegated_turns {
-            self.chat_widget
-                .remember_realtime_delegated_reasoning_turn(turn_id);
         }
         let confirmed_message_ids = super::thread_events::confirmed_user_message_ids(
             &snapshot.turns,
@@ -1922,11 +1902,6 @@ impl App {
                 self.chat_widget.set_effective_collaboration_mode(mode);
             }
         }
-        self.restore_realtime_replay_state_after_replay(
-            &replayed_final_items,
-            retained_assistant_captions,
-        );
-        self.restore_voice_owner_after_replay();
         self.chat_widget
             .set_queue_autosend_suppressed(/*suppressed*/ false);
         self.chat_widget

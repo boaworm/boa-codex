@@ -495,21 +495,14 @@ impl WorkloadIdentityExternalAuth {
                     workload_identity: Some(metadata.clone()),
                 })
             }
-            WorkloadIdentityMetadata::Chatgpt(metadata) => {
-                let auth = CodexAuth::from_external_chatgpt_tokens(
-                    &token.access_token,
-                    &metadata.chatgpt_account_id,
-                    metadata.chatgpt_plan_type.as_deref(),
-                )
-                .map_err(|_| {
-                    std::io::Error::other(WorkloadIdentityError::InvalidExchangeResponse)
-                })?;
-                if auth.get_chatgpt_user_id().as_deref() != Some(metadata.user_id.as_str()) {
-                    return Err(std::io::Error::other(
-                        WorkloadIdentityError::InvalidExchangeResponse,
-                    ));
-                }
-                auth
+            // Local patch: a ChatGPT-backed workload identity token would yield a
+            // ChatGPT credential, which this build never loads. Only API-token metadata
+            // is accepted.
+            WorkloadIdentityMetadata::Chatgpt(_) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "ChatGPT-backed workload identity is not available in this build",
+                ));
             }
         };
         self.session

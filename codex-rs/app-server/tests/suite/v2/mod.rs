@@ -119,8 +119,6 @@ mod rate_limit_reset_credits;
 mod rate_limits;
 #[path = "rate_limits_identity_tests.rs"]
 mod rate_limits_identity;
-mod realtime_conversation;
-mod recommended_plugins;
 #[cfg(debug_assertions)]
 mod remote_thread_store;
 mod request_permissions;

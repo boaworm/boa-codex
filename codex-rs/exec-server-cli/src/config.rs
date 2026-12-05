@@ -1,7 +1,6 @@
 //! Loads executor startup configuration and remote authentication without changing CLI policy.
 
 use codex_config::CloudConfigBundleLoader;
-use anyhow::Context;
 use codex_app_server::in_process::EmbeddedNetworkPolicy;
 use codex_config::LoaderOverrides;
 use codex_core::config::ConfigBuilder;
@@ -56,31 +55,9 @@ pub(super) fn read_chatgpt_stdin_auth(account_id: Option<String>) -> anyhow::Res
 }
 
 fn chatgpt_auth_from_line(line: &str, account_id: Option<String>) -> anyhow::Result<CodexAuth> {
-    let token = line
-        .strip_suffix('\n')
-        .context("expected a bounded, newline-terminated ChatGPT access token")?;
-    let token = token.strip_suffix('\r').unwrap_or(token);
-    anyhow::ensure!(
-        !token.is_empty() && token.bytes().all(|b| b.is_ascii_graphic()),
-        "invalid ChatGPT access token"
-    );
-    let claimed_id = codex_login::token_data::parse_chatgpt_jwt_claims(token)
-        .map_err(|_| anyhow::anyhow!("invalid ChatGPT access token"))?
-        .chatgpt_account_id;
-    if let (Some(id), Some(claim)) = (&account_id, &claimed_id) {
-        anyhow::ensure!(id == claim, "--chatgpt-account-id does not match the token");
-    }
-    // A token without an account claim cannot establish the supplied account's plan.
-    let plan_override = claimed_id.is_none().then_some("unknown");
-    let account_id = account_id
-        .or(claimed_id)
-        .context("token has no ChatGPT account ID; supply --chatgpt-account-id")?;
-    anyhow::ensure!(
-        !account_id.is_empty() && account_id.bytes().all(|b| b.is_ascii_graphic()),
-        "invalid ChatGPT account ID"
-    );
-    CodexAuth::from_external_chatgpt_tokens(token, &account_id, plan_override)
-        .map_err(|_| anyhow::anyhow!("invalid ChatGPT access token"))
+    // Local patch: ChatGPT credentials are never accepted (see login: ignore_stored_chatgpt_auth).
+    let _ = (line, account_id);
+    anyhow::bail!("ChatGPT access tokens are not supported in this build")
 }
 
 pub(super) async fn load_exec_server_remote_auth_provider(

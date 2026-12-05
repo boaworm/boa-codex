@@ -1326,10 +1326,6 @@ pub(crate) enum AppEvent {
     FollowTranscript,
 
     InsertHistoryCell(Box<dyn HistoryCell>),
-    BackgroundVoiceError {
-        thread_id: ThreadId,
-        message: String,
-    },
 
     /// Finish buffering initial resume replay after all replay events have been queued.
     EndInitialHistoryReplayBuffer,

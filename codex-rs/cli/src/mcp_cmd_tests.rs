@@ -114,7 +114,7 @@ async fn config_with_application_network(
             "forced_login_method = 'api'\n\
              cli_auth_credentials_store = 'file'\n\
              mcp_oauth_credentials_store = 'file'\n\
-             [features]\nplugins = false\nrecommended_plugins = false\n\
+             [features]\nplugins = false\n\
              {extra_config}"
         ),
     )?;

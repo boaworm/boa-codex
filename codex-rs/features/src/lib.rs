@@ -236,8 +236,6 @@ pub enum Feature {
     LocalThreadStoreSharedCompression,
     /// Migrate legacy local rollout files to paginated history in the background.
     BackgroundPaginatedRolloutMigration,
-    /// Enroll paginated local threads in canonical realtime frame history.
-    RealtimeFramesLocal,
     /// Enable the Chronicle sidecar for passive screen-context memories.
     Chronicle,
     /// Compress request bodies (zstd) when sending streaming requests to codex-backend.
@@ -331,10 +329,6 @@ pub enum Feature {
     IncrementalExecTools,
     /// Expose MCP model-visible namespaces without the legacy `mcp__` prefix.
     NonPrefixedMcpToolNames,
-    /// Enable discoverable tool suggestions for apps.
-    ToolSuggest,
-    /// Include recommended plugins in model-visible context.
-    RecommendedPlugins,
     /// Enable plugins.
     Plugins,
     /// Use concise developer hints for explicitly selected plugins.
@@ -364,11 +358,6 @@ pub enum Feature {
     ///
     /// Requirements-only gate: this should be set from requirements, not user config.
     InAppDictation,
-    /// Allow in-app Voice in desktop apps.
-    ///
-    /// Requirements-only gate: this should be set from requirements, not user config.
-    /// Permission does not establish Voice availability or provider support.
-    InAppVoice,
     /// Allow desktop apps to run local automations.
     ///
     /// Requirements-only gate: this should be set from requirements, not user config.
@@ -512,8 +501,6 @@ pub enum Feature {
     UltrafastMode,
     /// Enable explicitly requested model changes for later step captures.
     StepModelSwitching,
-    /// Removed compatibility flag. TUI voice availability follows platform support.
-    RealtimeConversation,
     /// Prevent idle system sleep while a turn is actively running.
     PreventIdleSleep,
     /// Removed compatibility key, still advertised to the Responses API.
@@ -690,12 +677,6 @@ impl Features {
         self.enabled(Feature::Apps) && has_chatgpt_auth
     }
 
-    pub fn plugin_recommendations_enabled(&self) -> bool {
-        self.enabled(Feature::Apps)
-            && self.enabled(Feature::Plugins)
-            && (self.enabled(Feature::ToolSuggest) || self.enabled(Feature::RecommendedPlugins))
-    }
-
     pub fn use_legacy_landlock(&self) -> bool {
         self.enabled(Feature::UseLegacyLandlock)
     }
@@ -800,6 +781,11 @@ impl Features {
                 | "incremental_tools_legacy_gcp"
                 | "bedrock_setup_wizard"
                 | "gcp_setup_wizard" => {
+                    continue;
+                }
+                // Deleted with the plugin install suggestion feature (job K2): the
+                // keys stay accepted so old config files keep loading.
+                "tool_suggest" | "recommended_plugins" => {
                     continue;
                 }
                 "apply_patch_freeform" => {
@@ -1530,12 +1516,6 @@ pub const FEATURES: &[FeatureSpec] = &[
         default_enabled: false,
     },
     FeatureSpec {
-        id: Feature::RealtimeFramesLocal,
-        key: "realtime_frames_local",
-        stage: Stage::UnderDevelopment,
-        default_enabled: false,
-    },
-    FeatureSpec {
         id: Feature::Chronicle,
         key: "chronicle",
         stage: Stage::UnderDevelopment,
@@ -1928,18 +1908,6 @@ pub const FEATURES: &[FeatureSpec] = &[
         default_enabled: false,
     },
     FeatureSpec {
-        id: Feature::ToolSuggest,
-        key: "tool_suggest",
-        stage: Stage::Stable,
-        default_enabled: true,
-    },
-    FeatureSpec {
-        id: Feature::RecommendedPlugins,
-        key: "recommended_plugins",
-        stage: Stage::Stable,
-        default_enabled: false,
-    },
-    FeatureSpec {
         id: Feature::Plugins,
         key: "plugins",
         stage: Stage::Stable,
@@ -1996,12 +1964,6 @@ pub const FEATURES: &[FeatureSpec] = &[
     FeatureSpec {
         id: Feature::InAppDictation,
         key: "in_app_dictation",
-        stage: Stage::Stable,
-        default_enabled: true,
-    },
-    FeatureSpec {
-        id: Feature::InAppVoice,
-        key: "in_app_voice",
         stage: Stage::Stable,
         default_enabled: true,
     },
@@ -2406,12 +2368,6 @@ pub const FEATURES: &[FeatureSpec] = &[
         key: "step_model_switching",
         stage: Stage::UnderDevelopment,
         default_enabled: false,
-    },
-    FeatureSpec {
-        id: Feature::RealtimeConversation,
-        key: "realtime_conversation",
-        stage: Stage::Removed,
-        default_enabled: true,
     },
     FeatureSpec {
         id: Feature::ImageDetailOriginal,

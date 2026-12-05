@@ -1004,8 +1004,6 @@ impl App {
                 self.active_thread_id = None;
                 self.recap.reset_for_new_thread(Instant::now());
                 self.recap.seed_from_turns(&retained_turns, Instant::now());
-                self.retain_realtime_replay_state_before_replace();
-                self.forget_realtime_replay_thread(thread_id);
                 if let Some(pane) = self.sidebars.get_mut(&Some(thread_id)) {
                     pane.clear_files();
                 }
@@ -1386,14 +1384,6 @@ impl App {
                         .apply_reserve_fallback_to_pending_turn(&mut op);
                 }
                 let is_user_turn = matches!(&op, AppCommand::UserTurn { .. });
-                let is_realtime_stop = false;
-                let realtime_stop_thread_id = match &op {
-                    _ => None,
-                };
-                let realtime_speech_delivery_id = match &op {
-                    _ => None,
-                };
-                let is_realtime_conversation = false;
                 if is_user_turn {
                     let screen_size = tui.prepare_draw_size()?;
                     self.handle_draw_pre_render(tui, screen_size)?;
@@ -1404,46 +1394,13 @@ impl App {
                     self.chat_widget.pre_draw_tick();
                     self.render_chat_widget_frame(tui, screen_size)?;
                 }
-                let parked_voice = false;
-                let visible_thread = self.active_thread_id;
-                if parked_voice
-                    && let Some(owner) = self.background_voice.as_mut()
-                {
-                    std::mem::swap(&mut self.chat_widget, owner);
-                    self.active_thread_id = self.chat_widget.thread_id();
-                }
                 self.chat_widget.prepare_local_op_submission(&op);
                 let result = self.submit_active_thread_op(app_server, op).await;
-                if result.is_err()
-                    && let Some(delivery_id) = realtime_speech_delivery_id
-                {
-                    self.chat_widget.restore_undelivered_realtime_speech(delivery_id);
-                }
-                if parked_voice
-                    && let Some(owner) = self.background_voice.as_mut()
-                {
-                    std::mem::swap(&mut self.chat_widget, owner);
-                    self.active_thread_id = visible_thread;
-                }
                 if let Err(err) = result {
-                    if is_realtime_stop {
-                        let chat_widget = match self.background_voice.as_deref_mut() {
-                            Some(owner) if parked_voice => owner,
-                            _ => &mut self.chat_widget,
-                        };
-                        if chat_widget.thread_id() == realtime_stop_thread_id {
-                            chat_widget.record_realtime_failure(
-                                crate::chatwidget::RealtimeFailureCause::AppServerRequest,
-                            );
-                        }
-                    }
                     if self.recover_transport_error(&err) {
                         return Ok(AppRunControl::Continue);
                     }
-                    let chat_widget = match self.background_voice.as_deref_mut() {
-                        Some(owner) if parked_voice => owner,
-                        _ => &mut self.chat_widget,
-                    };
+                    let chat_widget = &mut self.chat_widget;
                     let unsupported_permissions = err
                         .downcast_ref::<UnsupportedLegacyPermissionProfile>()
                         .is_some();
@@ -1459,21 +1416,7 @@ impl App {
                         ) || unsupported_permissions)
                         && chat_widget
                             .handle_turn_start_rejection(format!("Failed to start turn: {err:#}"));
-                    if is_realtime_conversation {
-                        let message = format!("Voice conversation failed: {err:#}");
-                        if is_realtime_stop {
-                            if chat_widget.thread_id() == realtime_stop_thread_id {
-                                chat_widget.reset_realtime_conversation();
-                                chat_widget.add_realtime_error(message);
-                            }
-                        } else {
-                            chat_widget.on_realtime_error(
-                                message,
-                                crate::chatwidget::RealtimeFailureCause::AppServerRequest,
-                            );
-                        }
-                        tracing::error!(error = ?err, "realtime conversation request failed");
-                    } else if handled {
+                    if handled {
                         tracing::error!(error = ?err, "failed to start turn through app server");
                     } else {
                         return Err(err);
@@ -2436,13 +2379,6 @@ impl App {
                 }
             }
             AppEvent::ScopedModelPicker { .. } | AppEvent::AstraSelectedFromModelPicker { .. } => unreachable!("picker event unwrapped"),
-            AppEvent::BackgroundVoiceError { thread_id, message } => {
-                if self.chat_widget.thread_id() == Some(thread_id) {
-                    self.chat_widget.add_error_message(message);
-                } else {
-                    self.background_voice_error = Some((thread_id, message));
-                }
-            }
             AppEvent::SettingsSelectionClosed => {
                 #[cfg(test)]
                 let windows_sandbox_setup_pending =
@@ -4102,9 +4038,7 @@ impl App {
                 {
                     tracing::warn!("timed out waiting for side-conversation shutdown");
                 }
-                if self.pending_shutdown_exit_thread_id.is_some()
-                    || self.voice_owner_thread_id().is_some()
-                {
+                if self.pending_shutdown_exit_thread_id.is_some() {
                     // This is a UI escape-hatch budget, not a protocol
                     // deadline. A healthy local thread/unsubscribe round trip
                     // should finish comfortably inside two seconds, while a
@@ -4128,7 +4062,6 @@ impl App {
                 })
             }
             ExitMode::Immediate => {
-                self.stop_realtime_conversation(app_server).await;
                 self.pending_shutdown_exit_thread_id = None;
                 AppRunControl::Exit(ExitReason::UserRequested)
             }
@@ -4194,15 +4127,6 @@ impl App {
             return Ok(AppRunControl::Continue);
         }
 
-        if let Err(error) = self
-            .stop_voice_for_removed_thread(app_server, thread_id)
-            .await
-        {
-            self.chat_widget
-                .add_error_message(format!("Failed to archive current thread: {error}"));
-            return Ok(AppRunControl::Continue);
-        }
-
         self.capture_session_inputs(app_server.backend_id()).await;
         // Keep the target subscribed and retain its approvals until the archive resolves.
         self.retain_thread_subscriptions();
@@ -4260,14 +4184,9 @@ impl App {
             return Ok(AppRunControl::Continue);
         }
 
-        let result = async {
-            self.stop_voice_for_removed_thread(app_server, thread_id)
-                .await?;
-            app_server
-                .delete_thread_with_saved_side_chats(thread_id)
-                .await
-        }
-        .await;
+        let result = app_server
+            .delete_thread_with_saved_side_chats(thread_id)
+            .await;
         Ok(match result {
             Ok(()) => {
                 self.track_agents_overview_notification(&ServerNotification::ThreadDeleted(

@@ -11,7 +11,6 @@ use std::borrow::Cow;
 #[derive(Debug, Clone)]
 pub(super) struct ThreadEventSnapshot {
     pub(super) session: Option<ThreadSessionState>,
-    pub(super) delegated_turns: Vec<String>,
     pub(super) turns: Vec<Turn>,
     pub(super) events: Vec<ThreadBufferedEvent>,
     pub(super) active_reasoning_item: Option<codex_app_server_protocol::ItemStartedNotification>,
@@ -323,8 +322,9 @@ impl ThreadEventStore {
         }
 
         // These notifications are either handled before routing or ignored by ChatWidget on
-        // replay. In particular, raw response items and realtime audio can carry large payloads,
-        // so cloning them into every thread's replay buffer only retains data the TUI cannot use.
+        // replay. In particular, raw response items and streaming tool output can carry large
+        // payloads, so cloning them into every thread's replay buffer only retains data the TUI
+        // cannot use.
         if matches!(
             notification.as_ref(),
             ServerNotification::RawResponseItemCompleted(_)
@@ -332,11 +332,6 @@ impl ThreadEventStore {
                 | ServerNotification::ServerRequestResolved(_)
                 | ServerNotification::McpToolCallProgress(_)
                 | ServerNotification::ThreadAttachmentUpdated(_)
-                | ServerNotification::ThreadRealtimeItemAdded(_)
-                | ServerNotification::ThreadRealtimeOutputAudioDelta(_)
-                | ServerNotification::ThreadRealtimeSdp(_)
-                | ServerNotification::ThreadRealtimeTranscriptDelta(_)
-                | ServerNotification::ThreadRealtimeTranscriptDone(_)
                 | ServerNotification::CommandExecOutputDelta(_)
                 | ServerNotification::ProcessOutputDelta(_)
                 | ServerNotification::ProcessExited(_)
@@ -403,7 +398,6 @@ impl ThreadEventStore {
     pub(super) fn snapshot(&self) -> ThreadEventSnapshot {
         let mut snapshot = ThreadEventSnapshot {
             session: self.session.clone(),
-            delegated_turns: self.delegated_turns.iter().cloned().collect(),
             turns: self.turns.clone(),
             // Thread switches replay buffered events into a rebuilt ChatWidget. Only replay
             // interactive prompts that are still pending, or answered approvals/input will reappear.
@@ -724,8 +718,6 @@ mod tests {
     use codex_app_server_protocol::ThreadAttachmentOperation;
     use codex_app_server_protocol::ThreadAttachmentUpdatedNotification;
     use codex_app_server_protocol::ThreadItem;
-    use codex_app_server_protocol::ThreadRealtimeAudioChunk;
-    use codex_app_server_protocol::ThreadRealtimeOutputAudioDeltaNotification;
     use codex_app_server_protocol::TurnCompletedNotification;
     use codex_app_server_protocol::TurnStartedNotification;
     use codex_app_server_protocol::UserInput;
@@ -1000,18 +992,6 @@ mod tests {
                     turn_id: "turn-1".to_string(),
                     item_id: "mcp-1".to_string(),
                     message: large_payload.clone(),
-                },
-            ));
-            store.push_notification_ref(&ServerNotification::ThreadRealtimeOutputAudioDelta(
-                ThreadRealtimeOutputAudioDeltaNotification {
-                    thread_id: thread_id.to_string(),
-                    audio: ThreadRealtimeAudioChunk {
-                        data: large_payload.clone(),
-                        sample_rate: 24_000,
-                        num_channels: 1,
-                        samples_per_channel: None,
-                        item_id: None,
-                    },
                 },
             ));
         }

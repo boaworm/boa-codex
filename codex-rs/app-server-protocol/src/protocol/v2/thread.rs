@@ -7,7 +7,6 @@ use super::Thread;
 use super::ThreadEnvironment;
 use super::ThreadHistoryMode;
 use super::ThreadItem;
-use super::ThreadRealtimeItem;
 use super::ThreadSection;
 use super::ThreadSectionAppearance;
 use super::ThreadSource;
@@ -2096,7 +2095,7 @@ pub struct ThreadItemsReadResponse {
     pub data: Vec<ThreadItemEntry>,
 }
 
-/// EXPERIMENTAL - list ordinary and realtime thread history in rollout order.
+/// EXPERIMENTAL - list thread history in rollout order.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
@@ -2125,11 +2124,6 @@ pub enum ThreadTimelineEntry {
         #[ts(rename = "turnId")]
         turn_id: String,
         item: Box<ThreadItem>,
-    },
-    Realtime {
-        #[ts(type = "number")]
-        position: u64,
-        item: ThreadRealtimeItem,
     },
     TurnStarted {
         #[ts(type = "number")]
@@ -2162,7 +2156,6 @@ pub enum ThreadTimelineEntry {
 pub struct ThreadTimelineListResponse {
     pub data: Vec<ThreadTimelineEntry>,
     pub next_cursor: Option<String>,
-    pub active_realtime_session_at_page_start: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]

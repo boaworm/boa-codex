@@ -59,7 +59,6 @@ use super::change_state::AuthOwner;
 use super::change_state::same_login;
 use super::change_state::same_owner;
 use super::external_bearer::BearerTokenRefresher;
-use super::revoke::revoke_auth_tokens;
 use super::workload_identity::WorkloadIdentityExternalAuth;
 use super::workload_identity::WorkloadIdentitySessionError;
 use crate::auth::AuthHeaders;
@@ -233,11 +232,18 @@ const REFRESH_TOKEN_UNKNOWN_MESSAGE: &str =
     "Your access token could not be refreshed. Please log out and sign in again.";
 const REFRESH_TOKEN_ACCOUNT_MISMATCH_MESSAGE: &str = "Your access token could not be refreshed because you have since logged out or signed in to another account. Please sign in again.";
 const REFRESH_TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
-pub(super) const REVOKE_TOKEN_URL: &str = "https://auth.openai.com/oauth/revoke";
 pub const REFRESH_TOKEN_URL_OVERRIDE_ENV_VAR: &str = "CODEX_REFRESH_TOKEN_URL_OVERRIDE";
-pub const REVOKE_TOKEN_URL_OVERRIDE_ENV_VAR: &str = "CODEX_REVOKE_TOKEN_URL_OVERRIDE";
 pub const CLIENT_ID_OVERRIDE_ENV_VAR: &str = "CODEX_APP_SERVER_LOGIN_CLIENT_ID";
 static NEXT_DUMMY_AUTH_ID: AtomicU64 = AtomicU64::new(1);
+
+// Local patch: OpenAI account (ChatGPT) authentication was removed from this build.
+const IGNORED_CHATGPT_AUTH_MESSAGE: &str =
+    "OpenAI account authentication is not available in this build";
+static STORED_CHATGPT_AUTH_WARNING: OnceLock<()> = OnceLock::new();
+static IGNORED_CHATGPT_AUTH_ENV_WARNING: OnceLock<()> = OnceLock::new();
+// The ChatGPT OAuth token endpoint is unreachable in this build.
+const CHATGPT_TOKEN_REFRESH_DISABLED_MESSAGE: &str =
+    "Your access token could not be refreshed because OpenAI account authentication is not available in this build. Please remove the stored credentials.";
 
 #[derive(Debug, Error)]
 pub enum RefreshTokenError {
@@ -1061,33 +1067,6 @@ pub fn logout(
     storage.delete()
 }
 
-pub async fn logout_with_revoke(
-    codex_home: &Path,
-    auth_credentials_store_mode: AuthCredentialsStoreMode,
-    keyring_backend_kind: AuthKeyringBackendKind,
-    auth_route_config: &AuthRouteConfig,
-) -> std::io::Result<bool> {
-    let auth_dot_json = match load_auth_dot_json(
-        codex_home,
-        auth_credentials_store_mode,
-        keyring_backend_kind,
-    ) {
-        Ok(auth_dot_json) => auth_dot_json,
-        Err(err) => {
-            tracing::warn!("failed to load stored auth during logout: {err}");
-            None
-        }
-    };
-    if let Err(err) = revoke_auth_tokens(auth_dot_json.as_ref(), auth_route_config).await {
-        tracing::warn!("failed to revoke auth tokens during logout: {err}");
-    }
-    logout_all_stores(
-        codex_home,
-        auth_credentials_store_mode,
-        keyring_backend_kind,
-    )
-}
-
 /// Store API-key credentials through the selected storage backend.
 pub fn login_with_api_key(
     codex_home: &Path,
@@ -1627,39 +1606,13 @@ async fn load_auth(
         return Ok(Some(auth));
     }
 
-    if auth_mode_is_allowed(allowed_login_methods, AuthMode::AgentIdentity)
-        && let Some(access_token) = read_codex_access_token_from_env()
+    // Local patch: CODEX_ACCESS_TOKEN only ever yields ChatGPT-backed credentials
+    // (personal access token or Agent Identity JWT), so it is ignored exactly like a
+    // stored ChatGPT credential.
+    if read_codex_access_token_from_env().is_some()
+        && IGNORED_CHATGPT_AUTH_ENV_WARNING.set(()).is_ok()
     {
-        return match classify_codex_access_token(&access_token) {
-            CodexAccessToken::PersonalAccessToken(access_token) => {
-                if !mode_allowed(AuthMode::PersonalAccessToken) {
-                    return Ok(None);
-                }
-                let auth = PersonalAccessTokenAuth::load_with_cached(
-                    access_token,
-                    auth_route_config,
-                    cached_auth,
-                )
-                .await?;
-                ensure_auth_workspace_allowed(forced_chatgpt_workspace_id, auth.account_id())?;
-                Ok(Some(CodexAuth::PersonalAccessToken(auth)))
-            }
-            CodexAccessToken::AgentIdentityJwt(jwt) => {
-                if !mode_allowed(AuthMode::AgentIdentity) {
-                    return Ok(None);
-                }
-                let record = AgentIdentityAuthRecord::from_agent_identity_jwt(jwt)?;
-                ensure_auth_workspace_allowed(forced_chatgpt_workspace_id, &record.account_id)?;
-                CodexAuth::from_agent_identity_jwt_with_authapi_base_url(
-                    jwt,
-                    chatgpt_base_url,
-                    require_agent_identity_authapi_base_url(agent_identity_authapi_base_url)?,
-                    auth_route_config,
-                )
-            }
-            .await
-            .map(Some),
-        };
+        tracing::warn!("{IGNORED_CHATGPT_AUTH_MESSAGE}, ignoring CODEX_ACCESS_TOKEN");
     }
 
     // If the caller explicitly requested ephemeral auth, there is no persisted fallback.
@@ -1708,9 +1661,28 @@ async fn load_stored_auth(
     storage: Arc<dyn AuthStorageBackend>,
 ) -> std::io::Result<Option<AuthDotJson>> {
     let originator = codex_otel::auth_storage::AuthStorageOriginator::current();
-    tokio::task::spawn_blocking(move || originator.sync_scope(|| storage.load()))
+    let loaded = tokio::task::spawn_blocking(move || originator.sync_scope(|| storage.load()))
         .await
-        .map_err(|_| std::io::Error::other("credential storage read failed"))?
+        .map_err(|_| std::io::Error::other("credential storage read failed"))?;
+    Ok(ignore_stored_chatgpt_auth(loaded?))
+}
+
+/// Local patch: a stored credential that can talk to auth.openai.com / chatgpt.com is
+/// never loaded. A leftover `auth.json` or keyring entry from before OpenAI account
+/// support was removed is treated as "no stored auth", so it cannot resurrect token
+/// refresh, agent identity bootstrap, connectors or the account UI.
+fn ignore_stored_chatgpt_auth(auth_dot_json: Option<AuthDotJson>) -> Option<AuthDotJson> {
+    let Some(auth_dot_json) = auth_dot_json else {
+        return None;
+    };
+    let auth_mode = auth_dot_json.resolved_mode();
+    if !auth_mode.uses_codex_backend() {
+        return Some(auth_dot_json);
+    }
+    if STORED_CHATGPT_AUTH_WARNING.set(()).is_ok() {
+        tracing::warn!("Ignoring stored {auth_mode} credentials: {IGNORED_CHATGPT_AUTH_MESSAGE}");
+    }
+    None
 }
 
 // Ordinary auth tolerates legacy metadata loss; EMA grant checks remain strict.
@@ -1771,6 +1743,14 @@ pub(super) fn persist_tokens(
     Ok(auth_dot_json)
 }
 
+/// Local patch: the ChatGPT OAuth token endpoint is never contacted in this build.
+fn chatgpt_token_refresh_disabled_error() -> RefreshTokenError {
+    RefreshTokenError::Permanent(RefreshTokenFailedError::new(
+        RefreshTokenFailedReason::Other,
+        CHATGPT_TOKEN_REFRESH_DISABLED_MESSAGE,
+    ))
+}
+
 // Requests refreshed ChatGPT OAuth tokens from the auth service using a refresh token.
 // The caller is responsible for persisting any returned tokens.
 async fn request_chatgpt_token_refresh(
@@ -1780,6 +1760,12 @@ async fn request_chatgpt_token_refresh(
     client: &HttpClient,
     refresh_reason: RefreshReason,
 ) -> Result<RefreshResponse, RefreshTokenError> {
+    // Local patch: belt and braces for the only ChatGPT token-endpoint request in the
+    // tree. Nothing reaches here because managed ChatGPT auth is never loaded, and
+    // refresh_and_persist_chatgpt_token already refuses.
+    if true {
+        return Err(chatgpt_token_refresh_disabled_error());
+    }
     let oauth = OAuthClient::new(
         client,
         TokenEndpoint {
@@ -3581,27 +3567,6 @@ impl AuthManager {
         Ok(removed)
     }
 
-    pub async fn logout_with_revoke(&self) -> std::io::Result<bool> {
-        self.ensure_logout_allowed()?;
-        let auth_dot_json = self
-            .auth_cached()
-            .and_then(|auth| auth.get_current_auth_json());
-        if let Err(err) = revoke_auth_tokens(auth_dot_json.as_ref(), &self.auth_route_config).await
-        {
-            tracing::warn!("failed to revoke auth tokens during logout: {err}");
-        }
-        let result = logout_all_stores(
-            &self.codex_home,
-            self.auth_credentials_store_mode,
-            self.keyring_backend_kind,
-        )?;
-        // Always reload to clear cached auth, even if no stored credentials were present.
-        self.invalidate_pending_auth_reads();
-        self.clear_external_auth();
-        self.reload().await;
-        Ok(result)
-    }
-
     fn ensure_logout_allowed(&self) -> std::io::Result<()> {
         if self.workload_identity_selected {
             return Err(std::io::Error::new(
@@ -3717,6 +3682,11 @@ impl AuthManager {
         tokens: TokenData,
         reason: RefreshReason,
     ) -> Result<(), RefreshTokenError> {
+        // Local patch: refuse to refresh a ChatGPT credential, so a cached one can never
+        // reach the token authority. Proactive and forced refresh both report this error.
+        if true {
+            return Err(chatgpt_token_refresh_disabled_error());
+        }
         let endpoint = refresh_token_endpoint(tokens.oauth_provenance.as_ref());
         let client_id = tokens
             .oauth_provenance

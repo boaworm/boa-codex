@@ -57,6 +57,7 @@ use core_test_support::responses::ev_response_created;
 use core_test_support::streaming_sse::StreamingSseChunk;
 use core_test_support::streaming_sse::StreamingSseServer;
 use core_test_support::streaming_sse::start_streaming_sse_server;
+use core_test_support::submit_thread_settings;
 use core_test_support::test_codex::TestCodex;
 use core_test_support::test_codex::test_codex;
 use core_test_support::test_codex::turn_permission_fields;
@@ -410,14 +411,10 @@ async fn enqueue_queue_only_agent_mail(codex: &CodexThread, text: &str) {
 
 async fn submit_queue_only_agent_mail(codex: &CodexThread, text: &str) {
     enqueue_queue_only_agent_mail(codex, text).await;
-    codex
-        .submit(Op::RealtimeConversationListVoices)
+    // The settings acknowledgement confirms the mail submission reached the queue.
+    submit_thread_settings(codex, ThreadSettingsOverrides::default())
         .await
-        .expect("submit list-voices barrier");
-    wait_for_event(codex, |event| {
-        matches!(event, EventMsg::RealtimeConversationListVoicesResponse(_))
-    })
-    .await;
+        .expect("thread settings queue barrier");
 }
 
 async fn wait_for_reasoning_item_started(codex: &CodexThread) {
@@ -2822,11 +2819,7 @@ async fn terminal_compaction_error_does_not_retry_pending_input(
                     start_options: Default::default(),
                 })
                 .await?;
-            codex.submit(Op::RealtimeConversationListVoices).await?;
-            wait_for_event(codex, |event| {
-                matches!(event, EventMsg::RealtimeConversationListVoicesResponse(_))
-            })
-            .await;
+            submit_thread_settings(codex, ThreadSettingsOverrides::default()).await?;
         }
     }
     release_failure.send(()).expect("release compact failure");

@@ -6,7 +6,6 @@ use codex_config::is_structured_feature_path;
 use codex_config::types::McpServerConfig;
 use codex_config::types::ResumeCwdMode;
 use codex_config::types::SessionPickerViewMode;
-use codex_config::types::ToolSuggestDisabledTool;
 use codex_features::FEATURES;
 use codex_protocol::config_types::ServiceTier;
 use codex_protocol::config_types::TrustLevel;
@@ -14,7 +13,6 @@ use codex_protocol::openai_models::ReasoningEffort;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
-use std::collections::HashSet;
 use std::path::Path;
 use std::path::PathBuf;
 use tokio::task;
@@ -56,8 +54,6 @@ pub enum ConfigEdit {
     RecordModelMigrationSeen { from: String, to: String },
     /// Replace the entire `[mcp_servers]` table.
     ReplaceMcpServers(BTreeMap<String, McpServerConfig>),
-    /// Add a disabled tool suggestion under `[tool_suggest].disabled_tools`.
-    AddToolSuggestDisabledTool(ToolSuggestDisabledTool),
     /// Set or clear a skill config entry under `[[skills.config]]` by path.
     SetSkillConfig { path: PathBuf, enabled: bool },
     /// Set or clear a skill config entry under `[[skills.config]]` by name.
@@ -296,9 +292,6 @@ impl ConfigDocument {
                 value(to.clone()),
             )),
             ConfigEdit::ReplaceMcpServers(servers) => self.replace_mcp_servers(servers),
-            ConfigEdit::AddToolSuggestDisabledTool(disabled_tool) => {
-                Ok(self.add_tool_suggest_disabled_tool(disabled_tool))
-            }
             ConfigEdit::SetSkillConfig { path, enabled } => {
                 Ok(self.set_skill_config(SkillConfigSelector::Path(path.clone()), *enabled))
             }
@@ -396,40 +389,6 @@ impl ConfigDocument {
             .map(|segment| (*segment).to_string())
             .collect::<Vec<_>>();
         self.remove(&resolved)
-    }
-
-    fn add_tool_suggest_disabled_tool(&mut self, disabled_tool: &ToolSuggestDisabledTool) -> bool {
-        let disabled_tools_item = self
-            .doc
-            .get("tool_suggest")
-            .and_then(|item| item.as_table_like())
-            .and_then(|table| table.get("disabled_tools"));
-        let existing_from_array = disabled_tools_item
-            .and_then(|item| item.as_value())
-            .and_then(|value| value.as_array())
-            .into_iter()
-            .flat_map(|array| array.iter())
-            .filter_map(document_helpers::parse_tool_suggest_disabled_tool);
-        let existing_from_tables = disabled_tools_item
-            .and_then(|item| match item {
-                TomlItem::ArrayOfTables(array) => Some(array),
-                _ => None,
-            })
-            .into_iter()
-            .flat_map(|array| array.iter())
-            .filter_map(document_helpers::parse_tool_suggest_disabled_tool_table);
-
-        let mut seen = HashSet::new();
-        let disabled_tools = existing_from_array
-            .chain(existing_from_tables)
-            .chain(std::iter::once(disabled_tool.clone()))
-            .filter_map(|disabled_tool| disabled_tool.normalized())
-            .filter(|disabled_tool| seen.insert(disabled_tool.clone()))
-            .collect::<Vec<_>>();
-        self.write_value(
-            &["tool_suggest", "disabled_tools"],
-            document_helpers::tool_suggest_disabled_tools_value(&disabled_tools),
-        )
     }
 
     fn clear_owned(&mut self, segments: &[String]) -> bool {
@@ -908,42 +867,6 @@ impl ConfigEditsBuilder {
             segments: vec!["windows".to_string(), "sandbox".to_string()],
             value: value(mode),
         });
-        self
-    }
-
-    pub fn set_realtime_microphone(mut self, microphone: Option<&str>) -> Self {
-        let segments = vec!["audio".to_string(), "microphone".to_string()];
-        match microphone {
-            Some(microphone) => self.edits.push(ConfigEdit::SetPath {
-                segments,
-                value: value(microphone),
-            }),
-            None => self.edits.push(ConfigEdit::ClearPath { segments }),
-        }
-        self
-    }
-
-    pub fn set_realtime_speaker(mut self, speaker: Option<&str>) -> Self {
-        let segments = vec!["audio".to_string(), "speaker".to_string()];
-        match speaker {
-            Some(speaker) => self.edits.push(ConfigEdit::SetPath {
-                segments,
-                value: value(speaker),
-            }),
-            None => self.edits.push(ConfigEdit::ClearPath { segments }),
-        }
-        self
-    }
-
-    pub fn set_realtime_voice(mut self, voice: Option<&str>) -> Self {
-        let segments = vec!["realtime".to_string(), "voice".to_string()];
-        match voice {
-            Some(voice) => self.edits.push(ConfigEdit::SetPath {
-                segments,
-                value: value(voice),
-            }),
-            None => self.edits.push(ConfigEdit::ClearPath { segments }),
-        }
         self
     }
 

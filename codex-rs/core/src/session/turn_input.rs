@@ -259,31 +259,7 @@ pub(super) async fn handle(
     mode: TurnInputMode,
     submission_id: String,
 ) -> CodexResult<TurnInputSubmission> {
-    handle_inner(
-        session,
-        request.into(),
-        mode,
-        submission_id,
-        /*realtime_handoff_id*/ None,
-    )
-    .await
-}
-
-pub(super) async fn handle_realtime_handoff(
-    session: &Arc<Session>,
-    request: TurnInputRequest,
-    mode: TurnInputMode,
-    submission_id: String,
-    handoff_id: uuid::Uuid,
-) -> CodexResult<TurnInputSubmission> {
-    handle_inner(
-        session,
-        request.into(),
-        mode,
-        submission_id,
-        Some(handoff_id),
-    )
-    .await
+    handle_inner(session, request.into(), mode, submission_id).await
 }
 
 #[tracing::instrument(
@@ -297,9 +273,7 @@ async fn handle_inner(
     request: WithTurnExtensionData<TurnInputRequest>,
     mode: TurnInputMode,
     submission_id: String,
-    realtime_handoff_id: Option<uuid::Uuid>,
 ) -> CodexResult<TurnInputSubmission> {
-    session.conversation.check_history_recovery()?;
     if request.request.start.service_tier.is_some()
         && crate::agent::host::host_child_uses_shared_service_tier(session)
     {
@@ -331,7 +305,7 @@ async fn handle_inner(
     }
     let result = match mode {
         TurnInputMode::StartOrSteer => {
-            start_or_steer(session, request, submission_id, realtime_handoff_id).await
+            start_or_steer(session, request, submission_id).await
         }
         TurnInputMode::StartIfIdle => {
             let kind = match &request.request.input {
@@ -349,7 +323,6 @@ async fn handle_inner(
                 submission_id,
                 kind,
                 /*expected_previous_turn_id*/ None,
-                realtime_handoff_id,
             )
             .await
         }
@@ -377,19 +350,11 @@ async fn handle_inner(
                 submission_id,
                 TurnStartKind::Recovery,
                 Some(expected_previous_turn_id),
-                realtime_handoff_id,
             )
             .await
         }
         TurnInputMode::Steer { expected_turn_id } => {
-            steer(
-                session,
-                request,
-                expected_turn_id,
-                submission_id,
-                realtime_handoff_id,
-            )
-            .await
+            steer(session, request, expected_turn_id, submission_id).await
         }
     };
     // Link this request's trace to the accepted turn, which may have an older trace.
@@ -414,7 +379,6 @@ pub(super) async fn handle_recovery(
     start_options: TurnStartOptions,
     submission_id: String,
 ) -> CodexResult<TurnInputSubmission> {
-    session.conversation.check_history_recovery()?;
     let WithTurnExtensionData {
         request: thread_settings,
         turn_extension_init,
@@ -431,7 +395,6 @@ pub(super) async fn handle_recovery(
         submission_id,
         TurnStartKind::Recovery,
         /*expected_previous_turn_id*/ None,
-        /*realtime_handoff_id*/ None,
     )
     .await;
     if let Ok(TurnInputSubmission::Started { turn_id, .. }) = &result {
@@ -440,10 +403,7 @@ pub(super) async fn handle_recovery(
     result
 }
 
-fn user_input_metadata(
-    request: &mut TurnInputRequest,
-    realtime_handoff_id: Option<uuid::Uuid>,
-) -> UserInputMetadata {
+fn user_input_metadata(request: &mut TurnInputRequest) -> UserInputMetadata {
     const DICTATION_KEY: &str = "codex_app_used_dictation";
     // Capture provenance on this input before applying mutable turn metadata.
     let metadata = &mut request.responsesapi_client_metadata;
@@ -459,7 +419,6 @@ fn user_input_metadata(
         used_dictation: patch.or(replacement).and_then(|value| value.parse().ok()),
         origin: UserInputOrigin::from_turn_trigger(request.start.turn_trigger.as_deref()),
         response_item_uuid: request.user_item_uuid,
-        realtime_handoff_id,
         extension_data: request.user_input_extension_data.clone(),
         ..Default::default()
     }
@@ -469,7 +428,6 @@ pub(super) async fn start_or_steer(
     session: &Arc<Session>,
     request: WithTurnExtensionData<TurnInputRequest>,
     submission_id: String,
-    realtime_handoff_id: Option<uuid::Uuid>,
 ) -> CodexResult<TurnInputSubmission> {
     if matches!(
         request.request.input,
@@ -481,7 +439,7 @@ pub(super) async fn start_or_steer(
         mut request,
         turn_extension_init,
     } = request;
-    let input_metadata = user_input_metadata(&mut request, realtime_handoff_id);
+    let input_metadata = user_input_metadata(&mut request);
     let TurnInputRequest {
         mut input,
         thread_settings,
@@ -607,13 +565,12 @@ async fn start_if_idle(
     submission_id: String,
     kind: TurnStartKind,
     expected_previous_turn_id: Option<String>,
-    realtime_handoff_id: Option<uuid::Uuid>,
 ) -> CodexResult<TurnInputSubmission> {
     let WithTurnExtensionData {
         mut request,
         turn_extension_init,
     } = request;
-    let input_metadata = user_input_metadata(&mut request, realtime_handoff_id);
+    let input_metadata = user_input_metadata(&mut request);
     let TurnInputRequest {
         mut input,
         thread_settings,
@@ -790,13 +747,12 @@ async fn steer(
     request: WithTurnExtensionData<TurnInputRequest>,
     expected_turn_id: String,
     submission_id: String,
-    realtime_handoff_id: Option<uuid::Uuid>,
 ) -> CodexResult<TurnInputSubmission> {
     let WithTurnExtensionData {
         mut request,
         turn_extension_init,
     } = request;
-    let input_metadata = user_input_metadata(&mut request, realtime_handoff_id);
+    let input_metadata = user_input_metadata(&mut request);
     let TurnInputRequest {
         mut input,
         thread_settings,
@@ -891,7 +847,7 @@ impl Session {
         }
     }
 
-    /// Called under the active-turn lock when registering a task (or a realtime transcript turn).
+    /// Called under the active-turn lock when registering a task.
     pub(crate) async fn record_started_turn(
         &self,
         turn_id: &str,
@@ -1131,8 +1087,6 @@ impl Session {
                 .await
             }
         };
-        self.bind_realtime_handoffs_to_turn(std::slice::from_ref(&input), active_turn_id)
-            .await;
         self.input_queue
             .extend_pending_input_and_notify_for_turn_state(
                 active_turn.turn_state.as_ref(),

@@ -1121,9 +1121,6 @@
             "in_app_updates": {
               "type": "boolean"
             },
-            "in_app_voice": {
-              "type": "boolean"
-            },
             "incremental_exec_tools": {
               "type": "boolean"
             },
@@ -1253,16 +1250,7 @@
             "psp": {
               "type": "boolean"
             },
-            "realtime_conversation": {
-              "type": "boolean"
-            },
-            "realtime_frames_local": {
-              "type": "boolean"
-            },
             "reasoning_effort_override": {
-              "type": "boolean"
-            },
-            "recommended_plugins": {
               "type": "boolean"
             },
             "remote_compaction_v2": {
@@ -1410,9 +1398,6 @@
               "type": "boolean"
             },
             "tool_search_always_defer_mcp_tools": {
-              "type": "boolean"
-            },
-            "tool_suggest": {
               "type": "boolean"
             },
             "transcript_v2": {
@@ -3170,24 +3155,6 @@
       ],
       "type": "string"
     },
-    "MicrophoneChannels": {
-      "anyOf": [
-        {
-          "format": "uint16",
-          "minimum": 1.0,
-          "type": "integer"
-        },
-        {
-          "items": {
-            "format": "uint16",
-            "minimum": 1.0,
-            "type": "integer"
-          },
-          "type": "array"
-        }
-      ],
-      "description": "Selected microphone inputs. Scalars preserve existing single-channel configuration."
-    },
     "ModelAvailabilityNuxConfig": {
       "additionalProperties": {
         "format": "uint32",
@@ -4587,106 +4554,6 @@
       },
       "type": "object"
     },
-    "RealtimeAudioToml": {
-      "additionalProperties": false,
-      "properties": {
-        "microphone": {
-          "type": "string"
-        },
-        "microphone_channel": {
-          "allOf": [
-            {
-              "$ref": "#/definitions/MicrophoneChannels"
-            }
-          ],
-          "description": "One-based microphone channels to mix; unset mixes all input channels."
-        },
-        "speaker": {
-          "type": "string"
-        }
-      },
-      "type": "object"
-    },
-    "RealtimeConversationVersion": {
-      "enum": [
-        "v1",
-        "v2",
-        "v3"
-      ],
-      "type": "string"
-    },
-    "RealtimeToml": {
-      "additionalProperties": false,
-      "properties": {
-        "transport": {
-          "$ref": "#/definitions/RealtimeTransport"
-        },
-        "type": {
-          "$ref": "#/definitions/RealtimeWsMode"
-        },
-        "version": {
-          "$ref": "#/definitions/RealtimeConversationVersion"
-        },
-        "voice": {
-          "$ref": "#/definitions/RealtimeVoice"
-        }
-      },
-      "type": "object"
-    },
-    "RealtimeTransport": {
-      "enum": [
-        "webrtc",
-        "websocket"
-      ],
-      "type": "string"
-    },
-    "RealtimeVoice": {
-      "enum": [
-        "alloy",
-        "arbor",
-        "ash",
-        "aube",
-        "ballad",
-        "breeze",
-        "bubbie",
-        "cedar",
-        "coral",
-        "cove",
-        "echo",
-        "ember",
-        "haetsal",
-        "hanul",
-        "himari",
-        "juniper",
-        "leher",
-        "maple",
-        "marin",
-        "miko",
-        "neer",
-        "porto",
-        "rindo",
-        "rio",
-        "rivage",
-        "sage",
-        "selva",
-        "shimmer",
-        "sol",
-        "sonna",
-        "spruce",
-        "tinta",
-        "vale",
-        "verse",
-        "viola"
-      ],
-      "type": "string"
-    },
-    "RealtimeWsMode": {
-      "enum": [
-        "conversational",
-        "transcription"
-      ],
-      "type": "string"
-    },
     "ReasoningEffort": {
       "description": "A non-empty reasoning effort value advertised by the model.",
       "minLength": 1,
@@ -5284,65 +5151,6 @@
       },
       "type": "object"
     },
-    "ToolSuggestConfig": {
-      "additionalProperties": false,
-      "properties": {
-        "disabled_tools": {
-          "default": [],
-          "items": {
-            "$ref": "#/definitions/ToolSuggestDisabledTool"
-          },
-          "type": "array"
-        },
-        "discoverables": {
-          "default": [],
-          "items": {
-            "$ref": "#/definitions/ToolSuggestDiscoverable"
-          },
-          "type": "array"
-        }
-      },
-      "type": "object"
-    },
-    "ToolSuggestDisabledTool": {
-      "additionalProperties": false,
-      "properties": {
-        "id": {
-          "type": "string"
-        },
-        "type": {
-          "$ref": "#/definitions/ToolSuggestDiscoverableType"
-        }
-      },
-      "required": [
-        "id",
-        "type"
-      ],
-      "type": "object"
-    },
-    "ToolSuggestDiscoverable": {
-      "additionalProperties": false,
-      "properties": {
-        "id": {
-          "type": "string"
-        },
-        "type": {
-          "$ref": "#/definitions/ToolSuggestDiscoverableType"
-        }
-      },
-      "required": [
-        "id",
-        "type"
-      ],
-      "type": "object"
-    },
-    "ToolSuggestDiscoverableType": {
-      "enum": [
-        "connector",
-        "plugin"
-      ],
-      "type": "string"
-    },
     "ToolsToml": {
       "additionalProperties": false,
       "properties": {
@@ -5519,9 +5327,7 @@
               "open_presets": null,
               "previous_permission_mode": null,
               "prompt_stack_back": null,
-              "skip_question": null,
-              "toggle_voice": null,
-              "toggle_voice_mute": null
+              "skip_question": null
             },
             "composer": {
               "history_search_next": null,
@@ -6131,22 +5937,6 @@
             }
           ],
           "description": "Skip the focused question."
-        },
-        "toggle_voice": {
-          "allOf": [
-            {
-              "$ref": "#/definitions/KeybindingsSpec"
-            }
-          ],
-          "description": "Start or stop a voice conversation."
-        },
-        "toggle_voice_mute": {
-          "allOf": [
-            {
-              "$ref": "#/definitions/KeybindingsSpec"
-            }
-          ],
-          "description": "Toggle the microphone in an active voice conversation."
         }
       },
       "type": "object"
@@ -6732,9 +6522,7 @@
             "open_presets": null,
             "previous_permission_mode": null,
             "prompt_stack_back": null,
-            "skip_question": null,
-            "toggle_voice": null,
-            "toggle_voice_mute": null
+            "skip_question": null
           }
         },
         "composer": {
@@ -7951,15 +7739,6 @@
       "description": "Optional product SKU forwarded on host-owned Codex Apps MCP requests.",
       "type": "string"
     },
-    "audio": {
-      "allOf": [
-        {
-          "$ref": "#/definitions/RealtimeAudioToml"
-        }
-      ],
-      "default": null,
-      "description": "Machine-local realtime audio device preferences used by realtime voice."
-    },
     "auto_review": {
       "allOf": [
         {
@@ -8043,30 +7822,6 @@
     },
     "experimental_compact_prompt_file": {
       "$ref": "#/definitions/AbsolutePathBuf"
-    },
-    "experimental_realtime_start_instructions": {
-      "description": "Experimental / do not use. Replaces the built-in realtime start instructions inserted into developer messages when realtime becomes active.",
-      "type": "string"
-    },
-    "experimental_realtime_webrtc_call_base_url": {
-      "description": "Experimental / do not use. Overrides only the WebRTC realtime call creation base URL. This is separate from `experimental_realtime_ws_base_url` because WebRTC call creation is HTTP, while sideband control is websocket.",
-      "type": "string"
-    },
-    "experimental_realtime_ws_backend_prompt": {
-      "description": "Experimental / do not use. Overrides only the realtime conversation websocket transport instructions (the `Op::RealtimeConversation` `/ws` session.update instructions) without changing normal prompts.",
-      "type": "string"
-    },
-    "experimental_realtime_ws_base_url": {
-      "description": "Experimental / do not use. Overrides only the realtime conversation websocket transport base URL (the `Op::RealtimeConversation` `/v1/realtime` connection) without changing normal provider HTTP requests.",
-      "type": "string"
-    },
-    "experimental_realtime_ws_model": {
-      "description": "Experimental / do not use. Selects the realtime websocket model/snapshot used for the `Op::RealtimeConversation` connection.",
-      "type": "string"
-    },
-    "experimental_realtime_ws_startup_context": {
-      "description": "Experimental / do not use. Replaces the synthesized realtime startup context appended to websocket session instructions. An empty string disables startup context injection entirely.",
-      "type": "string"
     },
     "experimental_thread_store": {
       "allOf": [
@@ -8409,9 +8164,6 @@
         "in_app_updates": {
           "type": "boolean"
         },
-        "in_app_voice": {
-          "type": "boolean"
-        },
         "incremental_exec_tools": {
           "type": "boolean"
         },
@@ -8541,16 +8293,7 @@
         "psp": {
           "type": "boolean"
         },
-        "realtime_conversation": {
-          "type": "boolean"
-        },
-        "realtime_frames_local": {
-          "type": "boolean"
-        },
         "reasoning_effort_override": {
-          "type": "boolean"
-        },
-        "recommended_plugins": {
           "type": "boolean"
         },
         "remote_compaction_v2": {
@@ -8698,9 +8441,6 @@
           "type": "boolean"
         },
         "tool_search_always_defer_mcp_tools": {
-          "type": "boolean"
-        },
-        "tool_suggest": {
           "type": "boolean"
         },
         "transcript_v2": {
@@ -9147,15 +8887,6 @@
       },
       "type": "object"
     },
-    "realtime": {
-      "allOf": [
-        {
-          "$ref": "#/definitions/RealtimeToml"
-        }
-      ],
-      "default": null,
-      "description": "Experimental / do not use. Realtime websocket session selection. `version` controls v1/v2 and `type` controls conversational/transcription."
-    },
     "responses": {
       "allOf": [
         {
@@ -9254,14 +8985,6 @@
       "format": "uint",
       "minimum": 0.0,
       "type": "integer"
-    },
-    "tool_suggest": {
-      "allOf": [
-        {
-          "$ref": "#/definitions/ToolSuggestConfig"
-        }
-      ],
-      "description": "Additional discoverable tools that can be suggested for installation."
     },
     "tools": {
       "allOf": [

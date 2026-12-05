@@ -21,6 +21,7 @@ use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::SubAgentSource;
+use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::user_input::UserInput;
 use codex_tools::JsonToolOutput;
 use codex_tools::ToolCall;
@@ -30,6 +31,7 @@ use codex_tools::ToolName;
 use codex_tools::ToolOutput;
 use codex_tools::ToolSpec;
 use core_test_support::responses;
+use core_test_support::submit_thread_settings;
 use core_test_support::test_codex::test_codex;
 use core_test_support::wait_for_event;
 use pretty_assertions::assert_eq;
@@ -508,11 +510,7 @@ async fn spawned_child_has_independent_timing_and_parent_wait_is_tools(
             })
             .await?;
         // The response fences the submission queue before the tool can finish.
-        child.submit(Op::RealtimeConversationListVoices).await?;
-        wait_for_event(&child, |event| {
-            matches!(event, EventMsg::RealtimeConversationListVoicesResponse(_))
-        })
-        .await;
+        submit_thread_settings(&child, ThreadSettingsOverrides::default()).await?;
     }
     wait_for_event(&test.codex, |event| matches!(event,
         EventMsg::ItemStarted(event) if matches!(&event.item, codex_protocol::items::TurnItem::CollabAgentToolCall(item) if item.id == "wait-worker")
