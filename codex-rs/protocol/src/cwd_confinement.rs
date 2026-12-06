@@ -30,6 +30,20 @@ const TOOLCHAIN_READ_ROOTS: &[&str] = &["/Library/Developer", "/opt/homebrew", "
 #[cfg(not(target_os = "macos"))]
 const TOOLCHAIN_READ_ROOTS: &[&str] = &[];
 
+/// Where Linux keeps the resolver configuration that `/etc/resolv.conf` points to. The
+/// sandbox shows `/etc` but not `/run`, so without these a command that is allowed the
+/// network still cannot look up a name. Addresses of name servers only; no user data.
+#[cfg(target_os = "linux")]
+const RESOLVER_READ_ROOTS: &[&str] = &[
+    "/run/systemd/resolve",
+    "/run/NetworkManager",
+    "/run/resolvconf",
+    "/run/dnsmasq",
+    "/var/run/systemd/resolve",
+];
+#[cfg(not(target_os = "linux"))]
+const RESOLVER_READ_ROOTS: &[&str] = &[];
+
 static ACTIVE: OnceLock<CwdConfinement> = OnceLock::new();
 
 /// `Some` once parent folders are gated; holds what the user agreed to load.
@@ -149,6 +163,7 @@ impl CwdConfinement {
             entries.extend(
                 TOOLCHAIN_READ_ROOTS
                     .iter()
+                    .chain(RESOLVER_READ_ROOTS)
                     .filter_map(|path| AbsolutePathBuf::from_absolute_path(path).ok())
                     .filter(|path| path.as_path().exists())
                     .chain(self.runtime_read_roots.iter().cloned())

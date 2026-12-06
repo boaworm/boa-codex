@@ -75,9 +75,20 @@ pub(crate) fn remember(
     environment_id: &str,
     permissions: &AdditionalPermissionProfile,
 ) {
-    // The network is approved command by command, never for the session.
+    // The network is approved command by command, never for the session, and neither are
+    // the ssh login files that go with it.
+    let ssh_login = crate::tools::network_gate::ssh_login_grants();
+    let file_system = permissions.file_system.clone().and_then(|mut file_system| {
+        if let Some(ssh_login) = &ssh_login {
+            file_system
+                .entries
+                .retain(|entry| !ssh_login.entries.contains(entry));
+        }
+        (!file_system.entries.is_empty()).then_some(file_system)
+    });
     let permissions = AdditionalPermissionProfile {
         network: None,
+        file_system,
         ..permissions.clone()
     };
     if cwd_confinement::active().is_some() && permissions.file_system.is_some() {

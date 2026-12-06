@@ -6,9 +6,11 @@
 //! misses simply fails to connect and the model has to ask for the network.
 
 use codex_protocol::models::AdditionalPermissionProfile;
+use codex_protocol::models::FileSystemPermissions;
 use codex_protocol::models::NetworkPermissions;
 use codex_shell_command::bash::extract_bash_command;
 use codex_shell_command::bash::parse_shell_lc_plain_commands;
+use codex_utils_absolute_path::AbsolutePathBuf;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -26,14 +28,63 @@ impl NetworkGate {
     pub(crate) fn reason(&self) -> String {
         format!("Needs network access: {}", self.label)
     }
+
+    /// Whether the command may log in over ssh.
+    fn uses_ssh(&self) -> bool {
+        self.label
+            .split_whitespace()
+            .next()
+            .is_some_and(|program| SSH_PROGRAMS.contains(&program))
+    }
+}
+
+/// Programs that can log in over ssh.
+const SSH_PROGRAMS: &[&str] = &["git", "ssh", "scp", "sftp", "rsync"];
+
+/// What a command that logs in over ssh may read besides the network: the user's ssh
+/// config and known hosts, and the socket of the ssh-agent, which signs the login without
+/// handing over the key. Never `~/.ssh` as a whole: the private keys are there.
+pub(crate) fn ssh_login_grants() -> Option<FileSystemPermissions> {
+    if !cfg!(unix) {
+        return None;
+    }
+    let existing = |path: std::path::PathBuf| {
+        path.exists()
+            .then(|| AbsolutePathBuf::from_absolute_path(path).ok())
+            .flatten()
+    };
+    let reads: Vec<AbsolutePathBuf> = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .map(|home| {
+            ["config", "known_hosts", "known_hosts2"]
+                .iter()
+                .filter_map(|name| existing(home.join(".ssh").join(name)))
+                .collect()
+        })
+        .unwrap_or_default();
+    // Connecting to a socket takes write access to it.
+    let writes: Vec<AbsolutePathBuf> = std::env::var_os("SSH_AUTH_SOCK")
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .and_then(existing)
+        .into_iter()
+        .collect();
+    if reads.is_empty() && writes.is_empty() {
+        return None;
+    }
+    Some(FileSystemPermissions::from_read_write_roots(
+        Some(reads),
+        Some(writes),
+    ))
 }
 
 /// The permission an approved network command runs with.
-pub(crate) fn network_permission() -> AdditionalPermissionProfile {
+pub(crate) fn network_permission(gate: &NetworkGate) -> AdditionalPermissionProfile {
     AdditionalPermissionProfile {
         network: Some(NetworkPermissions {
             enabled: Some(true),
         }),
+        file_system: gate.uses_ssh().then(ssh_login_grants).flatten(),
         ..Default::default()
     }
 }

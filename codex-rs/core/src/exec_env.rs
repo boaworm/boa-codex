@@ -49,6 +49,32 @@ pub(crate) fn inject_session_env(env: &mut HashMap<String, String>, session_id: 
     );
 }
 
+/// boa-codex: on Linux the sandbox runs commands in a user namespace, where files owned by
+/// root look like they belong to nobody, and ssh refuses a system config it does not think
+/// root owns ("Bad owner or permissions on /etc/ssh/ssh_config.d/..."). Point git's ssh at
+/// the user's own config instead, unless the user chose a command already.
+pub(crate) fn inject_confined_ssh_env(env: &mut HashMap<String, String>) {
+    if !cfg!(target_os = "linux")
+        || codex_protocol::cwd_confinement::active().is_none()
+        || env.contains_key("GIT_SSH_COMMAND")
+        || env.contains_key("GIT_SSH")
+    {
+        return;
+    }
+    let config = env
+        .get("HOME")
+        .map(|home| std::path::Path::new(home).join(".ssh/config"))
+        .filter(|path| path.is_file());
+    let config = config.map_or_else(
+        || "/dev/null".to_string(),
+        |path| path.to_string_lossy().into_owned(),
+    );
+    env.insert(
+        "GIT_SSH_COMMAND".to_string(),
+        format!("ssh -F '{}'", config.replace('\'', "'\\''")),
+    );
+}
+
 /// Injects the selected named permission profile into a shell tool's environment.
 ///
 /// This is applied after the shell environment policy so the runtime-selected

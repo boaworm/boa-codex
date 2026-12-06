@@ -333,10 +333,10 @@ impl<'a> ParsedExecCommand<'a> {
             && !matches!(approval_policy, AskForApproval::Never))
         .then(|| network_gate::classify(&resolved_command.command))
         .flatten();
-        if network_gate.is_some() {
+        if let Some(gate) = &network_gate {
             permissions.additional_permissions = merge_permission_profiles(
                 permissions.additional_permissions.as_ref(),
-                Some(&network_gate::network_permission()),
+                Some(&network_gate::network_permission(gate)),
             );
         }
 
