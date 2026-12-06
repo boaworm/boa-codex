@@ -133,6 +133,13 @@ impl CwdConfinement {
         })
     }
 
+    /// A temporary directory commands can write to: `tmp` in the launch directory. The
+    /// system's own (`/tmp`, `$TMPDIR`) is outside the confinement, and compilers and
+    /// linkers need somewhere to put their scratch files.
+    pub fn scratch_dir(&self) -> Option<std::path::PathBuf> {
+        self.roots.first().map(|root| root.as_path().join("tmp"))
+    }
+
     /// Narrows `profile` to this confinement. Applying it twice is harmless.
     ///
     /// `workspace_roots` binds symbolic `:workspace_roots` entries; `None` means

@@ -72,11 +72,11 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
   `/`, the TUI asks about each `AGENTS.override.md` / `AGENTS.md` and `.codex/` it
   finds, at startup and again on `/clear` or `/new`. Symlinked ones are ignored.
   `codex exec` and `codex app-server` never ask and do not load them.
-- **Its own version.** The header and `codex --version` show `Boa-Codex (v12, 2026-12-06)`
-  instead of the upstream version: the number of commits in the checkout and the date of
-  the latest one, worked out when Codex is built (`codex-rs/tui/build.rs`). The same source
-  always gives the same label. Building from a tarball without git shows `dev`; set
-  `BOA_BUILD_NUMBER` and `BOA_BUILD_DATE` to give it a label. The crate version
+- **Its own version.** The header and `codex --version` show `Boa-Codex (v16, 2026-12-06)`
+  instead of the upstream version: the number in the file `BOA_BUILD_NUMBER` at the top of
+  the repository, which is raised by one in every commit, and the date of the latest
+  commit (`codex-rs/tui/build.rs`). The same source always gives the same label. Without
+  the file the label is `dev`; set `BOA_BUILD_NUMBER` and `BOA_BUILD_DATE` to override. The crate version
   (`0.173.0`) is still what Codex reports to servers and writes into session files.
 - **No OpenAI account:** sign-in / onboarding and the account and cloud CLI commands
   are removed.

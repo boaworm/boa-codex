@@ -75,6 +75,18 @@ pub(crate) fn inject_confined_ssh_env(env: &mut HashMap<String, String>) {
     );
 }
 
+/// boa-codex: confined commands cannot write to `/tmp` or the user's `$TMPDIR`, so a build
+/// that links (`cc` writes scratch files there) fails with "Read-only file system". Give
+/// them `tmp` in the launch directory instead.
+pub(crate) fn inject_confined_tmpdir(env: &mut HashMap<String, String>) {
+    let Some(dir) = codex_protocol::cwd_confinement::active().and_then(|c| c.scratch_dir()) else {
+        return;
+    };
+    if std::fs::create_dir_all(&dir).is_ok() {
+        env.insert("TMPDIR".to_string(), dir.to_string_lossy().into_owned());
+    }
+}
+
 /// Injects the selected named permission profile into a shell tool's environment.
 ///
 /// This is applied after the shell environment policy so the runtime-selected
