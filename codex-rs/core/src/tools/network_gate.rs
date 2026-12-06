@@ -1,0 +1,277 @@
+//! boa-codex: commands that need the network are asked about, one command at a
+//! time. Confined commands have no network of their own (see
+//! `codex_protocol::cwd_confinement`); an approved command gets it for that run.
+//!
+//! Recognising a command by name is a courtesy, not the lock: anything this
+//! misses simply fails to connect and the model has to ask for the network.
+
+use codex_protocol::models::AdditionalPermissionProfile;
+use codex_protocol::models::NetworkPermissions;
+use codex_shell_command::bash::extract_bash_command;
+use codex_shell_command::bash::parse_shell_lc_plain_commands;
+use std::collections::HashMap;
+use std::path::Path;
+
+/// Why a command needs the network, and how often the user must say yes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct NetworkGate {
+    /// What the prompt calls the command, such as `git push`.
+    pub(crate) label: String,
+    /// True for commands that change a remote or pull its changes in: the user
+    /// is asked every time and cannot answer "yes, always".
+    pub(crate) every_time: bool,
+}
+
+impl NetworkGate {
+    pub(crate) fn reason(&self) -> String {
+        format!("Needs network access: {}", self.label)
+    }
+}
+
+/// The permission an approved network command runs with.
+pub(crate) fn network_permission() -> AdditionalPermissionProfile {
+    AdditionalPermissionProfile {
+        network: Some(NetworkPermissions {
+            enabled: Some(true),
+        }),
+        ..Default::default()
+    }
+}
+
+/// Programs that use the network whatever they are asked to do.
+const ALWAYS_ONLINE: &[&str] = &[
+    "curl", "wget", "ssh", "scp", "sftp", "rsync", "nc", "ncat", "telnet", "ftp", "ping", "dig",
+    "nslookup", "host", "gh", "npx", "bunx", "pnpx", "pipx", "uvx",
+];
+
+/// Programs that only use the network for some subcommands.
+const ONLINE_SUBCOMMANDS: &[(&str, &[&str])] = &[
+    (
+        "npm",
+        &[
+            "install", "i", "ci", "add", "update", "up", "upgrade", "publish", "audit", "outdated",
+            "view", "info", "search", "create", "login", "exec", "x",
+        ],
+    ),
+    (
+        "pnpm",
+        &[
+            "install", "i", "add", "update", "up", "upgrade", "publish", "audit", "outdated",
+            "view", "info", "search", "create", "dlx", "fetch", "login",
+        ],
+    ),
+    (
+        "yarn",
+        &[
+            "install", "add", "up", "upgrade", "publish", "audit", "outdated", "info", "create",
+            "dlx", "login",
+        ],
+    ),
+    (
+        "bun",
+        &[
+            "install", "i", "add", "update", "upgrade", "publish", "outdated", "create", "x",
+        ],
+    ),
+    ("pip", &["install", "download", "index", "search"]),
+    (
+        "uv",
+        &["sync", "add", "lock", "pip", "tool", "python", "run"],
+    ),
+    (
+        "cargo",
+        &[
+            "install", "fetch", "update", "add", "search", "publish", "login", "info",
+        ],
+    ),
+    ("go", &["get", "install", "mod"]),
+    ("docker", &["pull", "push", "login", "search"]),
+    ("podman", &["pull", "push", "login", "search"]),
+    ("gem", &["install", "update", "fetch", "push", "search"]),
+    ("bundle", &["install", "update", "outdated"]),
+    (
+        "composer",
+        &["install", "update", "require", "create-project"],
+    ),
+];
+
+/// Git subcommands that change a remote or merge its changes in.
+const GIT_EVERY_TIME: &[&str] = &["push", "pull"];
+
+/// Other git subcommands that talk to a remote.
+const GIT_ONLINE: &[&str] = &["fetch", "ls-remote", "clone", "submodule", "lfs"];
+
+/// Programs that run another program, which is the one that counts.
+const WRAPPERS: &[&str] = &[
+    "env", "sudo", "command", "time", "nohup", "exec", "nice", "builtin",
+];
+
+/// The gate for `command`: the strictest one among the programs it runs.
+pub(crate) fn classify(command: &[String]) -> Option<NetworkGate> {
+    let mut found: Option<NetworkGate> = None;
+    for simple in simple_commands(command) {
+        let Some(gate) = gate_for(&simple, 0) else {
+            continue;
+        };
+        if gate.every_time {
+            return Some(gate);
+        }
+        found.get_or_insert(gate);
+    }
+    found
+}
+
+fn simple_commands(command: &[String]) -> Vec<Vec<String>> {
+    if let Some(commands) = parse_shell_lc_plain_commands(command) {
+        return commands;
+    }
+    match extract_bash_command(command) {
+        Some((_, script)) => rough_split(script),
+        None => rough_split(&command.join(" ")),
+    }
+}
+
+/// Splits a script that could not be parsed into words per command. It can
+/// over-match (a quoted `git push` in an `echo`), which only costs a prompt.
+fn rough_split(script: &str) -> Vec<Vec<String>> {
+    script
+        .split([';', '&', '|', '(', ')', '{', '}', '`', '\n', '<', '>'])
+        .map(|part| {
+            part.split_whitespace()
+                .map(|word| word.trim_matches(['\'', '"', '$']).to_string())
+                .filter(|word| !word.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .filter(|words| !words.is_empty())
+        .collect()
+}
+
+fn is_assignment(word: &str) -> bool {
+    word.split_once('=').is_some_and(|(name, _)| {
+        !name.is_empty()
+            && !name.starts_with(|c: char| c.is_ascii_digit())
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
+}
+
+fn gate_for(words: &[String], depth: usize) -> Option<NetworkGate> {
+    let mut words = words;
+    // Leading `VAR=value` words and wrapper programs (and their options).
+    loop {
+        let (first, rest) = words.split_first()?;
+        if is_assignment(first) {
+            words = rest;
+        } else if WRAPPERS.contains(&program_name(first)) {
+            words = rest;
+            while let Some((word, rest)) = words.split_first() {
+                if word.starts_with('-') || is_assignment(word) {
+                    words = rest;
+                } else {
+                    break;
+                }
+            }
+        } else {
+            break;
+        }
+    }
+    let (program, args) = words.split_first()?;
+    let program = program_name(program);
+    // `python -m pip install ...` is `pip install ...`.
+    if program.starts_with("python")
+        && let [flag, module, rest @ ..] = args
+        && flag == "-m"
+        && matches!(module.as_str(), "pip" | "pip3")
+    {
+        return subcommand_gate("pip", rest);
+    }
+    match program {
+        "git" => git_gate(args, depth),
+        "yarn" if first_word(args).is_none() => Some(standard("yarn")),
+        _ if ALWAYS_ONLINE.contains(&program) => Some(standard(program)),
+        "pip3" => subcommand_gate("pip", args),
+        _ => subcommand_gate(program, args),
+    }
+}
+
+fn subcommand_gate(program: &str, args: &[String]) -> Option<NetworkGate> {
+    let (_, subcommands) = ONLINE_SUBCOMMANDS
+        .iter()
+        .find(|(name, _)| *name == program)?;
+    let subcommand = first_word(args)?;
+    subcommands
+        .contains(&subcommand)
+        .then(|| standard(&format!("{program} {subcommand}")))
+}
+
+fn git_gate(args: &[String], depth: usize) -> Option<NetworkGate> {
+    let mut aliases: HashMap<&str, &str> = HashMap::new();
+    let mut args = args.iter();
+    let mut subcommand = None;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-c" => {
+                if let Some((name, value)) = args.next().and_then(|pair| pair.split_once('='))
+                    && let Some(name) = name.strip_prefix("alias.")
+                {
+                    aliases.insert(name, value);
+                }
+            }
+            "-C" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env"
+            | "--super-prefix" | "--exec-path" => {
+                args.next();
+            }
+            other if other.starts_with('-') => {}
+            other => {
+                subcommand = Some((other, args.by_ref().cloned().collect::<Vec<_>>()));
+                break;
+            }
+        }
+    }
+    let (mut name, rest) = subcommand?;
+    // `git -c alias.x=push x`: judge what the alias runs.
+    if let Some(&value) = aliases.get(name)
+        && depth < 4
+    {
+        if let Some(script) = value.strip_prefix('!') {
+            return rough_split(script)
+                .iter()
+                .find_map(|words| gate_for(words, depth + 1));
+        }
+        name = value.split_whitespace().next()?;
+    }
+    if GIT_EVERY_TIME.contains(&name) {
+        Some(NetworkGate {
+            label: format!("git {name}"),
+            every_time: true,
+        })
+    } else if GIT_ONLINE.contains(&name) || (name == "remote" && rest.iter().any(|a| a == "update"))
+    {
+        Some(standard(&format!("git {name}")))
+    } else {
+        None
+    }
+}
+
+fn standard(label: &str) -> NetworkGate {
+    NetworkGate {
+        label: label.to_string(),
+        every_time: false,
+    }
+}
+
+fn first_word(args: &[String]) -> Option<&str> {
+    args.iter()
+        .map(String::as_str)
+        .find(|arg| !arg.starts_with('-'))
+}
+
+fn program_name(program: &str) -> &str {
+    Path::new(program)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(program)
+}
+
+#[cfg(test)]
+#[path = "network_gate_tests.rs"]
+mod tests;

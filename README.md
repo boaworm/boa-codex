@@ -41,6 +41,17 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
   reads) and `--enable allow_outside_writes` (reads and writes; upstream sandbox
   and approval behaviour) are off by default; a project's `.codex/config.toml`
   cannot set them. MCP servers, hooks and your own `!` commands are not confined.
+- **Commands have no network until you say so.** Model-driven commands run without
+  network access, whatever the profile (or `--yolo`) says. A command Codex recognises as
+  needing it (`curl`, `wget`, `ssh`, `gh`, `npx`, `npm`/`pnpm`/`yarn` install and similar,
+  `pip install`, `cargo fetch`, `git fetch`/`clone`/`ls-remote`, ...) asks first: no, yes
+  once, or yes always, where always means that command (program and subcommand) until
+  `/clear` or restart. `git push` and `git pull` always ask and cannot be remembered, also
+  when run through an alias or with `-c alias.x=push`. Local git (`commit`, `branch`,
+  `reset`, ...) is not asked about. Recognition is by name: a script that pushes or a
+  program Codex does not know simply fails to connect, and the model has to ask. `codex exec`
+  and other non-interactive clients cannot answer the push/pull question, so it is denied.
+  `--enable allow_outside_writes` lifts all of this.
 - **Parent folders are only loaded if you agree.** Codex itself reads `AGENTS.md`
   and `.codex/` at session start. Those in the launch directory and in
   `~/.codex` load as before. For every folder above the launch directory, up to

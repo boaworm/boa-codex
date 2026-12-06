@@ -84,3 +84,15 @@ fn applying_twice_changes_nothing() {
 
     assert_eq!(confinement(false).apply(&once, None), once);
 }
+
+#[test]
+fn network_is_off_whatever_the_profile_allowed() {
+    for profile in [
+        PermissionProfile::Disabled,
+        PermissionProfile::workspace_write(),
+    ] {
+        let confined = confinement(false).apply(&profile, None);
+
+        assert!(!confined.network_sandbox_policy().is_enabled());
+    }
+}

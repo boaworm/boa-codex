@@ -874,6 +874,7 @@ mod tests {
             },
             justification: None,
             prefix_rule: None,
+            network_gate: None,
             tty: false,
             yield_time_ms: 10_000,
             max_output_tokens: None,

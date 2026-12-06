@@ -75,10 +75,15 @@ pub(crate) fn remember(
     environment_id: &str,
     permissions: &AdditionalPermissionProfile,
 ) {
-    if cwd_confinement::active().is_some() {
+    // The network is approved command by command, never for the session.
+    let permissions = AdditionalPermissionProfile {
+        network: None,
+        ..permissions.clone()
+    };
+    if cwd_confinement::active().is_some() && permissions.file_system.is_some() {
         session
             .services
-            .record_granted_permissions(environment_id, permissions.clone());
+            .record_granted_permissions(environment_id, permissions);
     }
 }
 

@@ -21,13 +21,18 @@ use crate::tools::handlers::normalize_and_validate_additional_permissions;
 use crate::tools::handlers::parse_arguments;
 use crate::tools::handlers::parse_arguments_with_base_path;
 use crate::tools::handlers::resolve_sandbox_permissions;
+use crate::tools::network_gate;
+use crate::tools::network_gate::NetworkGate;
 use crate::tools::sandboxing::ApprovalAction;
 use crate::tools::sandboxing::ExecApprovalRequirement;
 use crate::windows_sandbox::windows_sandbox_level_for_legacy_checks;
 use codex_features::Feature;
+use codex_protocol::cwd_confinement;
+use codex_protocol::protocol::AskForApproval;
 use codex_sandboxing::SandboxManager;
 use codex_sandboxing::SandboxType;
 use codex_sandboxing::SandboxablePreference;
+use codex_sandboxing::policy_transforms::merge_permission_profiles;
 use codex_shell_command::is_dangerous_command::DangerousCommandPlatform;
 use codex_shell_command::shell_detect::detect_shell_type;
 use codex_utils_absolute_path::AbsolutePathBuf;
@@ -53,6 +58,8 @@ pub(crate) struct PreparedExecCommand {
     pub(crate) permissions: EffectiveAdditionalPermissions,
     pub(crate) justification: Option<String>,
     pub(crate) prefix_rule: Option<Vec<String>>,
+    /// boa-codex: set when the command needs the network, which it runs with once approved.
+    pub(crate) network_gate: Option<NetworkGate>,
     pub(crate) tty: bool,
     pub(crate) yield_time_ms: u64,
     pub(crate) max_output_tokens: Option<usize>,
@@ -75,7 +82,7 @@ impl PreparedExecCommand {
             Some("windows") | Some(_) => DangerousCommandPlatform::Windows,
             None => DangerousCommandPlatform::host(),
         };
-        session
+        let requirement = session
             .services
             .exec_policy
             .create_exec_approval_requirement_for_shell(
@@ -99,7 +106,23 @@ impl PreparedExecCommand {
                 configured_shell,
                 command_platform,
             )
-            .await
+            .await;
+        // boa-codex: a command that needs the network always waits for the user,
+        // whatever the rules say; the only exception is a command they forbid.
+        match &self.network_gate {
+            Some(gate) if !matches!(requirement, ExecApprovalRequirement::Forbidden { .. }) => {
+                let reason = Some(gate.reason());
+                if gate.every_time {
+                    ExecApprovalRequirement::NeedsHumanApproval { reason }
+                } else {
+                    ExecApprovalRequirement::NeedsApproval {
+                        reason,
+                        proposed_execpolicy_amendment: None,
+                    }
+                }
+            }
+            _ => requirement,
+        }
     }
 
     pub(crate) fn approval_action(
@@ -301,6 +324,18 @@ impl<'a> ParsedExecCommand<'a> {
         )
         .map_err(FunctionCallError::RespondToModel)?;
 
+        // boa-codex: confined commands have no network unless this one is approved for it.
+        let network_gate = (cwd_confinement::active().is_some()
+            && !matches!(approval_policy, AskForApproval::Never))
+        .then(|| network_gate::classify(&resolved_command.command))
+        .flatten();
+        if network_gate.is_some() {
+            permissions.additional_permissions = merge_permission_profiles(
+                permissions.additional_permissions.as_ref(),
+                Some(&network_gate::network_permission()),
+            );
+        }
+
         Ok(PreparedExecCommand {
             turn_environment: turn_environment.clone(),
             resolved: resolved_command,
@@ -313,6 +348,7 @@ impl<'a> ParsedExecCommand<'a> {
             permissions,
             justification: args.justification,
             prefix_rule: args.prefix_rule,
+            network_gate,
         })
     }
 }

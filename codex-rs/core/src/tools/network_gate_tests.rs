@@ -1,0 +1,118 @@
+use super::*;
+use pretty_assertions::assert_eq;
+
+fn shell(script: &str) -> Vec<String> {
+    vec![
+        "/bin/bash".to_string(),
+        "-lc".to_string(),
+        script.to_string(),
+    ]
+}
+
+fn label(script: &str) -> Option<(String, bool)> {
+    classify(&shell(script)).map(|gate| (gate.label, gate.every_time))
+}
+
+#[test]
+fn push_and_pull_are_asked_every_time() {
+    assert_eq!(
+        label("git push origin main"),
+        Some(("git push".into(), true))
+    );
+    assert_eq!(label("git pull --rebase"), Some(("git pull".into(), true)));
+    assert_eq!(
+        label("git -C sub --no-pager push"),
+        Some(("git push".into(), true))
+    );
+    assert_eq!(
+        label("/usr/bin/git -c user.name=x pull"),
+        Some(("git pull".into(), true))
+    );
+}
+
+#[test]
+fn local_git_needs_no_network() {
+    for script in [
+        "git status",
+        "git commit -am 'push the button'",
+        "git log --oneline",
+        "git branch -D old",
+        "git reset --hard",
+    ] {
+        assert_eq!(label(script), None, "{script}");
+    }
+}
+
+#[test]
+fn fetching_may_be_remembered() {
+    assert_eq!(label("git fetch"), Some(("git fetch".into(), false)));
+    assert_eq!(
+        label("git ls-remote origin"),
+        Some(("git ls-remote".into(), false))
+    );
+    assert_eq!(
+        label("git remote update"),
+        Some(("git remote".into(), false))
+    );
+    assert_eq!(label("git remote -v"), None);
+}
+
+#[test]
+fn aliases_are_judged_by_what_they_run() {
+    assert_eq!(
+        label("git -c alias.up=push up"),
+        Some(("git push".into(), true))
+    );
+    assert_eq!(
+        label("git -c 'alias.sync=!git push && true' sync"),
+        Some(("git push".into(), true))
+    );
+}
+
+#[test]
+fn other_network_tools_may_be_remembered() {
+    assert_eq!(
+        label("curl -s https://example.com"),
+        Some(("curl".into(), false))
+    );
+    assert_eq!(
+        label("npm install left-pad"),
+        Some(("npm install".into(), false))
+    );
+    assert_eq!(label("npm run build"), None);
+    assert_eq!(
+        label("python3 -m pip install x"),
+        Some(("pip install".into(), false))
+    );
+    assert_eq!(label("cargo build"), None);
+    assert_eq!(label("cargo fetch"), Some(("cargo fetch".into(), false)));
+    assert_eq!(label("yarn"), Some(("yarn".into(), false)));
+}
+
+#[test]
+fn wrappers_and_environment_do_not_hide_the_program() {
+    assert_eq!(
+        label("FOO=1 env -i sudo git push"),
+        Some(("git push".into(), true))
+    );
+}
+
+#[test]
+fn the_strictest_command_in_a_script_wins() {
+    assert_eq!(
+        label("curl https://example.com && git push"),
+        Some(("git push".into(), true))
+    );
+    assert_eq!(
+        label("echo $(curl https://example.com) | cat"),
+        Some(("curl".into(), false))
+    );
+}
+
+#[test]
+fn unparsed_scripts_are_still_searched() {
+    assert_eq!(
+        label("if true; then git push; fi"),
+        Some(("git push".into(), true))
+    );
+}

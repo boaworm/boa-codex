@@ -68,6 +68,16 @@ pub(crate) struct ApprovalContext {
     pub(crate) network_approval_context: Option<NetworkApprovalContext>,
 }
 
+/// True when a command is to run with network access.
+fn wants_network(permissions: Option<&AdditionalPermissionProfile>) -> bool {
+    permissions.is_some_and(|permissions| {
+        permissions
+            .network
+            .as_ref()
+            .is_some_and(|network| network.enabled == Some(true))
+    })
+}
+
 impl ApprovalContext {
     fn requires_human_approval(&self) -> bool {
         matches!(
@@ -911,13 +921,23 @@ impl Session {
                             proposed_execpolicy_amendment.clone()
                         },
                         additional_permissions.clone(),
-                        human_once.then(|| {
-                            vec![
+                        if human_once {
+                            Some(vec![
                                 ReviewDecision::Approved,
                                 ReviewDecision::denied("rejected by user"),
                                 ReviewDecision::Abort,
-                            ]
-                        }),
+                            ])
+                        } else if wants_network(additional_permissions.as_ref()) {
+                            // boa-codex: unlike other extra permissions, the network can be
+                            // approved for the session; it is remembered per command.
+                            Some(vec![
+                                ReviewDecision::Approved,
+                                ReviewDecision::ApprovedForSession,
+                                ReviewDecision::Abort,
+                            ])
+                        } else {
+                            None
+                        },
                         /*plugin_attribution_override*/ None,
                     )
                     .await

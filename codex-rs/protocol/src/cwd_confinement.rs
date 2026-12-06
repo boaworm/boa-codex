@@ -21,6 +21,7 @@ use crate::permissions::FileSystemSandboxEntry;
 use crate::permissions::FileSystemSandboxKind;
 use crate::permissions::FileSystemSandboxPolicy;
 use crate::permissions::FileSystemSpecialPath;
+use crate::permissions::NetworkSandboxPolicy;
 
 /// Installed software that commands need to read in order to run at all, in
 /// addition to the sandbox's own platform defaults. No user data lives here.
@@ -127,10 +128,15 @@ impl CwdConfinement {
         profile: &PermissionProfile,
         workspace_roots: Option<&[AbsolutePathBuf]>,
     ) -> PermissionProfile {
-        let (policy, network) = profile.to_runtime_permissions();
+        // Commands have no network of their own; each one that needs it is
+        // asked about and given it for that run only.
+        let (policy, _) = profile.to_runtime_permissions();
         let policy = policy
             .materialize_project_roots_with_workspace_roots(workspace_roots.unwrap_or(&self.roots));
-        PermissionProfile::from_runtime_permissions(&self.confine(&policy), network)
+        PermissionProfile::from_runtime_permissions(
+            &self.confine(&policy),
+            NetworkSandboxPolicy::Restricted,
+        )
     }
 
     fn confine(&self, policy: &FileSystemSandboxPolicy) -> FileSystemSandboxPolicy {
