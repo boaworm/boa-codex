@@ -487,6 +487,7 @@ impl ChatWidget {
                 self.add_hooks_output();
             }
             SlashCommand::Warnings => self.app_event_tx.send(AppEvent::OpenWarnings),
+            SlashCommand::Approvals => self.open_approvals(/*selected*/ None),
             SlashCommand::Status => {
                 if self.should_prefetch_rate_limits() {
                     let request_id = self.next_status_refresh_request_id;
@@ -1265,6 +1266,7 @@ impl ChatWidget {
                 }
             }
             SlashCommand::Warnings
+            | SlashCommand::Approvals
             | SlashCommand::Export
             | SlashCommand::New
             | SlashCommand::Archive

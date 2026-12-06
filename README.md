@@ -52,6 +52,20 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
   program Codex does not know simply fails to connect, and the model has to ask. `codex exec`
   and other non-interactive clients cannot answer the push/pull question, so it is denied.
   `--enable allow_outside_writes` lifts all of this.
+- **Approvals are per command and directory, and you can see them.** "Yes, and don't ask
+  again" remembers a program and its subcommand in the directory it ran in: `ls` also
+  covers `ls -l` but not `lsb_release`, and `docker ps` does not cover `docker rm`.
+  Commands that change or run whatever you point them at (`rm`, `mv`, `chmod`, `env`,
+  `python3`, `find -delete`, ...) and scripts with pipes or redirects are remembered
+  with their exact arguments, so approving `rm -fR tmp` does not cover `rm -fR src`.
+  The prompt shows what will be remembered, such as `[cargo build]`. There is also
+  "No, and don't ask again", which refuses the same command in the same directory for the
+  rest of the session without asking. `/approvals` lists everything remembered for the
+  session, sorted, with the paths you opened up; select a refusal and press `d` or Delete
+  to take it back. An approval cannot be taken back, it ends with `/clear`. Entries
+  belong to one session and are gone after `/clear`, `/new` or a restart.
+  A leading `cd <dir> &&` is turned into the command's working directory when `<dir>`
+  is inside the launch directory, so the approval is for that directory.
 - **Parent folders are only loaded if you agree.** Codex itself reads `AGENTS.md`
   and `.codex/` at session start. Those in the launch directory and in
   `~/.codex` load as before. For every folder above the launch directory, up to

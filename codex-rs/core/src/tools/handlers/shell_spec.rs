@@ -15,12 +15,15 @@ pub(crate) fn create_exec_command_tool(options: ExecCommandHandlerOptions) -> To
     let mut properties = BTreeMap::from([
         (
             "cmd".to_string(),
-            JsonSchema::string(Some("Shell command to execute.".to_string())),
+            JsonSchema::string(Some(
+                "Shell command to execute. Keep it a single plain command where you can: use `workdir` instead of `cd`, and do not add `2>&1`, `| tee` or `$(...)`, because the output is returned to you anyway. Plain commands can be approved once for the whole session; scripts only word for word."
+                    .to_string(),
+            )),
         ),
         (
             "workdir".to_string(),
             JsonSchema::string(Some(
-                "Working directory for the command. Defaults to the turn cwd."
+                "Working directory for the command, such as a subdirectory of the turn cwd. Defaults to the turn cwd."
                     .to_string(),
             )),
         ),

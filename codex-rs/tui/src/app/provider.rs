@@ -288,6 +288,7 @@ fn list(
                 let name = provider.name.clone();
                 let dismissed = dismissed.clone();
                 SelectionSecondaryAction {
+                    alt_key: None,
                     key: key_hint::plain(KeyCode::Char(' ')),
                     footer_hint: provider_hint(keymap, /*select*/ true),
                     action: Box::new(move |tx| {

@@ -34,6 +34,7 @@ fn clipped_exec_approval_opens_the_complete_command() {
                 ],
                 network_approval_context: None,
                 additional_permissions: None,
+                cwd: None,
             }),
             AppEventSender::new(tx),
             Features::with_defaults(),

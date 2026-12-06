@@ -52,6 +52,7 @@ pub(crate) fn session_approval_scope(command: &[String]) -> Vec<String> {
         || program == CANONICAL_POWERSHELL_SCRIPT_PREFIX
         || codex_shell_command::is_dangerous_command::dangerous_command_match(command).is_some()
         || codex_shell_command::is_dangerous_command::dangerous_command_match(&canonical).is_some()
+        || codex_shell_command::exact_scope::requires_exact_scope(&canonical)
     {
         return canonical;
     }

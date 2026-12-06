@@ -380,6 +380,7 @@ impl App {
                     }),
                     network_approval_context,
                     additional_permissions,
+                    cwd: params.cwd.as_ref().map(|cwd| cwd.as_str().to_string()),
                 };
                 Some(ThreadInteractiveRequest::Approval(ApprovalRequest::Exec(
                     approval,

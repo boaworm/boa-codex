@@ -19,6 +19,8 @@ use crate::app::app_server_requests::ResolvedAppServerRequest;
 use crate::app_command::AppCommand as Op;
 use crate::app_event::AppEvent;
 use crate::app_event_sender::AppEventSender;
+use crate::approval_ledger;
+use crate::approval_ledger::Verdict;
 use crate::bottom_pane::BottomPaneView;
 use crate::bottom_pane::CancellationEvent;
 use crate::bottom_pane::list_selection_view::ListSelectionView;
@@ -90,6 +92,8 @@ pub(crate) struct ExecApprovalRequest {
     pub available_decisions: Vec<CommandExecutionApprovalDecision>,
     pub network_approval_context: Option<NetworkApprovalContext>,
     pub additional_permissions: Option<AdditionalPermissionProfile>,
+    /// The directory the command runs in; what a remembered answer is tied to.
+    pub cwd: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -286,6 +290,7 @@ impl ApprovalOverlay {
                 };
                 (
                     exec_options(
+                        &request.command,
                         &request.available_decisions,
                         request.network_approval_context.as_ref(),
                         request.additional_permissions.as_ref(),
@@ -354,6 +359,20 @@ impl ApprovalOverlay {
         if let Some(request) = self.current_request.as_ref() {
             match (request, &option.decision) {
                 (ApprovalRequest::Exec(request), ApprovalDecision::Command(decision)) => {
+                    self.handle_exec_decision(&request.id, &request.command, decision.clone());
+                }
+                (
+                    ApprovalRequest::Exec(request),
+                    ApprovalDecision::RememberCommand { decision, verdict },
+                ) => {
+                    if let Some(cwd) = request.cwd.as_deref() {
+                        approval_ledger::remember(approval_ledger::command_entry(
+                            request.thread_id,
+                            &request.command,
+                            cwd,
+                            *verdict,
+                        ));
+                    }
                     self.handle_exec_decision(&request.id, &request.command, decision.clone());
                 }
                 (
@@ -450,6 +469,15 @@ impl ApprovalOverlay {
             decision,
             PermissionsDecision::GrantForTurnWithStrictAutoReview
         );
+        if matches!(scope, PermissionGrantScope::Session) {
+            for path in approval_ledger::path_grants(&granted_permissions) {
+                approval_ledger::remember(approval_ledger::Entry {
+                    thread_id: request.thread_id(),
+                    subject: approval_ledger::Subject::Path(path),
+                    verdict: Verdict::Approved,
+                });
+            }
+        }
         if request.thread_label().is_none() {
             let message = if granted_permissions.is_empty() {
                 "You did not grant additional permissions"
@@ -829,6 +857,11 @@ fn build_header(request: &ApprovalRequest) -> Box<dyn Renderable> {
 #[derive(Clone)]
 enum ApprovalDecision {
     Command(CommandExecutionApprovalDecision),
+    /// Answers like `Command`, and keeps the answer for the rest of the session.
+    RememberCommand {
+        decision: CommandExecutionApprovalDecision,
+        verdict: Verdict,
+    },
     FileChange(FileChangeApprovalDecision),
     Permissions(PermissionsDecision),
     McpElicitation(McpServerElicitationAction),
@@ -871,12 +904,13 @@ fn command_decision_to_review_decision(
 }
 
 fn exec_options(
+    command: &[String],
     available_decisions: &[CommandExecutionApprovalDecision],
     network_approval_context: Option<&NetworkApprovalContext>,
     additional_permissions: Option<&AdditionalPermissionProfile>,
     keymap: &ApprovalKeymap,
 ) -> Vec<ApprovalOption> {
-    available_decisions
+    let mut options: Vec<ApprovalOption> = available_decisions
         .iter()
         .filter_map(|decision| match decision {
             CommandExecutionApprovalDecision::Accept => Some(ApprovalOption {
@@ -908,20 +942,36 @@ fn exec_options(
                     shortcuts: keymap.approve_for_prefix.clone(),
                 })
             }
-            CommandExecutionApprovalDecision::AcceptForSession => Some(ApprovalOption {
-                label: if network_approval_context.is_some() {
+            CommandExecutionApprovalDecision::AcceptForSession => {
+                let scope = approval_ledger::scope_label(command);
+                let label = if network_approval_context.is_some() {
                     "Yes, and allow this host for this conversation".to_string()
+                } else if additional_permissions
+                    .is_some_and(|permissions| permissions.network.is_some())
+                {
+                    format!(
+                        "Yes, and don't ask again for {scope} with network access in this session"
+                    )
                 } else if additional_permissions.is_some() {
                     "Yes, and allow these permissions for this session".to_string()
                 } else {
-                    "Yes, and don't ask again for this program (and subcommand) in this session"
-                        .to_string()
-                },
-                decision: ApprovalDecision::Command(
-                    CommandExecutionApprovalDecision::AcceptForSession,
-                ),
-                shortcuts: keymap.approve_for_session.clone(),
-            }),
+                    format!("Yes, and don't ask again for {scope} in this session")
+                };
+                Some(ApprovalOption {
+                    label,
+                    decision: if network_approval_context.is_some() {
+                        ApprovalDecision::Command(
+                            CommandExecutionApprovalDecision::AcceptForSession,
+                        )
+                    } else {
+                        ApprovalDecision::RememberCommand {
+                            decision: CommandExecutionApprovalDecision::AcceptForSession,
+                            verdict: Verdict::Approved,
+                        }
+                    },
+                    shortcuts: keymap.approve_for_session.clone(),
+                })
+            }
             CommandExecutionApprovalDecision::ApplyNetworkPolicyAmendment {
                 network_policy_amendment,
             } => {
@@ -956,7 +1006,45 @@ fn exec_options(
                 shortcuts: keymap.decline.clone(),
             }),
         })
-        .collect()
+        .collect();
+    // boa-codex: a refusal can be kept for the session too. The answer sent is a plain
+    // refusal; the TUI keeps the "always" and answers the same request itself next time.
+    if network_approval_context.is_none() {
+        let scope = approval_ledger::scope_label(command);
+        let has_decline = options.iter().any(|option| {
+            matches!(
+                option.decision,
+                ApprovalDecision::Command(CommandExecutionApprovalDecision::Decline)
+            )
+        });
+        let at = options
+            .iter()
+            .position(|option| {
+                matches!(
+                    option.decision,
+                    ApprovalDecision::Command(CommandExecutionApprovalDecision::Cancel)
+                )
+            })
+            .unwrap_or(options.len());
+        let mut refusals = Vec::new();
+        if !has_decline {
+            refusals.push(ApprovalOption {
+                label: "No, continue without running it".to_string(),
+                decision: ApprovalDecision::Command(CommandExecutionApprovalDecision::Decline),
+                shortcuts: keymap.deny.clone(),
+            });
+        }
+        refusals.push(ApprovalOption {
+            label: format!("No, and don't ask again for {scope} in this session"),
+            decision: ApprovalDecision::RememberCommand {
+                decision: CommandExecutionApprovalDecision::Decline,
+                verdict: Verdict::Rejected,
+            },
+            shortcuts: Vec::new(),
+        });
+        options.splice(at..at, refusals);
+    }
+    options
 }
 
 pub(crate) fn format_additional_permissions_rule(
@@ -1283,6 +1371,7 @@ mod tests {
             ],
             network_approval_context: None,
             additional_permissions: None,
+            cwd: None,
         })
     }
 
@@ -1478,6 +1567,7 @@ mod tests {
                 ],
                 network_approval_context: None,
                 additional_permissions: None,
+                cwd: None,
             }),
             tx,
             Features::with_defaults(),
@@ -1582,6 +1672,7 @@ mod tests {
                     protocol: NetworkApprovalProtocol::Https,
                 }),
                 additional_permissions: None,
+                cwd: None,
             }),
             tx,
             Features::with_defaults(),
@@ -1663,6 +1754,7 @@ mod tests {
                 ],
                 network_approval_context: None,
                 additional_permissions: None,
+                cwd: None,
             }),
             tx,
             Features::with_defaults(),
@@ -1699,6 +1791,7 @@ mod tests {
                 ],
                 network_approval_context: None,
                 additional_permissions: None,
+                cwd: None,
             }),
             tx,
             Features::with_defaults(),
@@ -1739,6 +1832,7 @@ mod tests {
                 ],
                 network_approval_context: None,
                 additional_permissions: None,
+                cwd: None,
             }),
             tx,
             Features::with_defaults(),
@@ -1774,6 +1868,7 @@ mod tests {
                 ],
                 network_approval_context: None,
                 additional_permissions: None,
+                cwd: None,
             }),
             tx,
             Features::with_defaults(),
@@ -1833,6 +1928,7 @@ mod tests {
                     protocol: NetworkApprovalProtocol::Https,
                 }),
                 additional_permissions: None,
+                cwd: None,
             }),
             tx,
             Features::with_defaults(),
@@ -1864,6 +1960,7 @@ mod tests {
             ],
             network_approval_context: None,
             additional_permissions: None,
+            cwd: None,
         });
 
         let view = make_overlay(exec_request, tx, Features::with_defaults());
@@ -1896,6 +1993,7 @@ mod tests {
         };
         let keymap = crate::keymap::RuntimeKeymap::defaults();
         let options = exec_options(
+            &["curl".to_string()],
             &[
                 CommandExecutionApprovalDecision::Accept,
                 CommandExecutionApprovalDecision::AcceptForSession,
@@ -1928,6 +2026,7 @@ mod tests {
     fn generic_exec_options_can_offer_allow_for_session() {
         let keymap = crate::keymap::RuntimeKeymap::defaults();
         let options = exec_options(
+            &["curl".to_string()],
             &[
                 CommandExecutionApprovalDecision::Accept,
                 CommandExecutionApprovalDecision::AcceptForSession,
@@ -1943,9 +2042,52 @@ mod tests {
             labels,
             vec![
                 "Yes, proceed".to_string(),
-                "Yes, and don't ask again for this command in this session".to_string(),
+                "Yes, and don't ask again for [curl] in this session".to_string(),
                 "No, and tell Codex what to do differently".to_string(),
             ]
+        );
+    }
+
+    fn session_label(command: &[&str]) -> String {
+        let keymap = crate::keymap::RuntimeKeymap::defaults();
+        let command: Vec<String> = command.iter().map(ToString::to_string).collect();
+        exec_options(
+            &command,
+            &[CommandExecutionApprovalDecision::AcceptForSession],
+            /*network_approval_context*/ None,
+            /*additional_permissions*/ None,
+            &keymap.approval,
+        )
+        .remove(0)
+        .label
+    }
+
+    #[test]
+    fn session_option_names_the_program_and_subcommand() {
+        assert_eq!(
+            session_label(&["bash", "-lc", "cargo build --release"]),
+            "Yes, and don't ask again for [cargo build] in this session"
+        );
+        assert_eq!(
+            session_label(&["curl", "-s", "https://example.com"]),
+            "Yes, and don't ask again for [curl] in this session"
+        );
+    }
+
+    #[test]
+    fn session_option_shows_the_exact_command_when_that_is_what_is_remembered() {
+        assert_eq!(
+            session_label(&["bash", "-lc", "cargo build && cargo test"]),
+            "Yes, and don't ask again for [cargo build && cargo test] in this session"
+        );
+        assert_eq!(
+            session_label(&["bash", "-lc", "rm -fR tmp"]),
+            "Yes, and don't ask again for [rm -fR tmp] in this session"
+        );
+        let long = format!("cargo build {}", "--features x ".repeat(8));
+        assert_eq!(
+            session_label(&["bash", "-lc", &format!("{long} && true")]),
+            "Yes, and don't ask again for this exact command in this session"
         );
     }
 
@@ -1963,6 +2105,7 @@ mod tests {
             ),
         };
         let options = exec_options(
+            &["curl".to_string()],
             &[
                 CommandExecutionApprovalDecision::Accept,
                 CommandExecutionApprovalDecision::Cancel,
@@ -2177,6 +2320,7 @@ mod tests {
                     .into(),
                 ),
             }),
+            cwd: None,
         });
 
         let view = make_overlay(exec_request, tx, Features::with_defaults());
@@ -2235,6 +2379,7 @@ mod tests {
                     .into(),
                 ),
             }),
+            cwd: None,
         });
 
         let view = make_overlay(exec_request, tx, Features::with_defaults());
@@ -2357,6 +2502,7 @@ mod tests {
                 protocol: NetworkApprovalProtocol::Https,
             }),
             additional_permissions: None,
+            cwd: None,
         });
 
         let view = make_overlay(exec_request, tx, Features::with_defaults());
@@ -2488,6 +2634,7 @@ mod tests {
                 ],
                 network_approval_context: None,
                 additional_permissions: None,
+                cwd: None,
             }),
             tx,
             Features::with_defaults(),

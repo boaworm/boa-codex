@@ -1,0 +1,155 @@
+use super::*;
+use pretty_assertions::assert_eq;
+
+fn command(words: &[&str]) -> Vec<String> {
+    words.iter().map(ToString::to_string).collect()
+}
+
+fn shell(script: &str) -> Vec<String> {
+    command(&["bash", "-lc", script])
+}
+
+#[test]
+fn plain_commands_are_remembered_as_program_and_subcommand() {
+    assert_eq!(scope_of(&shell("cargo build --release")), "cargo build");
+    assert_eq!(
+        scope_of(&command(&["curl", "-s", "https://example.com"])),
+        "curl"
+    );
+    assert_eq!(scope_of(&shell("/usr/bin/git status")), "git status");
+}
+
+#[test]
+fn scripts_are_remembered_word_for_word() {
+    let script = "cargo build 2>&1 | tee build.log";
+    assert_eq!(scope_of(&shell(script)), script);
+    assert_eq!(
+        session_scope_label(&shell("cargo build && cargo test")),
+        None
+    );
+}
+
+#[test]
+fn a_refusal_is_found_again_for_the_same_command_and_directory_only() {
+    let thread_id = ThreadId::new();
+    remember(command_entry(
+        thread_id,
+        &shell("cargo build --release"),
+        "/work/codex-rs",
+        Verdict::Rejected,
+    ));
+
+    assert_eq!(
+        lookup_command(thread_id, &shell("cargo build"), "/work/codex-rs"),
+        Some(Verdict::Rejected)
+    );
+    assert_eq!(
+        lookup_command(thread_id, &shell("cargo build"), "/work"),
+        None
+    );
+    assert_eq!(
+        lookup_command(thread_id, &shell("cargo test"), "/work/codex-rs"),
+        None
+    );
+    assert_eq!(
+        lookup_command(ThreadId::new(), &shell("cargo build"), "/work/codex-rs"),
+        None,
+        "another session starts without it"
+    );
+}
+
+#[test]
+fn the_list_is_alphabetical_and_belongs_to_one_thread() {
+    let thread_id = ThreadId::new();
+    for (words, cwd, verdict) in [
+        (&["npm", "install"][..], "/work", Verdict::Approved),
+        (&["cargo", "build"][..], "/work/b", Verdict::Rejected),
+        (&["cargo", "build"][..], "/work/a", Verdict::Approved),
+    ] {
+        remember(command_entry(thread_id, &command(words), cwd, verdict));
+    }
+    remember(command_entry(
+        ThreadId::new(),
+        &command(&["aaa"]),
+        "/",
+        Verdict::Approved,
+    ));
+
+    let titles: Vec<String> = entries(thread_id).iter().map(Entry::title).collect();
+    assert_eq!(
+        titles,
+        vec![
+            "[cargo build] in /work/a",
+            "[cargo build] in /work/b",
+            "[npm install] in /work",
+        ]
+    );
+}
+
+#[test]
+fn only_a_refusal_can_be_taken_back() {
+    let thread_id = ThreadId::new();
+    let approved = command_entry(thread_id, &command(&["curl"]), "/work", Verdict::Approved);
+    let rejected = command_entry(thread_id, &command(&["wget"]), "/work", Verdict::Rejected);
+    remember(approved.clone());
+    remember(rejected.clone());
+
+    assert_eq!(remove(&approved), false);
+    assert_eq!(remove(&rejected), true);
+    assert_eq!(
+        entries(thread_id),
+        vec![approved],
+        "the approval stays: the core holds it until /clear"
+    );
+}
+
+#[test]
+fn deciding_again_replaces_the_earlier_answer() {
+    let thread_id = ThreadId::new();
+    remember(command_entry(
+        thread_id,
+        &command(&["curl"]),
+        "/w",
+        Verdict::Rejected,
+    ));
+    remember(command_entry(
+        thread_id,
+        &command(&["curl"]),
+        "/w",
+        Verdict::Approved,
+    ));
+
+    assert_eq!(
+        lookup_command(thread_id, &command(&["curl"]), "/w"),
+        Some(Verdict::Approved)
+    );
+    assert_eq!(entries(thread_id).len(), 1);
+}
+
+#[test]
+fn destructive_commands_are_remembered_with_their_operands() {
+    assert_eq!(scope_of(&shell("rm -fR tmp")), "rm -fR tmp");
+    assert_eq!(scope_label(&shell("rm -fR tmp")), "[rm -fR tmp]");
+
+    let thread_id = ThreadId::new();
+    remember(command_entry(
+        thread_id,
+        &shell("rm -fR tmp"),
+        "/work",
+        Verdict::Approved,
+    ));
+    assert_eq!(
+        lookup_command(thread_id, &shell("rm -fR tmp"), "/work"),
+        Some(Verdict::Approved)
+    );
+    assert_eq!(
+        lookup_command(thread_id, &shell("rm -fR foo"), "/work"),
+        None
+    );
+}
+
+#[test]
+fn long_commands_are_not_spelled_out_in_the_prompt() {
+    let script = format!("cargo build {} && true", "--features x ".repeat(8));
+    assert_eq!(scope_label(&shell(&script)), "this exact command");
+}

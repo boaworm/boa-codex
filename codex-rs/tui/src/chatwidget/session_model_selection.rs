@@ -85,6 +85,7 @@ impl ChatWidget {
         let scoped = self.scope_model_picker_event();
         Some(SelectionSecondaryAction {
             key,
+            alt_key: None,
             footer_hint: hints.into(),
             action: Box::new(move |tx| {
                 tx.send(scoped(

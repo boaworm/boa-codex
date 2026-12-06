@@ -620,6 +620,11 @@ pub(crate) enum AppEvent {
     OpenTranscriptExportFilePrompt,
     /// Open retained warnings without changing the draft or transcript position.
     OpenWarnings,
+    /// Take a refusal off the `/approvals` list and show the list again.
+    RemoveApproval {
+        entry: crate::approval_ledger::Entry,
+        selected: usize,
+    },
     /// Copy a diagnostic and acknowledge in the footer, without appending history.
     CopyWarning(String),
     /// Apply the user's decisions for the frozen warning details, in viewer-close order.

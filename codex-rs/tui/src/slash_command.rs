@@ -17,6 +17,7 @@ pub enum SlashCommand {
     Daybreak,
     Ide,
     Permissions,
+    Approvals,
     Keymap,
     Vim,
     #[strum(serialize = "setup-default-sandbox")]
@@ -136,6 +137,7 @@ impl SlashCommand {
             SlashCommand::MultiAgents => "switch between this session's subagents",
             SlashCommand::Side | SlashCommand::Btw => "start a side conversation",
             SlashCommand::Permissions => "choose what Codex is allowed to do",
+            SlashCommand::Approvals => "list what Codex remembers for this session",
             SlashCommand::Keymap => "remap TUI shortcuts",
             SlashCommand::Vim => "toggle Vim mode for the composer",
             SlashCommand::ElevateSandbox => "set up elevated agent sandbox",
@@ -266,6 +268,7 @@ impl SlashCommand {
             | SlashCommand::Presets
             | SlashCommand::Daybreak
             | SlashCommand::Permissions
+            | SlashCommand::Approvals
             | SlashCommand::Copy
             | SlashCommand::Raw
             | SlashCommand::Rename

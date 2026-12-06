@@ -128,6 +128,8 @@ pub(crate) type SelectionKeyAction = Box<dyn Fn(&AppEventSender, KeyBinding) + S
 /// A second way to accept the highlighted row, sharing its dismissal behavior.
 pub(crate) struct SelectionSecondaryAction {
     pub key: KeyBinding,
+    /// A second key that does the same, such as Delete next to `d`.
+    pub alt_key: Option<KeyBinding>,
     pub action: SelectionAction,
     pub footer_hint: Line<'static>,
 }
@@ -1405,7 +1407,10 @@ impl BottomPaneView for ListSelectionView {
                     .selected_actual_idx()
                     .and_then(|idx| self.active_items().get(idx))
                     .and_then(|item| item.secondary_action.as_ref())
-                    .is_some_and(|action| action.key.is_press(key_event)) =>
+                    .is_some_and(|action| {
+                        action.key.is_press(key_event)
+                            || action.alt_key.is_some_and(|key| key.is_press(key_event))
+                    }) =>
             {
                 self.accept(SelectionActionKind::Secondary, key);
             }
@@ -2018,6 +2023,7 @@ mod tests {
                         })],
                         secondary_action: Some(SelectionSecondaryAction {
                             key: crate::key_hint::plain(KeyCode::Char('s')),
+                            alt_key: None,
                             action: Box::new(|tx| {
                                 tx.send(AppEvent::UpdateModel("secondary".into()))
                             }),

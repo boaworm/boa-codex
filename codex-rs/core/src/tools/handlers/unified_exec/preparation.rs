@@ -21,6 +21,7 @@ use crate::tools::handlers::normalize_and_validate_additional_permissions;
 use crate::tools::handlers::parse_arguments;
 use crate::tools::handlers::parse_arguments_with_base_path;
 use crate::tools::handlers::resolve_sandbox_permissions;
+use crate::tools::leading_cd;
 use crate::tools::network_gate;
 use crate::tools::network_gate::NetworkGate;
 use crate::tools::sandboxing::ApprovalAction;
@@ -163,6 +164,9 @@ impl<'a> ParsedExecCommand<'a> {
         step: &'a StepContext,
         turn_environment: &'a TurnEnvironment,
     ) -> Result<Self, FunctionCallError> {
+        // boa-codex: a leading `cd <dir> &&` is the tool's `workdir`.
+        let rewritten = leading_cd::rewrite_leading_cd(arguments, turn_environment);
+        let arguments = rewritten.as_deref().unwrap_or(arguments);
         let workdir: ExecCommandWorkdirArgs = parse_arguments(arguments)?;
         let cwd = workdir.resolve_cwd(turn_environment)?;
         let environment = turn_environment.environment();

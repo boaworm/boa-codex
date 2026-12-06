@@ -176,6 +176,7 @@ mod notifications;
 pub(crate) mod onboarding;
 mod oss_selection;
 mod pager_overlay;
+mod approval_ledger;
 mod parent_items;
 mod projectless;
 pub(crate) mod public_widgets;

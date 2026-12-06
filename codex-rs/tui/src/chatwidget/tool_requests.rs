@@ -4,7 +4,9 @@
 //! that block on user decisions.
 
 use super::*;
+use crate::bottom_pane::SelectionSecondaryAction;
 use codex_app_server_protocol::CommandExecutionApprovalKind;
+use crossterm::event::KeyCode;
 
 impl ChatWidget {
     pub(super) fn on_exec_approval_request(&mut self, _id: String, ev: ExecApprovalRequestEvent) {
@@ -283,6 +285,30 @@ impl ChatWidget {
 
     pub(crate) fn handle_exec_approval_now(&mut self, ev: ExecApprovalRequestEvent) {
         self.flush_answer_stream_with_separator();
+        // boa-codex: a command the user refused for the session is refused again unasked.
+        if ev.kind != CommandExecutionApprovalKind::WriteStdin
+            && ev.network_approval_context.is_none()
+            && let Some(thread_id) = self.thread_id
+            && crate::approval_ledger::lookup_command(
+                thread_id,
+                &ev.command,
+                &ev.cwd.as_path().display().to_string(),
+            ) == Some(crate::approval_ledger::Verdict::Rejected)
+        {
+            self.app_event_tx.exec_approval(
+                thread_id,
+                ev.effective_approval_id(),
+                codex_app_server_protocol::CommandExecutionApprovalDecision::Decline,
+            );
+            self.add_info_message(
+                format!(
+                    "Refused without asking, as you said for this session: {}",
+                    strip_bash_lc_and_escape(&ev.command)
+                ),
+                Some("/approvals lists what is remembered".to_string()),
+            );
+            return;
+        }
         let subject = if ev.kind == CommandExecutionApprovalKind::WriteStdin {
             "send terminal input".to_string()
         } else if let Some(network) = &ev.network_approval_context {
@@ -304,6 +330,7 @@ impl ChatWidget {
             available_decisions,
             network_approval_context: ev.network_approval_context,
             additional_permissions: ev.additional_permissions,
+            cwd: Some(ev.cwd.as_path().display().to_string()),
         });
         self.bottom_pane
             .push_approval_request(request, &self.config.features);
@@ -458,5 +485,104 @@ impl ChatWidget {
         self.bottom_pane
             .push_approval_request(request, &self.config.features);
         self.request_redraw();
+    }
+}
+
+// boa-codex: `/approvals`, the list of what is remembered for this session.
+const APPROVALS_VIEW_ID: &str = "approvals";
+
+impl ChatWidget {
+    pub(crate) fn open_approvals(&mut self, selected: Option<usize>) {
+        let Some(thread_id) = self.thread_id else {
+            self.add_info_message("There is no session yet.".to_string(), None);
+            return;
+        };
+        let mut entries = crate::approval_ledger::entries(thread_id);
+        // Folders above the launch directory that were opened at startup.
+        for path in codex_protocol::cwd_confinement::approved_parent_items().unwrap_or_default() {
+            let entry = crate::approval_ledger::Entry {
+                thread_id,
+                subject: crate::approval_ledger::Subject::Path(format!(
+                    "read {} (loaded at startup)",
+                    path.as_path().display()
+                )),
+                verdict: crate::approval_ledger::Verdict::Approved,
+            };
+            if !entries.contains(&entry) {
+                entries.push(entry);
+            }
+        }
+        entries.sort_by_cached_key(|entry| (entry.title().to_lowercase(), entry.title()));
+
+        let items = if entries.is_empty() {
+            vec![SelectionItem {
+                name: "Nothing is remembered for this session".to_string(),
+                is_disabled: true,
+                ..Default::default()
+            }]
+        } else {
+            entries
+                .iter()
+                .enumerate()
+                .map(|(index, entry)| {
+                    let removable = entry.removable();
+                    let target = entry.clone();
+                    SelectionItem {
+                        name: entry.title(),
+                        description: Some(if removable {
+                            entry.verdict.word().to_string()
+                        } else {
+                            format!("{}, until /clear", entry.verdict.word())
+                        }),
+                        secondary_action: Some(SelectionSecondaryAction {
+                            key: key_hint::plain(KeyCode::Char('d')),
+                            alt_key: Some(key_hint::plain(KeyCode::Delete)),
+                            footer_hint: if removable {
+                                "d or Delete takes this refusal back".into()
+                            } else {
+                                "Approvals last until /clear and cannot be taken back".into()
+                            },
+                            action: Box::new(move |tx| {
+                                tx.send(AppEvent::RemoveApproval {
+                                    entry: target.clone(),
+                                    selected: index,
+                                });
+                            }),
+                        }),
+                        dismiss_on_select: false,
+                        ..Default::default()
+                    }
+                })
+                .collect()
+        };
+        let params = SelectionViewParams {
+            view_id: Some(APPROVALS_VIEW_ID),
+            title: Some("Remembered for this session".to_string()),
+            subtitle: Some("Lost on /clear, /new or restart".to_string()),
+            initial_selected_idx: selected.map(|index| index.min(items.len().saturating_sub(1))),
+            items,
+            ..SelectionViewParams::picker()
+        };
+        if self.bottom_pane.active_view_id() == Some(APPROVALS_VIEW_ID) {
+            self.bottom_pane
+                .replace_selection_view_if_active(APPROVALS_VIEW_ID, params);
+        } else {
+            self.bottom_pane.show_selection_view(params);
+        }
+        self.request_redraw();
+    }
+
+    pub(crate) fn remove_approval(
+        &mut self,
+        entry: &crate::approval_ledger::Entry,
+        selected: usize,
+    ) {
+        if !crate::approval_ledger::remove(entry) {
+            self.add_info_message(
+                "An approval cannot be taken back; it ends with /clear.".to_string(),
+                None,
+            );
+        }
+        self.open_approvals(Some(selected));
     }
 }
