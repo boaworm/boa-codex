@@ -9,8 +9,8 @@ use crate::width::display_width;
 pub(crate) fn codex_title(version: &str) -> Vec<Span<'static>> {
     vec![
         ">_ ".fg(accent_color()),
-        "OpenAI Codex".bold(),
-        format!(" (v{version})").dim(),
+        "Boa-Codex".bold(),
+        format!(" ({})", crate::version::display_version(version)).dim(),
     ]
 }
 
@@ -314,7 +314,10 @@ impl HistoryCell for SessionHeaderHistoryCell {
 
     fn raw_lines(&self) -> Vec<Line<'static>> {
         let mut lines = vec![
-            Line::from(format!("OpenAI Codex (v{})", self.version)),
+            Line::from(format!(
+                "Boa-Codex ({})",
+                crate::version::display_version(self.version)
+            )),
             Line::from(format!(
                 "model: {}{}",
                 self.model,

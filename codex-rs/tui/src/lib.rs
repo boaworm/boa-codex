@@ -21,6 +21,7 @@ use crate::session_resume::resolve_cwd_for_resume_or_fork;
 pub use crate::startup_error::LocalStateDbStartupError;
 use additional_dirs::add_dir_warning_message;
 use app::App;
+pub use crate::version::BOA_BUILD_LABEL;
 pub use app::AppExitInfo;
 pub use app::DisconnectInfo;
 pub use app::ExitReason;
