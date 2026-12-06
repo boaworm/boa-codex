@@ -16,7 +16,7 @@ pub(crate) fn create_exec_command_tool(options: ExecCommandHandlerOptions) -> To
         (
             "cmd".to_string(),
             JsonSchema::string(Some(
-                "Shell command to execute. Keep it a single plain command where you can: use `workdir` instead of `cd`, and do not add `2>&1`, `| tee` or `$(...)`, because the output is returned to you anyway. Plain commands can be approved once for the whole session; scripts only word for word."
+                "Shell command to execute. Keep it a single plain command where you can: use `workdir` instead of `cd`, and do not add `2>&1`, `| tee` or `$(...)`, because the output is returned to you anyway. Plain commands can be approved once for the whole session; scripts only word for word. For a long-running command (a build, a test run), run it directly and keep waiting on the session it returns (empty `write_stdin`) until it exits. Never launch it detached with `&`, `nohup`, `setsid` or `disown`, and never `sleep` and then look at a log, `ps` or `tail`: the session is the job, and waiting on it returns the moment there is output or an exit. Independent jobs can each run in their own session at the same time."
                     .to_string(),
             )),
         ),

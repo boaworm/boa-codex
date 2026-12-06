@@ -203,6 +203,14 @@ impl UnifiedExecProcess {
         Arc::clone(&self.interaction_lock)
     }
 
+    /// boa-codex: the operating-system id of a local child, to look at what it is doing.
+    pub(super) fn pid(&self) -> Option<u32> {
+        match &self.process_handle {
+            ProcessHandle::Local(process_handle) => process_handle.pid(),
+            ProcessHandle::ExecServer(_) => None,
+        }
+    }
+
     pub(super) fn has_exited(&self) -> bool {
         let has_exited = self.state_rx.borrow().has_exited;
         match &self.process_handle {

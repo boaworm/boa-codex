@@ -201,6 +201,7 @@ impl ExecCommandHandler {
                 original_token_count: None,
                 hook_command: None,
                 tool_cwd: None,
+                notices: Vec::new(),
             }));
         }
 
@@ -259,6 +260,7 @@ impl ExecCommandHandler {
                     original_token_count: Some(original_token_count),
                     hook_command: Some(hook_command),
                     tool_cwd,
+                    notices: Vec::new(),
                 }))
             }
             Err(err) => {

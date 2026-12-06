@@ -459,6 +459,9 @@ pub struct ExecCommandToolOutput {
     /// Local execution cwd retained for PostToolUse, independent of the collecting
     /// turn. Remote commands leave this unset to retain the host hook cwd.
     pub tool_cwd: Option<PathUri>,
+    /// boa-codex: things the model should hear about now, such as another background
+    /// session having exited or looking stuck. Shown above the output.
+    pub notices: Vec<String>,
 }
 
 impl ToolOutput for ExecCommandToolOutput {
@@ -585,6 +588,10 @@ impl ExecCommandToolOutput {
 
         if let Some(original_token_count) = self.original_token_count {
             sections.push(format!("Original token count: {original_token_count}"));
+        }
+
+        for notice in &self.notices {
+            sections.push(format!("Notice: {notice}"));
         }
 
         sections.push("Output:".to_string());

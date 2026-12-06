@@ -123,6 +123,9 @@ pub struct ProcessHandle {
     // Optional resize hook for driver-backed sessions that proxy PTY control to
     // another backend instead of owning local PTY handles.
     resizer: StdMutex<Option<ResizeFn>>,
+    // boa-codex: the operating-system id of the spawned child, when there is one
+    // (the process-group leader on Unix). Lets a caller look at what the process is doing.
+    pid: Option<u32>,
 }
 
 impl fmt::Debug for ProcessHandle {
@@ -156,7 +159,18 @@ impl ProcessHandle {
             exit_code,
             _pty_handles: StdMutex::new(pty_handles),
             resizer: StdMutex::new(resizer),
+            pid: None,
         }
+    }
+
+    pub(crate) fn with_pid(mut self, pid: Option<u32>) -> Self {
+        self.pid = pid;
+        self
+    }
+
+    /// The operating-system id of the child, when it is a local process.
+    pub fn pid(&self) -> Option<u32> {
+        self.pid
     }
 
     pub fn stdout_reader(&self) -> Option<AbortHandle> {
@@ -439,9 +453,7 @@ pub fn spawn_from_driver(driver: ProcessDriver) -> SpawnedProcess {
 
     let handle = ProcessHandle::new(
         writer_tx,
-        Box::new(ClosureTerminator {
-            inner: terminator,
-        }),
+        Box::new(ClosureTerminator { inner: terminator }),
         Some(reader_handle),
         stderr_reader_handle,
         writer_handle,

@@ -301,6 +301,8 @@ async fn spawn_process_portable(
         Some(handles),
         /*resizer*/ None,
     );
+    #[cfg(unix)]
+    let handle = handle.with_pid(process_group_id);
 
     Ok(SpawnedProcess {
         session: handle,
@@ -509,7 +511,8 @@ async fn spawn_process_preserving_fds(
         exit_code,
         Some(handles),
         /*resizer*/ None,
-    );
+    )
+    .with_pid(Some(process_group_id));
 
     Ok(SpawnedProcess {
         session: handle,

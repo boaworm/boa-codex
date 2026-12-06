@@ -211,6 +211,8 @@ async fn spawn_process_with_stdin_mode(
         /*pty_handles*/ None,
         /*resizer*/ None,
     );
+    #[cfg(unix)]
+    let handle = handle.with_pid(Some(process_group_id));
 
     Ok(SpawnedProcess {
         session: handle,

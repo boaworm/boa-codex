@@ -759,6 +759,7 @@ impl UnifiedExecProcessManager {
                 } => (Some(process_id), exit_code),
                 ProcessStatus::Exited { exit_code, entry } => {
                     entry.process.cancellation_token().cancel();
+                    self.notices.mark_observed(process_id);
                     if let Err(message) =
                         finish_deferred_network_approval_after_process_exit_for_session(
                             Some(&context.session),
@@ -877,6 +878,7 @@ impl UnifiedExecProcessManager {
             hook_command: Some(prepared.hook_command.clone()),
             tool_cwd: (!prepared.turn_environment.environment().is_remote())
                 .then(|| prepared.cwd.clone()),
+            notices: self.notices.take_for(/*own*/ None),
         };
 
         Ok(response)
@@ -1064,8 +1066,18 @@ impl UnifiedExecProcessManager {
         };
         let start = Instant::now();
         let deadline = start + Duration::from_millis(yield_time_ms);
-        let collected_output =
-            Self::collect_output_until_deadline(&output, pause_state, deadline).await;
+        // boa-codex: an empty poll ends as soon as another session has something to say
+        // (it exited, or looks stuck), so the agent need not guess a time and sleep.
+        let waiting = self.notices.waiting();
+        let (woken, _wake_guard) = self.notices.wake_on_notice(process_id);
+        let collected_output = Self::collect_output_until_deadline_or_wake(
+            &output,
+            pause_state,
+            deadline,
+            request.input.is_empty().then_some(woken),
+        )
+        .await;
+        drop(waiting);
         let wall_time = Instant::now().saturating_duration_since(start);
 
         let original_token_count = usize::try_from(approx_tokens_from_byte_count(
@@ -1109,6 +1121,7 @@ impl UnifiedExecProcessManager {
             } => (Some(process_id), exit_code, call_id),
             ProcessStatus::Exited { exit_code, entry } => {
                 entry.process.cancellation_token().cancel();
+                self.notices.mark_observed(process_id);
                 let call_id = entry.call_id.clone();
                 if let Err(message) =
                     finish_network_approval_after_process_exit_for_entry(&entry).await
@@ -1138,6 +1151,7 @@ impl UnifiedExecProcessManager {
             original_token_count: Some(original_token_count),
             hook_command: Some(hook_command),
             tool_cwd,
+            notices: self.notices.take_for(Some(request.terminal.process_id)),
         };
 
         let should_emit_interaction = !request.input.is_empty() || response.process_id.is_some();
@@ -1273,6 +1287,7 @@ impl UnifiedExecProcessManager {
     ) {
         let plugin_metrics_sidecar =
             metrics_sidecar.map(|sidecar| Arc::new(std::sync::Mutex::new(Some(sidecar))));
+        let watched_command = hook_command.clone();
         let entry = ProcessEntry {
             process: Arc::clone(&process),
             plugin_metrics_sidecar: plugin_metrics_sidecar.clone(),
@@ -1294,6 +1309,14 @@ impl UnifiedExecProcessManager {
             store.processes.insert(process_id, entry);
             pruned_entry
         };
+        super::watch::spawn_watchers(
+            Arc::clone(&self.notices),
+            Arc::clone(&process),
+            process_id,
+            &watched_command,
+            Arc::clone(&context.session),
+            Arc::clone(&context.step_context.turn),
+        );
         spawn_exit_watcher(
             Arc::clone(&process),
             context,
@@ -1545,8 +1568,18 @@ impl UnifiedExecProcessManager {
     )]
     pub(super) async fn collect_output_until_deadline<const MAX_BYTES: usize>(
         output: &OutputHandles<MAX_BYTES>,
+        pause_state: Option<watch::Receiver<bool>>,
+        deadline: Instant,
+    ) -> HeadTailBuffer<MAX_BYTES> {
+        Self::collect_output_until_deadline_or_wake(output, pause_state, deadline, None).await
+    }
+
+    /// Like `collect_output_until_deadline`, and also stops early when `wake` fires.
+    pub(super) async fn collect_output_until_deadline_or_wake<const MAX_BYTES: usize>(
+        output: &OutputHandles<MAX_BYTES>,
         mut pause_state: Option<watch::Receiver<bool>>,
         mut deadline: Instant,
+        wake: Option<CancellationToken>,
     ) -> HeadTailBuffer<MAX_BYTES> {
         const POST_EXIT_CLOSE_WAIT_CAP: Duration = Duration::from_millis(50);
 
@@ -1593,7 +1626,9 @@ impl UnifiedExecProcessManager {
                     break StopReason::OutputClosed;
                 }
                 let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining == Duration::ZERO {
+                if remaining == Duration::ZERO
+                    || wake.as_ref().is_some_and(CancellationToken::is_cancelled)
+                {
                     break StopReason::Deadline;
                 }
 
@@ -1622,11 +1657,18 @@ impl UnifiedExecProcessManager {
                 tokio::pin!(notified);
                 let exit_notified = cancellation_token.cancelled();
                 tokio::pin!(exit_notified);
+                let woken = async {
+                    match &wake {
+                        Some(wake) => wake.cancelled().await,
+                        None => std::future::pending().await,
+                    }
+                };
                 tokio::select! {
                     _ = &mut notified => {}
                     _ = &mut exit_notified => exit_signal_received = true,
                     _ = tokio::time::sleep(remaining) => break StopReason::Deadline,
                     _ = Self::wait_for_pause_change(pause_state.as_ref()) => {}
+                    _ = woken => break StopReason::Deadline,
                 }
                 continue;
             }

@@ -430,6 +430,7 @@ fn exec_command_tool_output_formats_truncated_response() {
         original_token_count: Some(10),
         hook_command: None,
         tool_cwd: None,
+        notices: Vec::new(),
     };
     assert_eq!(
         output.log_output(),
@@ -486,6 +487,7 @@ fn exec_command_tool_output_reserves_metadata_budget_and_preserves_policy_units(
             original_token_count: Some(123),
             hook_command: None,
             tool_cwd: None,
+            notices: Vec::new(),
         }
         .to_response_item("call-42", &payload);
 
@@ -532,6 +534,7 @@ fn exec_command_tool_output_preserves_omission_metadata_when_truncated() {
         original_token_count: Some(42_000),
         hook_command: None,
         tool_cwd: None,
+        notices: Vec::new(),
     };
     let expected_header = "Chunk ID: abc123\nWall time: 1.2500 seconds\nProcess exited with code 0\nOriginal token count: 42000\nOutput:\n";
     assert_eq!(
