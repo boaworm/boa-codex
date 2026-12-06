@@ -44,6 +44,23 @@ const RESOLVER_READ_ROOTS: &[&str] = &[
 #[cfg(not(target_os = "linux"))]
 const RESOLVER_READ_ROOTS: &[&str] = &[];
 
+/// Rust toolchain folders in the user's home that building needs to read: the toolchains
+/// themselves and the `cargo`, `rustc` and `rustup` commands. Not the rest of `~/.cargo`:
+/// `credentials.toml` holds registry tokens.
+const HOME_TOOLCHAIN_READ_ROOTS: &[&str] = &[".rustup", ".cargo/bin"];
+
+fn home_toolchain_read_roots() -> Vec<AbsolutePathBuf> {
+    let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) else {
+        return Vec::new();
+    };
+    HOME_TOOLCHAIN_READ_ROOTS
+        .iter()
+        .map(|folder| home.join(folder))
+        .filter(|path| path.exists())
+        .filter_map(|path| AbsolutePathBuf::from_absolute_path(path).ok())
+        .collect()
+}
+
 static ACTIVE: OnceLock<CwdConfinement> = OnceLock::new();
 
 /// `Some` once parent folders are gated; holds what the user agreed to load.
@@ -173,6 +190,7 @@ impl CwdConfinement {
                     .chain(RESOLVER_READ_ROOTS)
                     .filter_map(|path| AbsolutePathBuf::from_absolute_path(path).ok())
                     .filter(|path| path.as_path().exists())
+                    .chain(home_toolchain_read_roots())
                     .chain(self.runtime_read_roots.iter().cloned())
                     .chain(approved_parent_items().unwrap_or_default())
                     .map(|path| read(path)),
