@@ -140,7 +140,8 @@ cargo build --release --offline --config ../../cargo-vendor.toml -p codex-cli --
 
 ## Configure your endpoints
 
-Copy the example and edit it:
+**Required before the first start:** create `~/.codex/boa-config.json`. Without it Codex
+fails at startup. Copy the example and edit it:
 
 ```bash
 mkdir -p ~/.codex
@@ -164,7 +165,8 @@ cp boa-config.example.json ~/.codex/boa-config.json
 | `env_key` | Optional: name of an environment variable holding a bearer token |
 
 The file lives in `$CODEX_HOME` if that is set, otherwise `~/.codex`. Without it Codex
-has no endpoints and exits with a message saying where to create it.
+exits with a message saying where to create it (the one alternative is described under
+"Custom providers in `config.toml`").
 
 The server must implement the **Responses API** (`POST /v1/responses`); vLLM does.
 
@@ -184,11 +186,12 @@ Endpoints that are down are listed but cannot be selected.
 
 ## Custom providers in `config.toml`
 
-User-defined providers still work, and a `[model_providers.<id>]` block is enough on its
-own — `boa-config.json` is only needed for the probed-endpoint picker:
+User-defined providers still work. The TUI and `codex exec` can run without
+`boa-config.json` only if `config.toml` both defines the provider and names it in
+`local_endpoints` or `oss_provider`; a `[model_providers.<id>]` block alone is not enough:
 
 ```toml
-model_provider = "box"
+oss_provider = "box"
 
 [model_providers.box]
 name = "Box (vLLM)"          # required, and must not be one of the reserved names below
@@ -196,8 +199,8 @@ base_url = "http://192.168.1.143:8000/v1"
 env_key = "VLLM_API_KEY"
 ```
 
-With neither `boa-config.json` nor a `[model_providers.<id>]` block there is no provider,
-and nothing runs: anything that loads a configuration — the TUI, `codex exec`,
+With neither `boa-config.json` nor a `[model_providers.<id>]` block selected by
+`model_provider` there is no provider, and nothing runs: anything that loads a configuration — the TUI, `codex exec`,
 `codex app-server`, `codex exec-server`, `codex mcp`, `codex plugin …`, `codex debug …`,
 `codex migrate-*` — fails at load and prints the path to create.
 

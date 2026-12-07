@@ -342,6 +342,14 @@ pub(super) async fn run_main_inner(
         }
     };
     let model_provider_override = Some(local_selection.provider_id.clone());
+    // Config loading warns when config.toml disagrees with this.
+    if let Some(context_window) = local_selection.context_window {
+        codex_model_provider_info::set_probed_context_window(
+            &local_selection.provider_id,
+            &local_selection.model,
+            context_window,
+        );
+    }
 
     // Pass the selected provider to the embedded app-server so catalog reloads keep
     // the launch choice after workspace requirements are removed.

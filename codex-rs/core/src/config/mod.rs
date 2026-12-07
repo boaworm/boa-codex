@@ -4524,6 +4524,16 @@ impl Config {
             )
         });
 
+        if let (Some(model), Some(configured)) = (model.as_deref(), cfg.model_context_window)
+            && let Some(warning) = codex_model_provider_info::context_window_warning(
+                &model_provider_id,
+                model,
+                configured,
+            )
+        {
+            startup_warnings.push(warning);
+        }
+
         let log_dir = cfg
             .log_dir
             .as_ref()

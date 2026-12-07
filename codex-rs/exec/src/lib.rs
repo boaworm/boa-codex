@@ -607,6 +607,14 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
         })?
     };
     let model_provider = Some(local_selection.provider_id.clone());
+    // Config loading warns when config.toml disagrees with this.
+    if let Some(context_window) = local_selection.context_window {
+        codex_model_provider_info::set_probed_context_window(
+            &local_selection.provider_id,
+            &local_selection.model,
+            context_window,
+        );
+    }
     if let Some(context_window) = local_selection.context_window
         && bootstrap_config_toml.model_context_window.is_none()
     {

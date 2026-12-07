@@ -529,6 +529,32 @@ pub struct LocalEndpoint {
 /// File in `CODEX_HOME` (default `~/.codex`) that lists the local endpoints.
 pub const BOA_CONFIG_FILE: &str = "boa-config.json";
 
+/// Provider, model and context length that the server reported at startup.
+static PROBED_CONTEXT_WINDOW: std::sync::OnceLock<(String, String, i64)> =
+    std::sync::OnceLock::new();
+
+/// Records what the endpoint chosen at startup reported for its model.
+pub fn set_probed_context_window(provider_id: &str, model: &str, context_window: i64) {
+    let _ = PROBED_CONTEXT_WINDOW.set((provider_id.to_string(), model.to_string(), context_window));
+}
+
+/// A warning for a configured `model_context_window` that is not what the server reported
+/// for this provider and model. The configured value stays in effect.
+pub fn context_window_warning(provider_id: &str, model: &str, configured: i64) -> Option<String> {
+    let (probed_provider, probed_model, served) = PROBED_CONTEXT_WINDOW.get()?;
+    if probed_provider != provider_id || probed_model != model || *served == configured {
+        return None;
+    }
+    let effect = if configured > *served {
+        "requests can be rejected before Codex compacts the conversation"
+    } else {
+        "Codex compacts the conversation earlier than it has to"
+    };
+    Some(format!(
+        "model_context_window is set to {configured}, but the server reports {served} for {model}: {effect}. Remove the setting to use the server's value."
+    ))
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BoaConfig {
