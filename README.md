@@ -30,7 +30,9 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
   you, path by path; approving a directory covers what is below it. Approvals last
   until `/clear`, a new session or a restart. Readable without asking: the OS
   runtime, installed software (on macOS also `/Library/Developer`, `/opt/homebrew`,
-  `/usr/local`) and `~/.codex`; writing to those still asks. `--yolo`, allow rules
+  `/usr/local`), `~/.codex`, `~/.rustup` and `~/.cargo` (but not its credentials files);
+  writing to those still asks, except `~/.cargo/registry` and `~/.cargo/git`, which are
+  writable unless the sandbox is read-only. `--yolo`, allow rules
   and permission profiles do not lift this, and commands never run unsandboxed.
   The model can ask for paths before running a command. If it does not, Codex finds
   the blocked path in the error output of a failed command and offers to re-run it;

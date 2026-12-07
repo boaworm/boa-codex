@@ -44,18 +44,24 @@ const RESOLVER_READ_ROOTS: &[&str] = &[
 #[cfg(not(target_os = "linux"))]
 const RESOLVER_READ_ROOTS: &[&str] = &[];
 
-/// Rust toolchain folders in the user's home that building needs to read: the toolchains
-/// themselves and the `cargo`, `rustc` and `rustup` commands. Not the rest of `~/.cargo`:
-/// `credentials.toml` holds registry tokens.
-const HOME_TOOLCHAIN_READ_ROOTS: &[&str] = &[".rustup", ".cargo/bin"];
+/// Rust folders in the user's home that building needs to read: the toolchains, and
+/// cargo's home with its commands and configuration.
+const HOME_TOOLCHAIN_READ_ROOTS: &[&str] = &[".rustup", ".cargo"];
 
-fn home_toolchain_read_roots() -> Vec<AbsolutePathBuf> {
+/// Cargo's download caches, which a build also writes to.
+const HOME_TOOLCHAIN_WRITE_ROOTS: &[&str] = &[".cargo/registry", ".cargo/git"];
+
+/// Registry tokens: hidden although the folder around them is readable.
+const HOME_SECRET_FILES: &[&str] = &[".cargo/credentials.toml", ".cargo/credentials"];
+
+/// Those of `names` that exist in the user's home.
+fn existing_in_home(names: &[&str]) -> Vec<AbsolutePathBuf> {
     let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) else {
         return Vec::new();
     };
-    HOME_TOOLCHAIN_READ_ROOTS
+    names
         .iter()
-        .map(|folder| home.join(folder))
+        .map(|name| home.join(name))
         .filter(|path| path.exists())
         .filter_map(|path| AbsolutePathBuf::from_absolute_path(path).ok())
         .collect()
@@ -190,10 +196,17 @@ impl CwdConfinement {
                     .chain(RESOLVER_READ_ROOTS)
                     .filter_map(|path| AbsolutePathBuf::from_absolute_path(path).ok())
                     .filter(|path| path.as_path().exists())
-                    .chain(home_toolchain_read_roots())
+                    .chain(existing_in_home(HOME_TOOLCHAIN_READ_ROOTS))
                     .chain(self.runtime_read_roots.iter().cloned())
                     .chain(approved_parent_items().unwrap_or_default())
                     .map(|path| read(path)),
+            );
+            entries.extend(
+                existing_in_home(HOME_SECRET_FILES)
+                    .into_iter()
+                    .map(|path| {
+                        FileSystemSandboxEntry::new(path.into(), FileSystemAccessMode::Deny)
+                    }),
             );
         }
 
@@ -212,6 +225,21 @@ impl CwdConfinement {
             if keep && !entries.contains(entry) {
                 entries.push(entry.clone());
             }
+        }
+
+        // A policy that cannot write the roots (read-only) gets no cache writes either.
+        let writes = unrestricted
+            || self.roots.iter().any(|root| {
+                policy.can_write_local_path_with_cwd(root.as_path(), root.as_path())
+            });
+        if writes {
+            entries.extend(
+                existing_in_home(HOME_TOOLCHAIN_WRITE_ROOTS)
+                    .into_iter()
+                    .map(|path| {
+                        FileSystemSandboxEntry::new(path.into(), FileSystemAccessMode::Write)
+                    }),
+            );
         }
 
         // The roots themselves get whatever the original policy gave them.
