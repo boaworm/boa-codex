@@ -130,9 +130,6 @@ impl HistoryCell for PresentationCell {
 async fn owned_live_history_keeps_all_sources_in_each_presentation() {
     let (mut widget, _sender, _events, _operations) = make_chatwidget_manual_with_sender().await;
     widget.transcript.active_cell = Some(Box::new(PresentationCell("active")));
-    widget.pending_rate_limit_reset_hint = Some(history_cell::PlainHistoryCell::new(vec![
-        "rate limit hint".into(),
-    ]));
     let text = |lines: Option<Vec<HyperlinkLine>>| {
         lines
             .unwrap_or_default()
@@ -148,16 +145,10 @@ async fn owned_live_history_keeps_all_sources_in_each_presentation() {
 
     insta::assert_snapshot!(format!("{compact}\n---\n{raw}\n---\n{detailed}"), @"
     compact active
-
-    rate limit hint
     ---
     raw active
-
-    rate limit hint
     ---
     detailed active
-
-    rate limit hint
     ");
 }
 

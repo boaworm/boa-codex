@@ -75,12 +75,6 @@ pub struct Cli {
     #[arg(long = "no-alt-screen", default_value_t = false)]
     pub no_alt_screen: bool,
 
-    /// Run without the shared background server, even if it is already running.
-    /// Local patch: always on. The background daemon (managed install downloaded from
-    /// chatgpt.com) is not used by this build; the app-server always runs embedded.
-    #[arg(long, default_value_t = true, hide = true)]
-    pub no_daemon: bool,
-
     #[clap(skip)]
     pub config_overrides: CliConfigOverrides,
 }

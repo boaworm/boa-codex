@@ -89,13 +89,11 @@ pub(crate) use worktree_startup::ManagedTuiWorktree;
 
 mod activation_key_guard;
 mod additional_dirs;
-mod analytics;
 mod app;
 mod app_backtrack;
 mod app_command;
 mod app_event;
 mod app_event_sender;
-mod app_info;
 mod app_server_approval_conversions;
 mod app_server_session;
 mod approval_events;
@@ -122,7 +120,6 @@ mod experimental_features;
 mod image_decode;
 mod markdown_copy;
 mod permission_discovery;
-mod security_setup;
 mod worktree_browser;
 pub use custom_terminal::Terminal;
 mod assistant_directives;
@@ -851,12 +848,10 @@ macro_rules! boxed_future {
 pub(crate) use boxed_future;
 
 pub async fn run_main(
-    mut cli: Cli,
+    cli: Cli,
     arg0_paths: Arg0DispatchPaths,
     loader_overrides: LoaderOverrides,
 ) -> std::io::Result<AppExitInfo> {
-    // Local patch: never use the background daemon (see `Cli::no_daemon`).
-    cli.no_daemon = true;
     system_motion::initialize().await;
     startup_recovery::scope(async move {
         // Startup retains a large future for the whole session. Keep it off callers' stacks,

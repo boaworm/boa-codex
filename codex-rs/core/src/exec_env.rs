@@ -34,7 +34,15 @@ pub fn create_env(
     thread_id: Option<ThreadId>,
 ) -> HashMap<String, String> {
     let thread_id = thread_id.map(|thread_id| thread_id.to_string());
-    shell_environment::create_env(policy, thread_id.as_deref())
+    let mut env = shell_environment::create_env(policy, thread_id.as_deref());
+    // boa-codex: the bearer token of a model endpoint is for Codex, never for the commands
+    // the model runs, whatever the variable is called and whatever the policy says.
+    for endpoint in codex_model_provider_info::local_endpoints() {
+        if let Some(env_key) = &endpoint.env_key {
+            env.remove(env_key);
+        }
+    }
+    env
 }
 
 /// Exposes the shared root-session identity and harness version to shell commands.
@@ -84,6 +92,24 @@ pub(crate) fn inject_confined_tmpdir(env: &mut HashMap<String, String>) {
     };
     if std::fs::create_dir_all(&dir).is_ok() {
         env.insert("TMPDIR".to_string(), dir.to_string_lossy().into_owned());
+    }
+}
+
+/// boa-codex: cargo keeps what it downloads in one folder for the whole machine
+/// (`~/.cargo`), outside the confinement, and every other Rust project builds from it. In
+/// a Rust project started without `CARGO_HOME`, confined commands get a cargo home of
+/// their own in the launch directory instead, so a build writes nothing outside it.
+pub(crate) fn inject_confined_cargo_home(env: &mut HashMap<String, String>) {
+    if env.contains_key("CARGO_HOME") {
+        return;
+    }
+    let Some(dir) =
+        codex_protocol::cwd_confinement::active().and_then(|c| c.project_cargo_home())
+    else {
+        return;
+    };
+    if std::fs::create_dir_all(&dir).is_ok() {
+        env.insert("CARGO_HOME".to_string(), dir.to_string_lossy().into_owned());
     }
 }
 

@@ -385,15 +385,6 @@ impl AppLinkView {
     }
 
     fn complete_external_flow_and_close(&mut self) {
-        let should_refresh_connectors = self
-            .elicitation_target
-            .as_ref()
-            .is_none_or(|target| target.server_name == MCP_CODEX_APPS_SERVER_NAME);
-        if should_refresh_connectors {
-            self.app_event_tx.send(AppEvent::RefreshConnectors {
-                force_refetch: true,
-            });
-        }
         if self.is_tool_suggestion() {
             self.resolve_elicitation(McpServerElicitationAction::Accept);
         }

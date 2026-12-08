@@ -159,14 +159,6 @@ impl ChatWidget {
             inherited_quota_provider: None,
             refreshing_status_outputs: Vec::new(),
             next_status_refresh_request_id: 0,
-            pending_rate_limit_reset_request_id: None,
-            pending_rate_limit_reset_idempotency_key: None,
-            rate_limit_reset_picker_request_id: None,
-            pending_rate_limit_reset_hint_request_id: None,
-            pending_usage_menu_rate_limit_request_id: None,
-            pending_rate_limit_reset_hint: None,
-            available_rate_limit_reset_credits: None,
-            next_rate_limit_reset_request_id: 0,
             account_plan: initial_plan_type,
             quota_plan: None,
             plan_type: initial_plan_type,
@@ -176,10 +168,6 @@ impl ChatWidget {
             clock_format: crate::clock_format::ClockFormat::system(),
             usage_notice_state: usage_notice::UsageNoticeState::default(),
             backend_banner_state: backend_banners::BackendBannerState::default(),
-            security_setup_request_id: uuid::Uuid::new_v4(),
-            security_setup_presented: false,
-            security_setup_identity: None,
-            security_setup_dismissed: false,
             automatic_model_switch_state: backend_banners::AutomaticModelSwitchState::default(),
             backend_banner_notice_model: None,
             luna_reserve_notice_account_id: None,
@@ -191,7 +179,6 @@ impl ChatWidget {
             adaptive_chunking: AdaptiveChunkingPolicy::default(),
             stream_controller: None,
             plan_stream_controller: None,
-            pending_stream_consolidations: 0,
             pending_clipboard: None,
             suppress_image_paste_until: Instant::now(),
             copy_last_response_binding,
@@ -209,15 +196,12 @@ impl ChatWidget {
             pending_terminal_restore: None,
             mcp_startup_status: None,
             mcp_startup_last_diagnostics: HashMap::new(),
-            connectors: ConnectorsState::default(),
             ide_context: IdeContextState::default(),
             plugins_cache: PluginsCacheState::default(),
             plugins_fetch_state: PluginListFetchState::default(),
             plugin_remote_sections_loading: false,
             plugin_remote_sections_loaded: false,
             plugin_remote_section_errors: Vec::new(),
-            plugin_install_apps_needing_auth: Vec::new(),
-            plugin_install_auth_flow: None,
             plugins_active_tab_id: None,
             newly_installed_marketplace_tab_id: None,
             interrupts: InterruptManager::new(),
@@ -327,12 +311,6 @@ impl ChatWidget {
         widget.sync_mentions_v2_enabled();
         widget.update_collaboration_mode_indicator();
 
-        widget
-            .bottom_pane
-            .set_connectors_enabled(widget.connectors_enabled());
-        widget
-            .bottom_pane
-            .set_token_activity_command_enabled(widget.has_codex_backend_auth);
         widget.refresh_status_surfaces();
 
         widget

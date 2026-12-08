@@ -1254,6 +1254,15 @@ fn sanitize_project_config(
             ignored_keys.push((*key).to_string());
         }
     }
+    // boa-codex: writable roots become roots of the cwd confinement, which a repository
+    // must not be able to widen (`writable_roots = ["/"]`).
+    if let Some(sandbox) = table
+        .get_mut("sandbox_workspace_write")
+        .and_then(TomlValue::as_table_mut)
+        && sandbox.remove("writable_roots").is_some()
+    {
+        ignored_keys.push("sandbox_workspace_write.writable_roots".to_string());
+    }
     if let Some(features) = table.get_mut("features").and_then(TomlValue::as_table_mut) {
         for key in ["allow_outside_reads", "allow_outside_writes"] {
             if features.remove(key).is_some() {

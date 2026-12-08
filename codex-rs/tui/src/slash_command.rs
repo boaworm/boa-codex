@@ -20,8 +20,6 @@ pub enum SlashCommand {
     Approvals,
     Keymap,
     Vim,
-    #[strum(serialize = "setup-default-sandbox")]
-    ElevateSandbox,
     Experimental,
     #[strum(to_string = "approve")]
     AutoReview,
@@ -37,7 +35,6 @@ pub enum SlashCommand {
     Resume,
     Fork,
     Worktree,
-    App,
     Init,
     Compact,
     Config,
@@ -58,15 +55,12 @@ pub enum SlashCommand {
     Cd,
     #[strum(to_string = "pwd", serialize = "cwd")]
     Pwd,
-    Usage,
     DebugConfig,
     Title,
     Statusline,
     Theme,
     Mcp,
-    Apps,
     Plugins,
-    Logout,
     Quit,
     Exit,
     Rollout,
@@ -101,7 +95,6 @@ impl SlashCommand {
             SlashCommand::Clear => "clear the terminal and start a new chat",
             SlashCommand::Fork => "fork the current chat",
             SlashCommand::Worktree => "start or continue a conversation in a new worktree",
-            SlashCommand::App => "continue this session in the Desktop app",
             SlashCommand::Quit | SlashCommand::Exit => "exit Codex",
             SlashCommand::Copy => "copy the last response or part of it",
             SlashCommand::Export => "export the conversation as markdown",
@@ -116,7 +109,6 @@ impl SlashCommand {
             SlashCommand::Status => "show current session configuration and token usage",
             SlashCommand::Cd => "change the current working directory",
             SlashCommand::Pwd => "show the current working directory",
-            SlashCommand::Usage => "view account usage or use a usage limit reset",
             SlashCommand::DebugConfig => "show config layers and requirement sources for debugging",
             SlashCommand::Title => "configure which items appear in the terminal title",
             SlashCommand::Statusline => "configure which items appear in the status line",
@@ -140,16 +132,13 @@ impl SlashCommand {
             SlashCommand::Approvals => "list what Codex remembers for this session",
             SlashCommand::Keymap => "remap TUI shortcuts",
             SlashCommand::Vim => "toggle Vim mode for the composer",
-            SlashCommand::ElevateSandbox => "set up elevated agent sandbox",
             SlashCommand::Experimental => "toggle experimental features",
             SlashCommand::AutoReview => "approve one retry of a recent auto-review denial",
             SlashCommand::Memories => "configure memory use and generation",
             SlashCommand::Mcp => {
                 "list MCP tools; /mcp verbose or /mcp login <name> [--environment <id>]"
             }
-            SlashCommand::Apps => "manage apps",
             SlashCommand::Plugins => "browse plugins",
-            SlashCommand::Logout => "log out of Codex",
             SlashCommand::Rollout => "print the rollout file path",
             SlashCommand::TestApproval => "test approval request",
         }
@@ -183,7 +172,6 @@ impl SlashCommand {
                 | SlashCommand::Raw
                 | SlashCommand::Cd
                 | SlashCommand::Pwd
-                | SlashCommand::Usage
                 | SlashCommand::Side
                 | SlashCommand::Btw
                 | SlashCommand::Resume
@@ -203,7 +191,6 @@ impl SlashCommand {
                 | SlashCommand::Status
                 | SlashCommand::Warnings
                 | SlashCommand::Pwd
-                | SlashCommand::Usage
                 | SlashCommand::Ide
                 | SlashCommand::Rename
         )
@@ -250,7 +237,6 @@ impl SlashCommand {
             | SlashCommand::Keymap
             | SlashCommand::Tui
             | SlashCommand::Vim
-            | SlashCommand::ElevateSandbox
             | SlashCommand::Experimental
             | SlashCommand::Memories
             | SlashCommand::Import
@@ -258,7 +244,6 @@ impl SlashCommand {
             | SlashCommand::Plan
             | SlashCommand::Cd
             | SlashCommand::Clear
-            | SlashCommand::Logout
             | SlashCommand::MemoryDrop
             | SlashCommand::MemoryUpdate => false,
             SlashCommand::Diff
@@ -278,14 +263,11 @@ impl SlashCommand {
             | SlashCommand::Status
             | SlashCommand::Warnings
             | SlashCommand::Pwd
-            | SlashCommand::Usage
             | SlashCommand::DebugConfig
             | SlashCommand::Ps
             | SlashCommand::Stop
-            | SlashCommand::App
             | SlashCommand::Goal
             | SlashCommand::Mcp
-            | SlashCommand::Apps
             | SlashCommand::Plugins
             | SlashCommand::Title
             | SlashCommand::Statusline
@@ -305,7 +287,6 @@ impl SlashCommand {
     fn is_visible(self) -> bool {
         match self {
             SlashCommand::Copy => !cfg!(target_os = "android"),
-            SlashCommand::App => cfg!(target_os = "macos"),
             SlashCommand::Rollout | SlashCommand::TestApproval => cfg!(debug_assertions),
             _ => true,
         }
@@ -346,7 +327,6 @@ mod tests {
         assert!(SlashCommand::Raw.available_during_task());
         assert!(SlashCommand::Raw.available_in_side_conversation());
         assert!(SlashCommand::Raw.supports_inline_args());
-        assert!(SlashCommand::App.available_during_task());
     }
 
     #[test]

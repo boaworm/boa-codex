@@ -72,7 +72,7 @@ async fn statusline_reads_the_selected_stdio_resource_on_the_displayed_thread() 
             fs::create_dir(&project)?;
             register_provider(&project.join("config.toml"), &shadow, &barrier)?;
         }
-        let args = ["--no-daemon"];
+        let args: [&str; 0] = [];
         let mut terminal = PtyCodex::start_cli(&cwd, client, &args)?;
         terminal
             .wait_for_screen("Initializing…")

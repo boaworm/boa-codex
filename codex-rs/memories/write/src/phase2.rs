@@ -324,7 +324,6 @@ mod agent {
         agent_config.memories.use_memories = false;
         // Background memory work must not send user-facing completion notifications.
         agent_config.notify = None;
-        agent_config.include_apps_instructions = false;
         agent_config.mcp_servers = Constrained::allow_only(HashMap::new());
         // Approval policy
         agent_config.permissions.approval_policy = Constrained::allow_only(AskForApproval::Never);

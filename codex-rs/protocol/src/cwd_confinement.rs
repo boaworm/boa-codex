@@ -44,15 +44,73 @@ const RESOLVER_READ_ROOTS: &[&str] = &[
 #[cfg(not(target_os = "linux"))]
 const RESOLVER_READ_ROOTS: &[&str] = &[];
 
-/// Rust folders in the user's home that building needs to read: the toolchains, and
-/// cargo's home with its commands and configuration.
-const HOME_TOOLCHAIN_READ_ROOTS: &[&str] = &[".rustup", ".cargo"];
+/// The Rust toolchains in the user's home, which building needs to read.
+const HOME_TOOLCHAIN_READ_ROOTS: &[&str] = &[".rustup"];
 
-/// Cargo's download caches, which a build also writes to.
-const HOME_TOOLCHAIN_WRITE_ROOTS: &[&str] = &[".cargo/registry", ".cargo/git"];
+/// Cargo's download caches, inside its home. Outside the launch directory they are not
+/// writable by default: sources unpacked there are compiled, and their build scripts run,
+/// by every later `cargo build` on this machine, outside any sandbox. An approved cargo
+/// network command (`cargo fetch`, ...) gets them for that run, see
+/// [`cargo_cache_write_roots`]; anything else has to ask.
+const CARGO_CACHES: &[&str] = &["registry", "git"];
 
-/// Registry tokens: hidden although the folder around them is readable.
-const HOME_SECRET_FILES: &[&str] = &[".cargo/credentials.toml", ".cargo/credentials"];
+/// Registry tokens in cargo's home: hidden although the folder around them is readable.
+const CARGO_SECRET_FILES: &[&str] = &["credentials.toml", "credentials"];
+
+/// Where a Rust project started without `CARGO_HOME` keeps cargo's downloads: in the
+/// launch directory, like `node_modules`, so that building never writes outside it.
+const PROJECT_CARGO_HOME: &str = ".cargo-home";
+
+/// Cargo's home as Codex was started: `$CARGO_HOME`, else `~/.cargo`. Commands read
+/// cargo's programs and configuration from it.
+fn cargo_home() -> Option<std::path::PathBuf> {
+    std::env::var_os("CARGO_HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".cargo"))
+        })
+}
+
+/// Those of `names` that exist in cargo's home.
+fn existing_in_cargo_home(names: &[&str]) -> Vec<AbsolutePathBuf> {
+    let Some(cargo_home) = cargo_home() else {
+        return Vec::new();
+    };
+    names
+        .iter()
+        .map(|name| cargo_home.join(name))
+        .filter(|path| path.exists())
+        .filter_map(|path| AbsolutePathBuf::from_absolute_path(path).ok())
+        .collect()
+}
+
+/// Credentials, and what was said in other sessions, in Codex's own home: hidden although
+/// the folder around them is readable. Codex reads these itself, outside the sandbox.
+const CODEX_HOME_SECRETS: &[&str] = &[
+    "auth.json",
+    ".env",
+    ".credentials.json",
+    "history.jsonl",
+    "sessions",
+    "archived_sessions",
+];
+
+/// Inside `.git`, what git executes or takes commands from: hooks, and the configuration
+/// (`core.sshCommand`, `core.fsmonitor`, aliases, credential helpers, remote URLs). The
+/// rest of `.git` is writable so that commands can commit; these two stay read-only, or
+/// a command could plant code that runs outside the sandbox the next time the user, or an
+/// approved `git fetch`, runs git here. Changing them asks, like any other protected path.
+const GIT_READ_ONLY: &[&str] = &["config", "hooks"];
+
+/// Cargo's download caches that exist, for a command that was approved to use them.
+pub fn cargo_cache_write_roots() -> Vec<AbsolutePathBuf> {
+    // With a cargo home in the launch directory, nothing is downloaded anywhere else.
+    if active().is_some_and(|confinement| confinement.project_cargo_home().is_some()) {
+        return Vec::new();
+    }
+    existing_in_cargo_home(CARGO_CACHES)
+}
 
 /// Those of `names` that exist in the user's home.
 fn existing_in_home(names: &[&str]) -> Vec<AbsolutePathBuf> {
@@ -163,6 +221,24 @@ impl CwdConfinement {
         self.roots.first().map(|root| root.as_path().join("tmp"))
     }
 
+    /// Where cargo keeps its downloads for this session when the user did not choose:
+    /// `.cargo-home` in the launch directory, if that is a Rust project (a `Cargo.toml`
+    /// in it or one folder down). `None` when `CARGO_HOME` was set at startup, which is
+    /// how the user picks another place, the shared `~/.cargo` included.
+    pub fn project_cargo_home(&self) -> Option<std::path::PathBuf> {
+        if std::env::var_os("CARGO_HOME").is_some() {
+            return None;
+        }
+        let root = self.roots.first()?.as_path();
+        let is_rust_project = root.join("Cargo.toml").is_file()
+            || std::fs::read_dir(root).is_ok_and(|entries| {
+                entries
+                    .flatten()
+                    .any(|entry| entry.path().join("Cargo.toml").is_file())
+            });
+        is_rust_project.then(|| root.join(PROJECT_CARGO_HOME))
+    }
+
     /// Narrows `profile` to this confinement. Applying it twice is harmless.
     ///
     /// `workspace_roots` binds symbolic `:workspace_roots` entries; `None` means
@@ -197,13 +273,25 @@ impl CwdConfinement {
                     .filter_map(|path| AbsolutePathBuf::from_absolute_path(path).ok())
                     .filter(|path| path.as_path().exists())
                     .chain(existing_in_home(HOME_TOOLCHAIN_READ_ROOTS))
+                    .chain(
+                        cargo_home()
+                            .filter(|path| path.exists())
+                            .and_then(|path| AbsolutePathBuf::from_absolute_path(path).ok()),
+                    )
                     .chain(self.runtime_read_roots.iter().cloned())
                     .chain(approved_parent_items().unwrap_or_default())
                     .map(|path| read(path)),
             );
             entries.extend(
-                existing_in_home(HOME_SECRET_FILES)
+                existing_in_cargo_home(CARGO_SECRET_FILES)
                     .into_iter()
+                    .chain(self.runtime_read_roots.iter().flat_map(|root| {
+                        CODEX_HOME_SECRETS
+                            .iter()
+                            .map(|name| root.join(name))
+                            .filter(|path| path.as_path().exists())
+                            .collect::<Vec<_>>()
+                    }))
                     .map(|path| {
                         FileSystemSandboxEntry::new(path.into(), FileSystemAccessMode::Deny)
                     }),
@@ -225,21 +313,6 @@ impl CwdConfinement {
             if keep && !entries.contains(entry) {
                 entries.push(entry.clone());
             }
-        }
-
-        // A policy that cannot write the roots (read-only) gets no cache writes either.
-        let writes = unrestricted
-            || self.roots.iter().any(|root| {
-                policy.can_write_local_path_with_cwd(root.as_path(), root.as_path())
-            });
-        if writes {
-            entries.extend(
-                existing_in_home(HOME_TOOLCHAIN_WRITE_ROOTS)
-                    .into_iter()
-                    .map(|path| {
-                        FileSystemSandboxEntry::new(path.into(), FileSystemAccessMode::Write)
-                    }),
-            );
         }
 
         // The roots themselves get whatever the original policy gave them.
@@ -266,6 +339,13 @@ impl CwdConfinement {
                     root.join(".git").into(),
                     FileSystemAccessMode::Write,
                 ));
+                entries.extend(
+                    GIT_READ_ONLY
+                        .iter()
+                        .map(|name| root.join(".git").join(name))
+                        .filter(|path| path.as_path().exists())
+                        .map(read),
+                );
             }
         }
 

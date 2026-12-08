@@ -116,3 +116,28 @@ fn unparsed_scripts_are_still_searched() {
         Some(("git push".into(), true))
     );
 }
+
+#[test]
+fn lfs_and_submodules_are_judged_by_what_they_do() {
+    assert_eq!(label("git lfs pull"), Some(("git lfs".into(), false)));
+    assert_eq!(
+        label("git lfs push origin main"),
+        Some(("git lfs push".into(), true))
+    );
+    assert_eq!(
+        label("git submodule update --init"),
+        Some(("git submodule".into(), false))
+    );
+    assert_eq!(
+        label("git submodule foreach 'git push'"),
+        Some(("git push".into(), true))
+    );
+    assert_eq!(
+        label("git submodule foreach ./sync.sh"),
+        Some(("git submodule foreach".into(), true))
+    );
+    assert_eq!(
+        label("git send-pack origin"),
+        Some(("git send-pack".into(), true))
+    );
+}

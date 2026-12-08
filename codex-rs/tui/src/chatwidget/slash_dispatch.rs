@@ -39,7 +39,6 @@ const SIDE_SLASH_COMMAND_UNAVAILABLE_HINT: &str =
     "Press Ctrl+C to return to the main thread first.";
 const GOAL_USAGE_HINT: &str = "Example: /goal improve benchmark coverage";
 const RAW_USAGE: &str = "Usage: /raw [on|off]";
-const USAGE_CHATGPT_LOGIN_REQUIRED: &str = "Sign in with ChatGPT to use /usage.";
 
 impl ChatWidget {
     /// Dispatch a bare slash command and record its staged local-history entry.
@@ -316,16 +315,6 @@ impl ChatWidget {
             SlashCommand::Worktree => {
                 self.show_managed_worktree_picker();
             }
-            SlashCommand::App => {
-                let Some(thread_id) = self.thread_id else {
-                    self.add_error_message(
-                        "Session is still starting; try /app again in a moment.".to_string(),
-                    );
-                    return;
-                };
-                self.app_event_tx
-                    .send(AppEvent::OpenDesktopThread { thread_id });
-            }
             SlashCommand::Init => {
                 const INIT_PROMPT: &str = include_str!("../../assets/prompt_for_init_command.md");
                 self.submit_user_message(INIT_PROMPT.to_string().into());
@@ -416,12 +405,6 @@ impl ChatWidget {
             SlashCommand::Keymap => {
                 self.open_keymap_picker();
             }
-            SlashCommand::ElevateSandbox => {
-                {
-                    let _ = &self.session_telemetry;
-                    // Not supported; on non-Windows this command should never be reachable.
-                }
-            }
             SlashCommand::Experimental => {
                 self.open_experimental_popup();
             }
@@ -433,9 +416,6 @@ impl ChatWidget {
             }
             SlashCommand::Quit | SlashCommand::Exit => {
                 self.request_quit_without_confirmation();
-            }
-            SlashCommand::Logout => {
-                self.app_event_tx.send(AppEvent::Logout);
             }
             SlashCommand::Copy => {
                 self.show_copy_picker();
@@ -515,11 +495,6 @@ impl ChatWidget {
                     /*hint*/ None,
                 );
             }
-            SlashCommand::Usage => {
-                if self.ensure_usage_command_available() {
-                    self.open_usage_menu();
-                }
-            }
             SlashCommand::Ide => {
                 self.handle_ide_command();
             }
@@ -552,9 +527,6 @@ impl ChatWidget {
             }
             SlashCommand::Mcp => {
                 self.add_mcp_output(McpServerStatusDetail::ToolsAndAuthOnly);
-            }
-            SlashCommand::Apps => {
-                self.add_connectors_output();
             }
             SlashCommand::Plugins => {
                 self.add_plugins_output();
@@ -786,18 +758,6 @@ impl ChatWidget {
             SlashCommand::Cd => self.request_working_directory_change(trimmed),
             SlashCommand::Pwd => {
                 self.add_error_message("Usage: /pwd".to_string());
-            }
-            SlashCommand::Usage => {
-                if self.ensure_usage_command_available() {
-                    match crate::analytics::TokenActivityView::parse(trimmed) {
-                        Some(view) => self
-                            .app_event_tx
-                            .send(AppEvent::OpenAnalytics { view: Some(view) }),
-                        None => self.add_error_message(
-                            "Usage: /usage [daily|weekly|cumulative]".to_string(),
-                        ),
-                    }
-                }
             }
             SlashCommand::Ide => {
                 self.handle_ide_command_args(trimmed);
@@ -1203,28 +1163,15 @@ impl ChatWidget {
     }
 
     pub(super) fn builtin_command_flags(&self) -> BuiltinCommandFlags {
-        let allow_elevate_sandbox = false;
-
         BuiltinCommandFlags {
             collaboration_modes_enabled: self.collaboration_modes_enabled(),
-            connectors_enabled: self.connectors_enabled(),
             plugins_command_enabled: self.config.features.enabled(Feature::Plugins),
-            token_activity_command_enabled: self.has_codex_backend_auth,
             goal_command_enabled: self.config.features.enabled(Feature::Goals),
             service_tier_commands_enabled: !self.current_model_service_tier_commands().is_empty(),
             daybreak_command_description: self.daybreak_command_description(),
             worktrees_enabled: self.local_worktree_operations,
-            allow_elevate_sandbox,
             side_conversation_active: self.active_side_conversation,
         }
-    }
-
-    fn ensure_usage_command_available(&mut self) -> bool {
-        if self.has_codex_backend_auth {
-            return true;
-        }
-        self.add_error_message(USAGE_CHATGPT_LOGIN_REQUIRED.to_string());
-        false
     }
 
     fn queued_command_drain_result(&self, cmd: SlashCommand) -> QueueDrain {
@@ -1235,14 +1182,12 @@ impl ChatWidget {
             SlashCommand::Ide
             | SlashCommand::Status
             | SlashCommand::Pwd
-            | SlashCommand::Usage
             | SlashCommand::DebugConfig
             | SlashCommand::Ps
             | SlashCommand::Stop
             | SlashCommand::MemoryDrop
             | SlashCommand::MemoryUpdate
             | SlashCommand::Mcp
-            | SlashCommand::Apps
             | SlashCommand::Plugins
             | SlashCommand::Rollout
             | SlashCommand::Copy
@@ -1250,7 +1195,6 @@ impl ChatWidget {
             | SlashCommand::Vim
             | SlashCommand::Daybreak
             | SlashCommand::Diff
-            | SlashCommand::App
             | SlashCommand::Rename
             | SlashCommand::Recap
             | SlashCommand::TestApproval => QueueDrain::Continue,
@@ -1287,13 +1231,11 @@ impl ChatWidget {
             | SlashCommand::Agents
             | SlashCommand::MultiAgents
             | SlashCommand::Permissions
-            | SlashCommand::ElevateSandbox
             | SlashCommand::Experimental
             | SlashCommand::AutoReview
             | SlashCommand::Memories
             | SlashCommand::Quit
             | SlashCommand::Exit
-            | SlashCommand::Logout
             | SlashCommand::Mention
             | SlashCommand::Skills
             | SlashCommand::Import

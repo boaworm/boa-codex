@@ -80,8 +80,8 @@ pub(super) fn validate_options(command: &Command, root: &ArgMatches) -> Result<(
         };
         let message = match arg.get_long() {
             Some("cd") => continue,
-            // These flags already have dedicated diagnostics in the CLI and session startup.
-            Some("worktree" | "no-daemon") => continue,
+            // This flag already has dedicated diagnostics in the CLI and session startup.
+            Some("worktree") => continue,
             Some("model") => {
                 "`codex queue` does not support `--model`; queued messages use the thread's model"
                     .to_string()

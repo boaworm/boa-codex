@@ -623,7 +623,7 @@ fn no_daemon_skips_startup_and_discovery() -> Result<()> {
         } else {
             None
         };
-        let mut terminal = PtyCodex::start(workspace.path(), home, &["--no-daemon"])?;
+        let mut terminal = PtyCodex::start(workspace.path(), home, &[])?;
         terminal.wait_for_startup()?;
         terminal.write_input(b"/status")?;
         terminal.wait_for_screen("show current session configuration")?;

@@ -76,14 +76,12 @@ pub(crate) fn remember(
     permissions: &AdditionalPermissionProfile,
 ) {
     // The network is approved command by command, never for the session, and neither are
-    // the ssh login files that go with it.
-    let ssh_login = crate::tools::network_gate::ssh_login_grants();
+    // the files that go with it: the ssh login and cargo's download caches.
+    let run_only = crate::tools::network_gate::run_only_grants();
     let file_system = permissions.file_system.clone().and_then(|mut file_system| {
-        if let Some(ssh_login) = &ssh_login {
-            file_system
-                .entries
-                .retain(|entry| !ssh_login.entries.contains(entry));
-        }
+        file_system
+            .entries
+            .retain(|entry| !run_only.iter().any(|grants| grants.entries.contains(entry)));
         (!file_system.entries.is_empty()).then_some(file_system)
     });
     let permissions = AdditionalPermissionProfile {
@@ -279,6 +277,14 @@ fn resolve(candidate: &str, cwd: &Path) -> Option<AbsolutePathBuf> {
             Component::CurDir => {}
             other => normalized.push(other),
         }
+    }
+    // The text comes from the command's own output, so a command can print whatever it
+    // likes here. Never offer a folder that holds the user's home or a launch directory:
+    // approving it would open up everything below it. (`/` has no parent and is refused
+    // by the next line.)
+    let too_broad = |inside: &Path| inside.starts_with(&normalized);
+    if std::env::var_os("HOME").is_some_and(|home| too_broad(Path::new(&home))) || too_broad(cwd) {
+        return None;
     }
     // This runs in Codex itself, outside the command sandbox.
     normalized.parent()?.symlink_metadata().ok()?;

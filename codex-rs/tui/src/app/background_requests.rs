@@ -6,14 +6,8 @@
 
 use super::plugin_mentions::fetch_plugin_mentions;
 use super::*;
-use crate::app_event::ConnectorsSnapshot;
-use crate::app_info::app_info_from_api;
 use crate::chatwidget::ThreadUsageOutcome;
 use crate::config_update::format_config_error;
-use codex_app_server_protocol::AppsListParams;
-use codex_app_server_protocol::AppsListResponse;
-use codex_app_server_protocol::ConsumeAccountRateLimitResetCreditParams;
-use codex_app_server_protocol::ConsumeAccountRateLimitResetCreditResponse;
 use codex_app_server_protocol::GetAccountRateLimitsParams;
 use codex_app_server_protocol::GetAccountTokenUsageParams;
 use codex_app_server_protocol::GetAccountTokenUsageResponse;
@@ -111,10 +105,7 @@ impl App {
         app_server: &AppServerSession,
         origin: RateLimitRefreshOrigin,
     ) {
-        if matches!(
-            origin,
-            RateLimitRefreshOrigin::Recovery | RateLimitRefreshOrigin::ResetConsume { .. }
-        ) {
+        if matches!(origin, RateLimitRefreshOrigin::Recovery) {
             self.chat_widget.invalidate_ordinary_usage_recovery();
             self.chat_widget.hold_rate_limit_recovery();
         }
@@ -130,18 +121,14 @@ impl App {
         tokio::spawn(async move {
             let request = fetch_account_rate_limits(request_handle, origin);
             let result = match origin {
-                RateLimitRefreshOrigin::Recovery
-                | RateLimitRefreshOrigin::Periodic
-                | RateLimitRefreshOrigin::ResetConsume { .. }
-                | RateLimitRefreshOrigin::ResetPicker { .. } => {
+                RateLimitRefreshOrigin::Recovery | RateLimitRefreshOrigin::Periodic => {
                     tokio::time::timeout(RATE_LIMIT_RESET_REQUEST_TIMEOUT, request)
                         .await
                         .map_err(|_| "account/rateLimits/read timed out in TUI".to_string())
                         .and_then(|result| result.map_err(|err| err.to_string()))
                 }
-                RateLimitRefreshOrigin::StartupPrefetch { .. }
-                | RateLimitRefreshOrigin::StatusCommand { .. }
-                | RateLimitRefreshOrigin::UsageMenu { .. } => {
+                RateLimitRefreshOrigin::StartupPrefetch
+                | RateLimitRefreshOrigin::StatusCommand { .. } => {
                     request.await.map_err(|err| err.to_string())
                 }
             };
@@ -179,36 +166,6 @@ impl App {
             app_event_tx.send(AppEvent::ThreadUsageLoaded {
                 thread_id,
                 request_id,
-                result,
-            });
-        });
-    }
-
-    pub(super) fn consume_rate_limit_reset_credit(
-        &mut self,
-        app_server: &AppServerSession,
-        request_id: u64,
-        idempotency_key: String,
-        credit_id: Option<String>,
-    ) {
-        let request_handle = app_server.request_handle();
-        let app_event_tx = self.app_event_tx.clone();
-        tokio::spawn(async move {
-            let result = tokio::time::timeout(
-                RATE_LIMIT_RESET_REQUEST_TIMEOUT,
-                consume_rate_limit_reset_credit_request(
-                    request_handle,
-                    idempotency_key.clone(),
-                    credit_id.clone(),
-                ),
-            )
-            .await
-            .map_err(|_| "account/rateLimitResetCredit/consume timed out in TUI".to_string())
-            .and_then(|result| result.map_err(|err| err.to_string()));
-            app_event_tx.send(AppEvent::RateLimitResetCreditConsumed {
-                request_id,
-                idempotency_key,
-                credit_id,
                 result,
             });
         });
@@ -288,34 +245,6 @@ impl App {
             .await
             .map_err(|err| format!("{err:#}"));
             app_event_tx.send(AppEvent::SkillsListLoaded { cwd, result });
-        });
-    }
-
-    pub(super) fn fetch_connectors_list(
-        &mut self,
-        app_server: &AppServerSession,
-        force_refetch: bool,
-    ) {
-        let request_handle = app_server.request_handle();
-        let app_event_tx = self.app_event_tx.clone();
-        let thread_id = self.current_displayed_thread_id();
-        let cwd = self.chat_widget.config_ref().cwd.to_path_buf();
-        let generation = self.chat_widget.connector_scope_generation();
-        tokio::spawn(async move {
-            let result = fetch_connectors_list(
-                request_handle,
-                force_refetch,
-                thread_id.map(|thread_id| thread_id.to_string()),
-            )
-            .await
-            .map_err(|err| err.to_string());
-            app_event_tx.send(AppEvent::ConnectorsLoaded {
-                thread_id,
-                cwd,
-                generation,
-                result,
-                is_final: true,
-            });
         });
     }
 
@@ -784,24 +713,6 @@ pub(super) async fn fetch_thread_usage(
         .unwrap_or(ThreadUsageOutcome::Disabled))
 }
 
-pub(super) async fn consume_rate_limit_reset_credit_request(
-    request_handle: AppServerRequestHandle,
-    idempotency_key: String,
-    credit_id: Option<String>,
-) -> Result<ConsumeAccountRateLimitResetCreditResponse> {
-    let request_id = RequestId::String(format!("consume-rate-limit-reset-{}", Uuid::new_v4()));
-    request_handle
-        .request_typed(ClientRequest::ConsumeAccountRateLimitResetCredit {
-            request_id,
-            params: ConsumeAccountRateLimitResetCreditParams {
-                idempotency_key,
-                credit_id,
-            },
-        })
-        .await
-        .wrap_err("account/rateLimitResetCredit/consume failed in TUI")
-}
-
 pub(super) async fn fetch_workspace_messages(
     request_handle: AppServerRequestHandle,
 ) -> Result<codex_app_server_protocol::GetWorkspaceMessagesResponse> {
@@ -840,29 +751,6 @@ pub(super) async fn fetch_skills_list(
         .request_typed(ClientRequest::SkillsList { request_id, params })
         .await
         .wrap_err("skills/list failed in TUI")
-}
-
-pub(super) async fn fetch_connectors_list(
-    request_handle: AppServerRequestHandle,
-    force_refetch: bool,
-    thread_id: Option<String>,
-) -> Result<ConnectorsSnapshot> {
-    let request_id = RequestId::String(format!("apps-list-{}", Uuid::new_v4()));
-    let response: AppsListResponse = request_handle
-        .request_typed(ClientRequest::AppsList {
-            request_id,
-            params: AppsListParams {
-                cursor: None,
-                limit: None,
-                thread_id,
-                force_refetch,
-            },
-        })
-        .await
-        .wrap_err("app/list failed in TUI")?;
-    Ok(ConnectorsSnapshot {
-        connectors: response.data.into_iter().map(app_info_from_api).collect(),
-    })
 }
 
 pub(super) async fn fetch_plugins_list(

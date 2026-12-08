@@ -319,8 +319,6 @@ use self::session::SessionSettingsCommit;
 pub(crate) use self::session::SessionSettingsUpdate;
 #[cfg(test)]
 use self::turn::AssistantMessageStreamParsers;
-#[cfg(test)]
-use self::turn::collect_explicit_app_ids_from_skill_items;
 use self::turn_context::TurnContext;
 #[cfg(test)]
 mod rollout_reconstruction_tests;
@@ -3760,10 +3758,14 @@ impl Session {
                 );
             }
             PermissionGrantScope::Session => {
-                self.services.record_granted_permissions(
-                    environment_id,
-                    response.permissions.clone().into(),
-                );
+                let mut permissions: AdditionalPermissionProfile =
+                    response.permissions.clone().into();
+                // boa-codex: the network is approved per command, never for the session.
+                if codex_protocol::cwd_confinement::active().is_some() {
+                    permissions.network = None;
+                }
+                self.services
+                    .record_granted_permissions(environment_id, permissions);
                 self.mark_mcp_runtime_dirty(McpRefreshReason::SessionPermissionsGranted);
             }
         }

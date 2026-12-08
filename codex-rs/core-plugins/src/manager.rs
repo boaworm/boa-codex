@@ -140,7 +140,6 @@ use std::time::Duration;
 use std::time::Instant;
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::sync::Semaphore;
-use tokio::sync::mpsc;
 use tokio::sync::watch;
 use tracing::instrument;
 use tracing::warn;
@@ -463,11 +462,6 @@ struct NonCuratedCacheRefreshCompletion {
     changed_sequence: u64,
 }
 
-#[derive(Default)]
-struct ConfiguredMarketplaceUpgradeState {
-    in_flight: bool,
-}
-
 fn plugin_service_cache_key(
     config: &PluginsConfigInput,
     auth: Option<&CodexAuth>,
@@ -617,7 +611,6 @@ pub struct PluginsManager {
     codex_home: PathBuf,
     store: PluginStore,
     featured_plugin_ids_cache: RwLock<Option<CachedFeaturedPluginIds>>,
-    configured_marketplace_upgrade_state: RwLock<ConfiguredMarketplaceUpgradeState>,
     non_curated_cache_refresh_lock: Semaphore,
     non_curated_cache_refresh_state: RwLock<NonCuratedCacheRefreshState>,
     non_curated_cache_refresh_completion: watch::Sender<NonCuratedCacheRefreshCompletion>,
@@ -832,9 +825,6 @@ impl PluginsManager {
             codex_home,
             store,
             featured_plugin_ids_cache: RwLock::new(None),
-            configured_marketplace_upgrade_state: RwLock::new(
-                ConfiguredMarketplaceUpgradeState::default(),
-            ),
             non_curated_cache_refresh_lock: Semaphore::new(/*permits*/ 1),
             non_curated_cache_refresh_state: RwLock::new(NonCuratedCacheRefreshState::default()),
             non_curated_cache_refresh_completion: watch::channel(
@@ -2854,94 +2844,22 @@ impl PluginsManager {
         })
     }
 
-    /// Starts background tasks and sends marketplace upgrade warnings through the supplied channel.
+    /// Starts plugin background tasks.
+    ///
+    /// Local patch: configured Git marketplaces are no longer upgraded here. The automatic
+    /// upgrade ran `git ls-remote` (and a clone when the remote had moved) against every
+    /// configured marketplace at startup; marketplaces are now only upgraded on request
+    /// (`codex plugin marketplace upgrade`, the `marketplace/upgrade` RPC).
     pub fn maybe_start_plugin_startup_tasks_for_config(
         self: &Arc<Self>,
         config: &PluginsConfigInput,
-        reload_config: ConfigLayerReload,
         on_effective_plugins_changed: Option<EffectivePluginsChangedCallback>,
-        upgrade_warnings: mpsc::UnboundedSender<String>,
     ) {
         if config.plugins_enabled {
             self.maybe_start_curated_repo_sync_for_config(
                 config,
                 on_effective_plugins_changed.clone(),
             );
-            let should_spawn_marketplace_auto_upgrade = {
-                let mut state = match self.configured_marketplace_upgrade_state.write() {
-                    Ok(state) => state,
-                    Err(err) => err.into_inner(),
-                };
-                if state.in_flight {
-                    false
-                } else {
-                    state.in_flight = true;
-                    true
-                }
-            };
-            if should_spawn_marketplace_auto_upgrade {
-                let manager = Arc::clone(self);
-                let config = config.clone();
-                let on_effective_plugins_changed = on_effective_plugins_changed.clone();
-                let runtime = tokio::runtime::Handle::current();
-                let task_warnings = upgrade_warnings.clone();
-                if let Err(err) = std::thread::Builder::new()
-                    .name("plugins-marketplace-auto-upgrade".to_string())
-                    .spawn(move || {
-                        let outcome = manager.upgrade_configured_marketplaces_for_config_with_mode(
-                            &config,
-                            /*marketplace_name*/ None,
-                            PluginGitMode::Automatic,
-                            &reload_config,
-                        );
-                        match outcome {
-                            Ok(outcome) => {
-                                if !outcome.upgraded_roots.is_empty()
-                                    && let Some(on_effective_plugins_changed) =
-                                        on_effective_plugins_changed
-                                {
-                                    runtime.spawn(async move {
-                                        on_effective_plugins_changed(
-                                            EffectivePluginsChange::default(),
-                                        );
-                                    });
-                                }
-                                for error in outcome.errors {
-                                    warn!(
-                                        marketplace = error.marketplace_name,
-                                        error = %error.message,
-                                        "failed to auto-upgrade configured marketplace"
-                                    );
-                                    let _ = task_warnings.send(format!(
-                                        "Codex could not update marketplace `{}`: {}",
-                                        error.marketplace_name, error.message
-                                    ));
-                                }
-                            }
-                            Err(err) => {
-                                warn!("failed to auto-upgrade configured marketplaces: {err}");
-                                let _ = task_warnings
-                                    .send(format!("Codex could not update marketplaces: {err}"));
-                            }
-                        }
-
-                        let mut state = match manager.configured_marketplace_upgrade_state.write() {
-                            Ok(state) => state,
-                            Err(err) => err.into_inner(),
-                        };
-                        state.in_flight = false;
-                    })
-                {
-                    let mut state = match self.configured_marketplace_upgrade_state.write() {
-                        Ok(state) => state,
-                        Err(err) => err.into_inner(),
-                    };
-                    state.in_flight = false;
-                    warn!("failed to start configured marketplace auto-upgrade task: {err}");
-                    let _ = upgrade_warnings
-                        .send(format!("Codex could not start marketplace updates: {err}"));
-                }
-            }
             let config_for_remote_sync = config.clone();
             let manager = Arc::clone(self);
             tokio::spawn(async move {

@@ -3745,7 +3745,6 @@ async fn guardian_review_session_config_isolates_parent_customizations() {
             .enable(feature)
             .expect("enable feature on parent config");
     }
-    parent_config.include_apps_instructions = true;
     parent_config.include_skill_instructions = true;
     parent_config.memories.use_memories = true;
     parent_config.memories.dedicated_tools = true;
@@ -3775,7 +3774,6 @@ async fn guardian_review_session_config_isolates_parent_customizations() {
             "{feature:?} should be disabled in the reviewer"
         );
     }
-    assert!(!guardian_config.include_apps_instructions);
     assert!(!guardian_config.include_skill_instructions);
     assert!(!guardian_config.memories.use_memories);
     assert!(!guardian_config.memories.dedicated_tools);

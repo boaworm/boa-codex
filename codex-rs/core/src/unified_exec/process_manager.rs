@@ -1494,6 +1494,7 @@ impl UnifiedExecProcessManager {
         inject_session_env(&mut env, context.session.session_id());
         crate::exec_env::inject_confined_ssh_env(&mut env);
         crate::exec_env::inject_confined_tmpdir(&mut env);
+        crate::exec_env::inject_confined_cargo_home(&mut env);
         inject_apply_patch_env(&mut env);
         let active_permission_profile = prepared.turn_environment.active_permission_profile();
         inject_permission_profile_env(&mut env, active_permission_profile.as_ref());

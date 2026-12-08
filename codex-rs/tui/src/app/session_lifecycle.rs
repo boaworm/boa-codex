@@ -656,11 +656,9 @@ impl App {
         }
         if chat_widget.status_account_display() == self.chat_widget.status_account_display()
             && chat_widget.has_chatgpt_account() == self.chat_widget.has_chatgpt_account()
+            && !provider_changed
         {
-            if !provider_changed {
-                chat_widget.inherit_backend_banner_state(&mut self.chat_widget);
-            }
-            chat_widget.inherit_security_setup(&mut self.chat_widget);
+            chat_widget.inherit_backend_banner_state(&mut self.chat_widget);
         }
         chat_widget
             .mention_usage_mut()

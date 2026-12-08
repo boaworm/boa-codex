@@ -41,10 +41,9 @@ fn external_editors_keep_the_screen_and_return_the_draft() -> Result<()> {
         )?;
         // Give each editor its own app server and wait for the thread before sending Ctrl+G.
         let args = if fullscreen {
-            vec!["--no-daemon", "-c", "sandbox_mode=\"read-only\""]
+            vec!["-c", "sandbox_mode=\"read-only\""]
         } else {
             vec![
-                "--no-daemon",
                 "-c",
                 "sandbox_mode=\"read-only\"",
                 "-c",

@@ -262,7 +262,8 @@ impl Default for ShellEnvironmentPolicy {
     fn default() -> Self {
         Self {
             inherit: ShellEnvironmentPolicyInherit::All,
-            ignore_default_excludes: true,
+            // boa-codex: credential-shaped variables are excluded by default.
+            ignore_default_excludes: false,
             exclude: Vec::new(),
             r#set: HashMap::new(),
             include_only: Vec::new(),

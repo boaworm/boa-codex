@@ -58,7 +58,7 @@ fn inject_apply_patch_env_enables_older_executables_despite_stale_values() {
 }
 
 #[test]
-fn test_core_inherit_defaults_keep_sensitive_vars() {
+fn test_core_inherit_defaults_drop_sensitive_vars() {
     let vars = make_vars(&[
         ("PATH", "/usr/bin"),
         ("HOME", "/home/user"),
@@ -66,15 +66,14 @@ fn test_core_inherit_defaults_keep_sensitive_vars() {
         ("SECRET_TOKEN", "t"),
     ]);
 
-    let policy = ShellEnvironmentPolicy::default(); // inherit All, default excludes ignored
+    // boa-codex: inherit All, but credential-shaped variables are excluded by default.
+    let policy = ShellEnvironmentPolicy::default();
     let thread_id = ThreadId::new();
     let result = populate_env(vars, &policy, Some(thread_id));
 
     let mut expected: HashMap<String, String> = hashmap! {
         "PATH".to_string() => "/usr/bin".to_string(),
         "HOME".to_string() => "/home/user".to_string(),
-        "API_KEY".to_string() => "secret".to_string(),
-        "SECRET_TOKEN".to_string() => "t".to_string(),
     };
     expected.insert(CODEX_THREAD_ID_ENV_VAR.to_string(), thread_id.to_string());
 

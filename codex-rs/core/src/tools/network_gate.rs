@@ -36,6 +36,11 @@ impl NetworkGate {
             .next()
             .is_some_and(|program| SSH_PROGRAMS.contains(&program))
     }
+
+    /// Whether the command downloads into cargo's caches.
+    fn uses_cargo_caches(&self) -> bool {
+        self.label.split_whitespace().next() == Some("cargo")
+    }
 }
 
 /// Programs that can log in over ssh.
@@ -78,13 +83,37 @@ pub(crate) fn ssh_login_grants() -> Option<FileSystemPermissions> {
     ))
 }
 
+/// Write access to cargo's download caches, for a cargo command that fetches. Nothing
+/// else gets it: what is unpacked there is built and run by later, unsandboxed builds.
+fn cargo_cache_grants() -> Option<FileSystemPermissions> {
+    let writes = codex_protocol::cwd_confinement::cargo_cache_write_roots();
+    (!writes.is_empty())
+        .then(|| FileSystemPermissions::from_read_write_roots(/*read*/ None, Some(writes)))
+}
+
+/// File grants that go with one approved network command and are never remembered for
+/// the session.
+pub(crate) fn run_only_grants() -> Vec<FileSystemPermissions> {
+    ssh_login_grants()
+        .into_iter()
+        .chain(cargo_cache_grants())
+        .collect()
+}
+
 /// The permission an approved network command runs with.
 pub(crate) fn network_permission(gate: &NetworkGate) -> AdditionalPermissionProfile {
+    let file_system = if gate.uses_ssh() {
+        ssh_login_grants()
+    } else if gate.uses_cargo_caches() {
+        cargo_cache_grants()
+    } else {
+        None
+    };
     AdditionalPermissionProfile {
         network: Some(NetworkPermissions {
             enabled: Some(true),
         }),
-        file_system: gate.uses_ssh().then(ssh_login_grants).flatten(),
+        file_system,
         ..Default::default()
     }
 }
@@ -147,14 +176,20 @@ const ONLINE_SUBCOMMANDS: &[(&str, &[&str])] = &[
 ];
 
 /// Git subcommands that change a remote or merge its changes in.
-const GIT_EVERY_TIME: &[&str] = &["push", "pull"];
+const GIT_EVERY_TIME: &[&str] = &["push", "pull", "send-pack"];
 
-/// Other git subcommands that talk to a remote.
-const GIT_ONLINE: &[&str] = &["fetch", "ls-remote", "clone", "submodule", "lfs"];
+/// Other git subcommands that talk to a remote. `submodule` and `lfs` are judged by what
+/// they are asked to do, see `git_gate`.
+const GIT_ONLINE: &[&str] = &["fetch", "ls-remote", "clone"];
+
+/// `git lfs` subcommands that change the remote.
+const GIT_LFS_EVERY_TIME: &[&str] = &["push", "prune"];
 
 /// Programs that run another program, which is the one that counts.
 const WRAPPERS: &[&str] = &[
     "env", "sudo", "command", "time", "nohup", "exec", "nice", "builtin",
+    // Shell keywords in front of a command, when a script is split roughly.
+    "if", "then", "elif", "else", "while", "until", "do", "!",
 ];
 
 /// The gate for `command`: the strictest one among the programs it runs.
@@ -290,11 +325,43 @@ fn git_gate(args: &[String], depth: usize) -> Option<NetworkGate> {
         }
         name = value.split_whitespace().next()?;
     }
+    let every_time = |label: String| NetworkGate {
+        label,
+        every_time: true,
+    };
     if GIT_EVERY_TIME.contains(&name) {
-        Some(NetworkGate {
-            label: format!("git {name}"),
-            every_time: true,
-        })
+        Some(every_time(format!("git {name}")))
+    } else if name == "lfs" {
+        // `git lfs push` uploads; the rest (`fetch`, `pull`, `install`, ...) only downloads.
+        match first_word(&rest) {
+            Some(action) if GIT_LFS_EVERY_TIME.contains(&action) => {
+                Some(every_time(format!("git lfs {action}")))
+            }
+            _ => Some(standard("git lfs")),
+        }
+    } else if name == "submodule" {
+        // `git submodule foreach <command>` runs that command in every submodule: it is
+        // the command that counts. Whatever cannot be read as one asks every time.
+        match rest.iter().position(|arg| arg == "foreach") {
+            Some(position) if depth < 4 => {
+                let script = rest[position + 1..]
+                    .iter()
+                    .filter(|arg| !arg.starts_with('-'))
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let inner = rough_split(&script)
+                    .iter()
+                    .filter_map(|words| gate_for(words, depth + 1))
+                    .max_by_key(|gate| gate.every_time);
+                match inner {
+                    Some(gate) if gate.every_time => Some(gate),
+                    _ => Some(every_time("git submodule foreach".to_string())),
+                }
+            }
+            Some(_) => Some(every_time("git submodule foreach".to_string())),
+            None => Some(standard("git submodule")),
+        }
     } else if GIT_ONLINE.contains(&name) || (name == "remote" && rest.iter().any(|a| a == "update"))
     {
         Some(standard(&format!("git {name}")))

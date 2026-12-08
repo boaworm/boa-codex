@@ -436,6 +436,12 @@ impl WorkloadIdentityExternalAuth {
     pub(super) fn from_process_config(
         auth_config: &AuthConfig,
     ) -> Result<Option<Self>, WorkloadIdentitySessionError> {
+        // boa-codex: workload identity exchanges a token with auth.openai.com as soon as
+        // one of the OPENAI_* federation variables is set. There is no OpenAI account
+        // here, so those variables select nothing.
+        if true {
+            return Ok(None);
+        }
         let registry = process_registry();
         resolve_config(
             auth_config

@@ -262,10 +262,64 @@ fn default_credential_export_timeout_ms() -> NonZeroU64 {
     }
 }
 
+/// boa-codex: true when `base_url` is plain `http://` to a host that is not on this machine
+/// or the local network. A credential sent there crosses the internet unencrypted.
+///
+/// Allowed without TLS: loopback, private and link-local addresses, single-label names
+/// (`spark`) and the local-network suffixes `.local`, `.lan`, `.internal`, `.home.arpa`.
+pub fn sends_credentials_in_clear(base_url: &str) -> bool {
+    let Some(rest) = base_url
+        .trim()
+        .get(..7)
+        .filter(|scheme| scheme.eq_ignore_ascii_case("http://"))
+        .map(|_| &base_url.trim()[7..])
+    else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host_port = authority.rsplit('@').next().unwrap_or_default();
+    let host = match host_port.strip_prefix('[') {
+        Some(bracketed) => bracketed.split(']').next().unwrap_or_default(),
+        None => host_port.split(':').next().unwrap_or_default(),
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if let Ok(address) = host.parse::<std::net::IpAddr>() {
+        return match address {
+            std::net::IpAddr::V4(v4) => {
+                !(v4.is_loopback() || v4.is_private() || v4.is_link_local())
+            }
+            std::net::IpAddr::V6(v6) => {
+                let first = v6.segments()[0];
+                // Loopback, unique local (fc00::/7) and link-local (fe80::/10).
+                !(v6.is_loopback() || first & 0xfe00 == 0xfc00 || first & 0xffc0 == 0xfe80)
+            }
+        };
+    }
+    !(host == "localhost"
+        || !host.contains('.')
+        || [".local", ".lan", ".internal", ".home.arpa", ".localhost"]
+            .iter()
+            .any(|suffix| host.ends_with(suffix)))
+}
+
 impl ModelProviderInfo {
     pub fn validate(&self) -> std::result::Result<(), String> {
         if let Some(gateway) = &self.gateway_oauth {
             gateway.validate(self)?;
+        }
+        let has_credential = self.env_key.is_some()
+            || self.experimental_bearer_token.is_some()
+            || self.auth.is_some()
+            || self.requires_openai_auth;
+        if has_credential
+            && let Some(base_url) = &self.base_url
+            && sends_credentials_in_clear(base_url)
+        {
+            return Err(format!(
+                "provider `{}` would send its credential over plain http to `{base_url}`; \
+                 use https, or an address on this machine or the local network",
+                self.name
+            ));
         }
         let Some(auth) = self.auth.as_ref() else {
             return Ok(());
@@ -342,10 +396,16 @@ impl ModelProviderInfo {
         } else {
             "https://api.openai.com/v1"
         };
-        let base_url = self
-            .base_url
-            .clone()
-            .unwrap_or_else(|| default_base_url.to_string());
+        // boa-codex: a provider without a `base_url` used to mean "OpenAI's own servers".
+        // Nothing here may reach them by default, so the address has to be written down.
+        let _ = default_base_url;
+        let base_url = self.base_url.clone().ok_or_else(|| {
+            CodexErr::InvalidRequest(format!(
+                "model provider `{}` has no `base_url`; set it to the address of your \
+                 endpoint (there is no default server)",
+                self.name
+            ))
+        })?;
 
         let mut headers = self.build_header_map()?;
         if let Some(requirement) = read_managed_residency_requirement() {
@@ -595,6 +655,13 @@ pub fn parse_boa_config(text: &str) -> Result<Vec<LocalEndpoint>, String> {
         }
         if !seen.insert(endpoint.id.as_str()) {
             return Err(format!("endpoint id `{}` appears more than once", endpoint.id));
+        }
+        if endpoint.env_key.is_some() && sends_credentials_in_clear(&endpoint.base_url) {
+            return Err(format!(
+                "endpoint `{}` would send the token in `env_key` over plain http to `{}`; \
+                 use https, or an address on this machine or the local network",
+                endpoint.id, endpoint.base_url
+            ));
         }
     }
     Ok(config.endpoints)

@@ -1726,11 +1726,16 @@ fn open_log_file(path: &Path) -> std::io::Result<File> {
         )));
     };
     fs::create_dir_all(parent)?;
-    let mut file = std::fs::OpenOptions::new()
-        .read(true)
-        .append(true)
-        .create(true)
-        .open(&path)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).append(true).create(true);
+    // boa-codex: a session file holds everything that was said and run; like the history
+    // and credential files it is for the owner only.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&path)?;
     if refresh_modified_time {
         refresh_rollout_modified_time(&file)?;
     }

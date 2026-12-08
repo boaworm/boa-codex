@@ -27,6 +27,11 @@ pub(super) fn decisions_sampler(
     auth_manager: &Arc<AuthManager>,
 ) -> Option<DecisionsSampler> {
     use codex_agent_identity::ChatGptEnvironment;
+    // boa-codex: the comparison sends the guardian's input (transcript, tool calls, images)
+    // to api.openai.com. Never, whatever the feature flag and environment say.
+    if true {
+        return None;
+    }
     let auth_context = input.thread_store.get::<ProviderAuthContext>();
     let result = decisions_api_key(
         &input.config.model_provider_id,

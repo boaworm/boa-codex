@@ -1,4 +1,4 @@
-//! Terminal history, desktop handoff, and clear-screen UI helpers for the TUI app.
+//! Terminal history and clear-screen UI helpers for the TUI app.
 //!
 //! This module owns rendering the fresh session header, clearing inline or alternate-screen UI
 //! state, and resetting transcript-related app state after `/clear` or Ctrl-L. Owned-screen sessions
@@ -7,8 +7,6 @@
 use super::*;
 use crate::terminal_hyperlinks::HyperlinkLine;
 use std::sync::Weak;
-
-const DESKTOP_THREAD_OPENED_MESSAGE: &str = "Opened this session in the Desktop app.";
 
 pub(super) struct RenderedHistoryTail {
     pub(super) cell: Weak<dyn HistoryCell>,
@@ -76,9 +74,6 @@ impl App {
         self.transcript_cells.push(cell.clone());
         let deferred = tui.is_owned_screen() || self.native_history.insert(&cell);
         self.render_inserted_history_cell(tui, &cell, deferred);
-        // A committed cell can unblock a settled /usage card that was waiting
-        // behind a transient active cell or a provisional stream tail.
-        self.chat_widget.request_pending_usage_output_insertion();
         if is_session_header {
             self.merge_startup_warnings(tui, &history_cell::StartupWarningsCell::default());
         }
@@ -266,34 +261,6 @@ impl App {
         Ok(())
     }
 
-    pub(super) fn pending_usage_output_insertion_blocked(&self) -> bool {
-        self.chat_widget.usage_history_insertion_blocked()
-            || self
-                .transcript_cells
-                .last()
-                .is_some_and(|cell| cell.as_any().is::<history_cell::AgentMessageCell>())
-    }
-
-    fn insert_pending_usage_output(&mut self, tui: &mut tui::Tui) {
-        if let Some(cell) = self.chat_widget.take_pending_rate_limit_reset_hint() {
-            self.insert_history_cell(tui, Box::new(history_cell::SessionNoticeCell(cell)));
-        }
-    }
-
-    pub(super) fn insert_pending_usage_output_if_ready(&mut self, tui: &mut tui::Tui) {
-        if self.pending_usage_output_insertion_blocked() {
-            return;
-        }
-        self.insert_pending_usage_output(tui);
-    }
-
-    pub(super) fn insert_pending_usage_output_after_stream_shutdown(&mut self, tui: &mut tui::Tui) {
-        if self.chat_widget.usage_history_insertion_blocked() {
-            return;
-        }
-        self.insert_pending_usage_output(tui);
-    }
-
     pub(super) fn open_url_in_browser(&mut self, url: String) {
         if let Some(thread_id) = crate::thread_links::thread_id(&url) {
             self.app_event_tx
@@ -304,20 +271,6 @@ impl App {
             self.chat_widget
                 .add_error_message(format!("Failed to open browser for {url}: {err}"));
         }
-    }
-
-    pub(super) fn open_desktop_thread(&mut self, thread_id: ThreadId) {
-        let url = format!("codex://threads/{thread_id}");
-        if let Err(err) = open_desktop_thread_url(&url) {
-            self.chat_widget
-                .add_error_message(desktop_thread_open_error_message(&err));
-            return;
-        }
-
-        self.chat_widget.add_info_message(
-            DESKTOP_THREAD_OPENED_MESSAGE.to_string(),
-            /*hint*/ None,
-        );
     }
 
     pub(super) fn clear_ui_header_lines_with_version(
@@ -438,38 +391,12 @@ impl App {
         self.deferred_history_lines.clear();
         self.has_emitted_history_lines = false;
         self.transcript_reflow.clear();
-        self.chat_widget.clear_pending_rate_limit_reset_hint();
         self.initial_history_replay_buffer = None;
         self.scrollback_has_older_history = false;
         self.backtrack = BacktrackState::default();
         self.backtrack_render_pending = false;
         self.skill_load_warnings.clear();
     }
-}
-
-fn desktop_thread_open_error_message(err: &str) -> String {
-    format!(
-        "Failed to open this session in the Desktop app: {err}. Install or launch the Desktop app and try again."
-    )
-}
-
-#[cfg(target_os = "macos")]
-fn open_desktop_thread_url(url: &str) -> Result<(), String> {
-    let status = std::process::Command::new("open")
-        .arg(url)
-        .status()
-        .map_err(|err| format!("failed to invoke `open`: {err}"))?;
-
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("`open {url}` exited with {status}"))
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn open_desktop_thread_url(_url: &str) -> Result<(), String> {
-    Err("The Desktop app is only available on macOS and Windows".to_string())
 }
 
 #[cfg(test)]

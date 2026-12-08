@@ -306,7 +306,6 @@ mod terminal_program_status;
 mod terminal_title;
 #[path = "tests/tool_activity_tests.rs"]
 mod tool_activity_tests;
-mod usage;
 #[path = "tests/worktree_picker_tests.rs"]
 mod worktree_picker;
 
@@ -327,9 +326,6 @@ mod list_spacing_tests;
 
 #[path = "tests/question_notifications_tests.rs"]
 mod question_notifications_tests;
-
-#[path = "tests/security_setup_tests.rs"]
-mod security_setup_tests;
 
 #[path = "tests/quick_dials_tests.rs"]
 mod quick_dials_tests;

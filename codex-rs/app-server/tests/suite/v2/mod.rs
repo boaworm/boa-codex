@@ -3,11 +3,7 @@ mod account;
 mod account_system_proxy;
 
 mod account_thread_usage;
-mod agent_message_board;
 mod analytics;
-mod app_installed;
-mod app_list;
-mod app_read;
 mod application_network;
 #[path = "attached_thread_tests.rs"]
 mod attached_thread;
@@ -170,7 +166,6 @@ mod thread_timeline;
 mod thread_unarchive;
 mod thread_unload;
 mod thread_unsubscribe;
-mod turn_cost_otel;
 mod turn_interrupt;
 mod turn_settings_update;
 mod turn_start;

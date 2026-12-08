@@ -622,7 +622,6 @@ async fn exec_command_post_tool_use_payload_uses_output_for_noninteractive_one_s
         handler.post_tool_use_payload(&invocation, &output),
         Some(crate::tools::registry::PostToolUsePayload {
             tool_cwd: Some(PathUri::parse("file:///C:/workspace").expect("valid Windows cwd")),
-            notices: Vec::new(),
             tool_name: HookToolName::bash(),
             tool_use_id: "call-43".to_string(),
             tool_input: serde_json::json!({ "command": "echo three" }),
@@ -657,7 +656,6 @@ async fn exec_command_post_tool_use_payload_uses_output_for_interactive_completi
         handler.post_tool_use_payload(&invocation, &output),
         Some(crate::tools::registry::PostToolUsePayload {
             tool_cwd: None,
-            notices: Vec::new(),
             tool_name: HookToolName::bash(),
             tool_use_id: "call-44".to_string(),
             tool_input: serde_json::json!({ "command": "echo three" }),
@@ -720,7 +718,6 @@ async fn write_stdin_post_tool_use_payload_uses_original_exec_call_id_and_comman
         handler.post_tool_use_payload(&invocation, &output),
         Some(crate::tools::registry::PostToolUsePayload {
             tool_cwd: None,
-            notices: Vec::new(),
             tool_name: HookToolName::bash(),
             tool_use_id: "exec-call-45".to_string(),
             tool_input: serde_json::json!({ "command": "sleep 1; echo finished" }),

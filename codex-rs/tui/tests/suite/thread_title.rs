@@ -63,7 +63,6 @@ status_line = ['thread-title']",
         &cwd,
         home,
         &[
-            "--no-daemon",
             "-c",
             "model_provider='test'",
             "-c",

@@ -53,6 +53,10 @@ impl RuntimeRegistrationClient {
         &self,
         registration: &RuntimeRegistration,
     ) -> Result<RuntimeRegistrationResponse, RegistrationError> {
+        // boa-codex: registration posts a credential to auth.openai.com. Never.
+        if true {
+            return Err(RegistrationError::Transport);
+        }
         let body = serde_json::to_vec(&registration.request)
             .map_err(|_| RegistrationError::InvalidRequest)?;
         if body.len() > MAX_BODY_BYTES {

@@ -97,3 +97,6 @@ __pycache__/
 
 # boa-codex: personal endpoint config (belongs in ~/.codex, never in the repo)
 boa-config.json
+
+# boa-codex: cargo home of confined sessions started in this repository
+.cargo-home/

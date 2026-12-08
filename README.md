@@ -26,16 +26,35 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
   "Custom providers in `config.toml`").
 - **Asks before leaving the launch directory.** Model-driven commands, patches and
   image reads have full read and write access in the directory Codex was started in
-  (plus any `--add-dir`), including `.git`. Reading or writing anywhere else asks
+  (plus any `--add-dir`), including `.git`, so commands can commit. Two things inside
+  `.git` stay read-only, because git runs what they say: `.git/config` and `.git/hooks`.
+  A command that changes them (`git remote add`, `git config`, a branch that tracks a
+  remote) asks first. Reading or writing anywhere else asks
   you, path by path; approving a directory covers what is below it. Approvals last
   until `/clear`, a new session or a restart. Readable without asking: the OS
   runtime, installed software (on macOS also `/Library/Developer`, `/opt/homebrew`,
-  `/usr/local`), `~/.codex`, `~/.rustup` and `~/.cargo` (but not its credentials files);
-  writing to those still asks, except `~/.cargo/registry` and `~/.cargo/git`, which are
-  writable unless the sandbox is read-only. `--yolo`, allow rules
+  `/usr/local`), `~/.codex`, `~/.rustup` and `~/.cargo`. Hidden inside those: cargo's
+  `credentials` files, and in `~/.codex` the files `auth.json`, `.env`,
+  `.credentials.json`, `history.jsonl` and the saved sessions. Tokens written into
+  `~/.cargo/config.toml` or `~/.codex/config.toml` are **not** hidden; cargo and Codex
+  need those files. Writing to any of these asks.
+  **Rust:** cargo keeps its downloads in one folder for the whole machine (`~/.cargo`),
+  and every Rust project you build compiles from it. In a Rust project (a `Cargo.toml` in
+  the launch directory or one folder down) commands therefore get a cargo home of their
+  own, `.cargo-home` in the launch directory, so a build writes nothing outside it; add
+  it to `.gitignore`. The first build has to download the dependencies again (an approved
+  `cargo fetch`). To use another cargo home, the shared one included, start Codex with
+  `CARGO_HOME` set (`CARGO_HOME=~/.cargo codex`): it is then readable, its `credentials`
+  files are hidden, and its `registry` and `git` caches are writable only for a cargo
+  command you approved for the network (`cargo fetch`, `cargo update`, ...), for that
+  run. Your `~/.cargo/config.toml` is only read in that second case.
+  `--yolo`, allow rules
   and permission profiles do not lift this, and commands never run unsandboxed.
+  A project's `.codex/config.toml` cannot add writable roots.
   The model can ask for paths before running a command. If it does not, Codex finds
-  the blocked path in the error output of a failed command and offers to re-run it;
+  the blocked path in the error output of a failed command and offers to re-run it
+  (never for a folder that contains your home or the launch directory: that text comes
+  from the command, so read the path in the prompt before you agree);
   a command that hides the error, exits successfully, or fails after it has been
   handed back as still running is not noticed, and a re-run
   repeats whatever the first attempt already did. With `-a never` nothing is asked
@@ -49,7 +68,13 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
   `pip install`, `cargo fetch`, `git fetch`/`clone`/`ls-remote`, ...) asks first: no, yes
   once, or yes always, where always means that command (program and subcommand) until
   `/clear` or restart. `git push` and `git pull` always ask and cannot be remembered, also
-  when run through an alias or with `-c alias.x=push`. Local git (`commit`, `branch`,
+  when run through an alias or with `-c alias.x=push`; the same goes for `git send-pack`,
+  `git lfs push` and `git submodule foreach`. Programs that send or fetch whatever they
+  are pointed at (`curl`, `wget`, `ssh`, `scp`, `rsync`, ...) and commands with options
+  in front of the subcommand (`git -C dir fetch`) are remembered with their exact
+  arguments, not by name. The network is never given for a whole session: a request for
+  it through the permissions tool is refused, and the model has to ask on the command
+  that needs it. Local git (`commit`, `branch`,
   `reset`, ...) is not asked about. Recognition is by name: a script that pushes or a
   program Codex does not know simply fails to connect, and the model has to ask. `codex exec`
   and other non-interactive clients cannot answer the push/pull question, so it is denied.
@@ -58,7 +83,9 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
   again" remembers a program and its subcommand in the directory it ran in: `ls` also
   covers `ls -l` but not `lsb_release`, and `docker ps` does not cover `docker rm`.
   Commands that change or run whatever you point them at (`rm`, `mv`, `chmod`, `env`,
-  `python3`, `find -delete`, ...) and scripts with pipes or redirects are remembered
+  `python3`, `find -delete`, `curl`, `ssh`, `npx`, `docker run`, `npm run`, `cargo run`,
+  ...), commands with options before the subcommand (`git -C x status`,
+  `docker --context y ps`) and scripts with pipes or redirects are remembered
   with their exact arguments, so approving `rm -fR tmp` does not cover `rm -fR src`.
   The prompt shows what will be remembered, such as `[cargo build]`. There is also
   "No, and don't ask again", which refuses the same command in the same directory for the
@@ -82,14 +109,26 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
   (`0.173.0`) is still what Codex reports to servers and writes into session files.
 - **No OpenAI account:** sign-in / onboarding and the account and cloud CLI commands
   are removed.
-- **No telemetry:** the Statsig metrics exporter, analytics event upload and Sentry
-  feedback upload are removed (`/feedback` saves a local ZIP only).
+- **No telemetry:** the Statsig metrics exporter, analytics event upload, Sentry
+  feedback upload and the `/feedback` command are removed.
+- **Credentials stay with Codex.** Model-driven commands do not inherit environment
+  variables that look like credentials (`*KEY*`, `*SECRET*`, `*TOKEN*`), and never the
+  `env_key` variable of an endpoint. Set `shell_environment_policy.ignore_default_excludes
+  = true` in `~/.codex/config.toml` to hand them over anyway. An endpoint with a token
+  must be `https://`, or on this machine or the local network (loopback, private
+  addresses, single-label names, `.local`, `.lan`, `.internal`, `.home.arpa`); Codex
+  refuses to send a token over plain http to anything else. Session files are created
+  readable by you only.
 - **No phone-home:** update checks / self-update, the curated plugin sync (which cloned
   a GitHub repo on every start) and the startup announcement fetch are removed.
 - **No background daemon:** the TUI always runs the app-server embedded.
 - **TUI** does not use the terminal's alternate screen or capture the mouse.
 - **Builds with the system `protoc`** instead of a downloaded `protoc` binary.
 - **Windows support is removed.** Only Linux has been built and tested (Ubuntu, x86_64).
+- **No Bazel, npm wrapper, SDKs or installers.** Upstream's Bazel build, the `codex-cli`
+  npm package, the Python and TypeScript SDKs, the release packaging scripts and the
+  `install.sh` / `install.ps1` installers (which download OpenAI's binaries) are removed.
+  Cargo is the only build.
 - **No CI/CD.** Upstream's `.github/` directory (workflows, actions and helper scripts)
   is removed, so this repository runs nothing on GitHub. Without it, a push to `main`
   used to start upstream's `blocking-ci` and `postmerge-ci` workflows, which always
@@ -197,13 +236,13 @@ oss_provider = "box"
 
 [model_providers.box]
 name = "Box (vLLM)"          # required, and must not be one of the reserved names below
-base_url = "http://192.168.1.143:8000/v1"
+base_url = "http://192.168.1.143:8000/v1"   # required: there is no default server
 env_key = "VLLM_API_KEY"
 ```
 
 With neither `boa-config.json` nor a `[model_providers.<id>]` block selected by
 `model_provider` there is no provider, and nothing runs: anything that loads a configuration — the TUI, `codex exec`,
-`codex app-server`, `codex exec-server`, `codex mcp`, `codex plugin …`, `codex debug …`,
+`codex app-server`, `codex mcp`, `codex plugin …`, `codex debug …`,
 `codex migrate-*` — fails at load and prints the path to create.
 
 The rules that come with deleting upstream's built-in providers:
@@ -218,8 +257,10 @@ The rules that come with deleting upstream's built-in providers:
   `[model_providers.<id>].name` and as a `boa-config.json` endpoint name, and they stay
   rejected now that the Bedrock and Vertex stacks are deleted, so an old config cannot
   start looking like a working provider.
-- The Amazon Bedrock and Vertex AI stacks are deleted: no AWS SigV4, no `gcloud`, no
-  Bedrock/GCP sign-in. `[model_providers.<id>].aws` and the Vertex `project_id`,
+- The Amazon Bedrock and Vertex AI stacks are deleted: no `gcloud`, no
+  Bedrock/GCP sign-in, and no AWS credentials are loaded (the `codex exec-server`
+  command, the last user of them, is removed too). One SigV4 signer remains in the
+  network proxy's credential broker, which is off by default. `[model_providers.<id>].aws` and the Vertex `project_id`,
   `location` and `credential_file` keys are no longer read. A config that still carries
   them loads with a startup warning listing the ignored settings; with `--strict-config`
   they become an `unknown configuration field` error.

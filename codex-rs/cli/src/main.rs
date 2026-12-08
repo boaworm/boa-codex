@@ -38,9 +38,6 @@ mod config_override_args;
 #[cfg(test)]
 #[path = "exec_args_tests.rs"]
 mod exec_args_tests;
-#[cfg(test)]
-#[path = "exec_server_args_tests.rs"]
-mod exec_server_args_tests;
 mod marketplace_cmd;
 mod mcp_cmd;
 mod mcp_login;
@@ -55,7 +52,6 @@ use crate::mcp_cmd::McpCli;
 use crate::plugin_cmd::PluginCli;
 use crate::plugin_cmd::PluginSubcommand;
 use crate::queue_cmd::QueueCommand;
-use codex_exec_server_cli::ExecServerCommand;
 use state_db_recovery as local_state_db;
 
 use codex_config::LoaderOverrides;
@@ -166,9 +162,6 @@ enum Subcommand {
     /// Fork a previous interactive session (picker by default; use --last to fork the most recent).
     Fork(ForkCommand),
 
-    /// [EXPERIMENTAL] Run the standalone exec-server service.
-    ExecServer(ExecServerCommand),
-
     /// Inspect feature flags.
     Features(FeaturesCli),
 }
@@ -191,9 +184,6 @@ enum DebugSubcommand {
     /// Render the raw model catalog as JSON.
     Models(DebugModelsCommand),
 
-    /// Tooling: helps debug the app server.
-    AppServer(DebugAppServerCommand),
-
     /// Render the model-visible prompt input list as JSON.
     PromptInput(DebugPromptInputCommand),
 
@@ -204,24 +194,6 @@ enum DebugSubcommand {
     /// Internal: reset local memory state for a fresh start.
     #[clap(hide = true)]
     ClearMemories,
-}
-
-#[derive(Debug, Parser)]
-struct DebugAppServerCommand {
-    #[command(subcommand)]
-    subcommand: DebugAppServerSubcommand,
-}
-
-#[derive(Debug, clap::Subcommand)]
-enum DebugAppServerSubcommand {
-    // Send message to app server V2.
-    SendMessageV2(DebugAppServerSendMessageV2Command),
-}
-
-#[derive(Debug, Parser)]
-struct DebugAppServerSendMessageV2Command {
-    #[arg(value_name = "USER_MESSAGE", required = true)]
-    user_message: String,
 }
 
 #[derive(Debug, Parser)]
@@ -270,10 +242,6 @@ struct DebugTraceReduceCommand {
 
 #[derive(Debug, Parser)]
 struct AgentsCommand {
-    /// Run the agents overview with an embedded app server.
-    #[arg(long)]
-    no_daemon: bool,
-
     /// Use this directory for new tasks.
     #[arg(long = "cd", short = 'C', value_name = "DIR")]
     cwd: Option<PathBuf>,
@@ -476,24 +444,6 @@ struct AppServerCommand {
     #[command(flatten)]
     plugin_mcp_launch: codex_app_server::PluginMcpLaunchArgs,
 
-    /// Controls whether analytics are enabled by default.
-    ///
-    /// Analytics are disabled by default for app-server. Users have to explicitly opt in
-    /// via the `analytics` section in the config.toml file.
-    ///
-    /// However, for first-party use cases like the VSCode IDE extension, we default analytics
-    /// to be enabled by default by setting this flag. Users can still opt out by setting this
-    /// in their config.toml:
-    ///
-    /// ```toml
-    /// [analytics]
-    /// enabled = false
-    /// ```
-    ///
-    /// See https://developers.openai.com/codex/config-advanced/#metrics for more details.
-    #[arg(long = "analytics-default-enabled")]
-    analytics_default_enabled: bool,
-
     #[command(flatten)]
     auth: codex_websocket_auth::WebsocketAuthArgs,
 }
@@ -606,16 +556,6 @@ fn delete_action(target: &str, force: bool) -> anyhow::Result<codex_tui::Session
     Ok(codex_tui::SessionArchiveAction::Delete(confirmation))
 }
 
-async fn run_debug_app_server_command(cmd: DebugAppServerCommand) -> anyhow::Result<()> {
-    match cmd.subcommand {
-        DebugAppServerSubcommand::SendMessageV2(cmd) => {
-            let codex_bin = std::env::current_exe()?;
-            codex_app_server_test_client::send_message_v2(&codex_bin, &[], cmd.user_message, &None)
-                .await
-        }
-    }
-}
-
 #[derive(Debug, Default, Parser, Clone)]
 struct FeatureToggles {
     /// Enable a feature (repeatable). Equivalent to `-c features.<name>=true`.
@@ -725,7 +665,6 @@ async fn dispatch_cli(
     if let Some(options) = agents_options {
         interactive.cwd = options.cwd.clone().or(interactive.cwd.take());
         interactive.no_alt_screen |= options.no_alt_screen;
-        interactive.no_daemon |= options.no_daemon;
     }
     let root_strict_config = interactive.strict_config;
     interactive
@@ -825,7 +764,6 @@ async fn dispatch_cli(
                 stdio,
                 managed_daemon,
                 plugin_mcp_launch,
-                analytics_default_enabled,
                 auth,
             } = app_server_cli;
             let strict_config = app_server_strict_config || root_strict_config;
@@ -865,7 +803,7 @@ async fn dispatch_cli(
                         root_config_overrides,
                         LoaderOverrides::default(),
                         strict_config,
-                        analytics_default_enabled,
+                        /*default_analytics_enabled*/ false,
                         transport,
                         codex_protocol::protocol::SessionSource::VSCode,
                         auth,
@@ -1034,9 +972,6 @@ async fn dispatch_cli(
             DebugSubcommand::Models(cmd) => {
                 run_debug_models_command(cmd, root_config_overrides).await?;
             }
-            DebugSubcommand::AppServer(cmd) => {
-                run_debug_app_server_command(cmd).await?;
-            }
             DebugSubcommand::PromptInput(cmd) => {
                 run_debug_prompt_input_command(
                     cmd,
@@ -1058,10 +993,6 @@ async fn dispatch_cli(
                 run_execpolicycheck(cmd)?
             }
         },
-        Some(Subcommand::ExecServer(mut cmd)) => {
-            cmd.strict_config |= root_strict_config;
-            cmd.run(&arg0_paths, &root_config_overrides).await?;
-        }
         Some(Subcommand::Features(FeaturesCli { sub })) => match sub {
             FeaturesSubcommand::List => {
                 // Honor `--search` via the canonical web_search mode.
@@ -1277,8 +1208,6 @@ async fn run_debug_prompt_input_command(
     let user_instructions_provider = Arc::new(CodexHomeUserInstructionsProvider::new(
         config.codex_home.clone(),
     ));
-    let auth_manager =
-        AuthManager::shared_from_config(&config, /*enable_codex_api_key_env*/ false).await?;
     let mut extensions = codex_extension_api::ExtensionRegistryBuilder::new();
     // Debug prompt construction bypasses app-server and needs its own extension registry.
     if config
@@ -1287,12 +1216,7 @@ async fn run_debug_prompt_input_command(
     {
         codex_multi_env_copy_file::install(&mut extensions);
     }
-    codex_git_attribution::install(
-        &mut extensions,
-        auth_manager,
-        config.chatgpt_base_url.clone(),
-        config.http_client_factory(),
-    );
+    codex_git_attribution::install(&mut extensions);
     codex_skills_extension::install(&mut extensions, |config: &Config| {
         codex_skills_extension::SkillsExtensionConfig {
             include_instructions: config.include_skill_instructions,
@@ -1487,7 +1411,6 @@ fn unsupported_subcommand_name_for_strict_config(
         | Some(Subcommand::Agents(_))
         | Some(Subcommand::Exec(_))
         | Some(Subcommand::Review(_))
-        | Some(Subcommand::ExecServer(_))
         | Some(Subcommand::Resume(_))
         | Some(Subcommand::Queue(_))
         | Some(Subcommand::Archive(_))
@@ -1741,7 +1664,6 @@ fn merge_interactive_cli_flags(interactive: &mut TuiCli, subcommand_cli: TuiCli)
         approval_policy,
         web_search,
         no_alt_screen,
-        no_daemon,
         prompt,
         mut config_overrides,
         ..
@@ -1762,7 +1684,6 @@ fn merge_interactive_cli_flags(interactive: &mut TuiCli, subcommand_cli: TuiCli)
         interactive.web_search = true;
     }
     interactive.no_alt_screen |= no_alt_screen;
-    interactive.no_daemon |= no_daemon;
     if strict_config {
         interactive.strict_config = true;
     }
@@ -2789,21 +2710,6 @@ mod tests {
     }
 
     #[test]
-    fn resume_and_fork_preserve_no_daemon() {
-        for (command, finalize) in [
-            ("resume", finalize_resume_from_args as fn(&[&str]) -> TuiCli),
-            ("fork", finalize_fork_from_args as fn(&[&str]) -> TuiCli),
-        ] {
-            for args in [
-                ["codex", "--no-daemon", command, "--last"],
-                ["codex", command, "--last", "--no-daemon"],
-            ] {
-                assert!(finalize(&args).no_daemon);
-            }
-        }
-    }
-
-    #[test]
     fn resume_and_fork_preserve_no_alt_screen() {
         for (command, finalize) in [
             ("resume", finalize_resume_from_args as fn(&[&str]) -> TuiCli),
@@ -3047,116 +2953,12 @@ mod tests {
     }
 
     #[test]
-    fn app_server_analytics_default_disabled_without_flag() {
+    fn app_server_listens_on_stdio_by_default() {
         let app_server = app_server_from_args(["codex", "app-server"].as_ref());
-        assert!(!app_server.analytics_default_enabled);
         assert_eq!(
             app_server.listen,
             codex_app_server::AppServerTransport::Stdio
         );
-    }
-
-    #[test]
-    fn app_server_analytics_default_enabled_with_flag() {
-        let app_server =
-            app_server_from_args(["codex", "app-server", "--analytics-default-enabled"].as_ref());
-        assert!(app_server.analytics_default_enabled);
-    }
-
-    #[test]
-    fn strict_config_parses_for_supported_commands() {
-        let cli = MultitoolCli::try_parse_from(["codex", "--strict-config"]).expect("parse");
-        assert!(cli.interactive.strict_config);
-
-        let cli = MultitoolCli::try_parse_from([
-            "codex",
-            "review",
-            "--strict-config",
-            "--trust",
-            "--uncommitted",
-        ])
-        .expect("parse");
-        assert_matches!(
-            cli.subcommand,
-            Some(Subcommand::Review(ReviewCommand {
-                trust: true,
-                strict_config: true,
-                ..
-            }))
-        );
-
-        let cli = MultitoolCli::try_parse_from(["codex", "exec-server", "--strict-config"])
-            .expect("parse");
-        assert_matches!(
-            cli.subcommand,
-            Some(Subcommand::ExecServer(ExecServerCommand {
-                strict_config: true,
-                ..
-            }))
-        );
-    }
-
-    #[test]
-    fn exec_server_forward_parses_shared_remote_options() {
-        let cli = MultitoolCli::try_parse_from([
-            "codex",
-            "exec-server",
-            "forward",
-            "--connect",
-            "ws://127.0.0.1:8765",
-            "--remote",
-            "https://example.openai.com",
-            "--environment-id",
-            "env-1",
-            "--name",
-            "forwarded",
-            "--strict-config",
-            "--use-agent-identity-auth",
-        ])
-        .expect("parse forward");
-        assert!(!cli.interactive.strict_config);
-        assert_matches!(
-            cli.subcommand,
-            Some(Subcommand::ExecServer(ExecServerCommand {
-                strict_config: true,
-                ..
-            }))
-        );
-    }
-
-    #[test]
-    fn exec_server_forward_requires_registration_and_destination() {
-        for args in [
-            vec!["forward", "--connect", "ws://127.0.0.1:8765"],
-            vec![
-                "forward",
-                "--remote",
-                "https://example.openai.com",
-                "--environment-id",
-                "env-1",
-            ],
-            vec![
-                "forward",
-                "--connect",
-                "ws://127.0.0.1:8765",
-                "--remote",
-                "https://example.openai.com",
-            ],
-        ] {
-            assert!(
-                MultitoolCli::try_parse_from(["codex", "exec-server"].into_iter().chain(args))
-                    .is_err()
-            );
-        }
-    }
-
-    #[test]
-    fn root_strict_config_is_supported_for_exec_server() {
-        let cli = MultitoolCli::try_parse_from(["codex", "--strict-config", "exec-server"])
-            .expect("parse");
-
-        reject_root_strict_config_for_subcommand(cli.interactive.strict_config, &cli.subcommand)
-            .expect("exec-server should support root --strict-config");
     }
 
     #[test]

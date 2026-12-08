@@ -98,7 +98,6 @@ impl ChatWidget {
             self.dismiss_stale_model_picker();
         }
         let cwd_changed = self.current_cwd != session.cwd;
-        let connector_scope_changed = previous_thread_id != Some(session.thread_id) || cwd_changed;
         self.thread_id = Some(session.thread_id);
         self.read_only_history = session.read_only_history;
         self.thread_settings_confirmed = session.thread_settings_confirmed;
@@ -145,9 +144,6 @@ impl ChatWidget {
             self.app_event_tx.send(AppEvent::Provider(event));
         }
         self.set_daybreak_enabled(self.daybreak_enabled);
-        if connector_scope_changed {
-            self.invalidate_connector_scope();
-        }
         self.current_workspace_roots
             .clone_from(&session.runtime_workspace_roots);
         crate::session_state::sync_local_workspace_roots(
@@ -266,7 +262,6 @@ impl ChatWidget {
         }
         self.transcript.committed_turn_response = None;
         self.refresh_skills_for_current_cwd(/*force_reload*/ true);
-        self.refresh_connector_mentions(/*force_refresh*/ false);
         let initial_user_message_pending = self.initial_user_message.is_some();
         self.submit_initial_user_message_if_pending();
         if self.mcp_startup_status.is_none()
@@ -390,7 +385,6 @@ impl ChatWidget {
         self.transcript.last_plan_progress = None;
         self.last_rendered_user_message_display = None;
         self.last_rendered_user_message_client_id = None;
-        self.clear_pending_rate_limit_reset_hint();
         self.set_token_info(/*info*/ None);
         self.bottom_pane.clear_pending_questions();
         self.bottom_pane.set_task_running(/*running*/ false);

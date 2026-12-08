@@ -1,17 +1,20 @@
 # Security Policy
 
-Thank you for helping us keep Codex secure!
+boa-codex is an unofficial, modified build of the OpenAI Codex CLI. It is not an OpenAI
+product and OpenAI does not support it.
 
-## Reporting Security Issues
+## Reporting security issues
 
-The security is essential to OpenAI's mission. We appreciate the work of security researchers acting in good faith to identify and responsibly report potential vulnerabilities, helping us maintain strong privacy and security standards for our users and technology.
+- **A problem in this fork** (the launch-directory confinement, the network and approval
+  prompts, the local-endpoint handling, or anything else described under "What is different
+  from upstream" in `README.md`): report it privately through this repository's GitHub
+  security advisories ("Security" tab, "Report a vulnerability"). Please do not send it to
+  OpenAI; they cannot act on code they did not ship.
+- **A problem that also exists in upstream Codex**: report it to OpenAI through their
+  [Bugcrowd program](https://bugcrowd.com/engagements/openai), and mention it here too if
+  this fork needs the fix.
 
-Our security program is managed through Bugcrowd, and we ask that any validated vulnerabilities be reported via the [Bugcrowd program](https://bugcrowd.com/engagements/openai).
+## How to operate it safely
 
-## Vulnerability Disclosure Program
-
-Our Vulnerability Program Guidelines are defined on our [Bugcrowd program page](https://bugcrowd.com/engagements/openai).
-
-## How to operate CODEX safely
-
-For details on Codex security boundaries, including sandboxing, approvals, and network controls, see [Agent approvals & security](https://developers.openai.com/codex/agent-approvals-security).
+`README.md` describes what model-driven commands may read, write and reach, what asks first,
+and what is not confined (MCP servers, hooks and your own `!` commands).

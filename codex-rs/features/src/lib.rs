@@ -277,9 +277,9 @@ pub enum Feature {
     InstantInterrupt,
     /// Interrupt upstream inference when a turn is cancelled.
     InterruptOnCancel,
-    /// Enable shared discussion tools for an agent tree.
+    /// Removed compatibility flag for the deleted agent message board.
     AgentMessageBoard,
-    /// Expose a tree-scoped in-memory message board through HTTP MCP.
+    /// Removed compatibility flag for the deleted agent message board MCP server.
     AgentMessageBoardMcp,
     /// Removed compatibility flag retained as a no-op.
     MultiAgentMode,
@@ -345,50 +345,27 @@ pub enum Feature {
     SkipHostSkillDiscovery,
     /// Removed compatibility flag for plugin-bundled lifecycle hooks.
     PluginHooks,
-    /// Allow the in-app browser pane in desktop apps.
-    ///
-    /// Requirements-only gate: this should be set from requirements, not user config.
+    /// Removed compatibility flag for the desktop in-app browser gate.
     InAppBrowser,
-    /// Allow websites to open and customize annotation tools in desktop apps.
-    /// Ordinary user-driven annotation is independent of this gate.
-    ///
-    /// Requirements-only gate: this should be set from requirements, not user config.
+    /// Removed compatibility flag for the desktop browser annotation gate.
     BrowserAnnotationApi,
-    /// Allow the in-app chat pane in desktop apps.
-    ///
-    /// Requirements-only gate: this should be set from requirements, not user config.
+    /// Removed compatibility flag for the desktop in-app chat gate.
     InAppChat,
-    /// Allow in-app dictation in desktop apps.
-    ///
-    /// Requirements-only gate: this should be set from requirements, not user config.
+    /// Removed compatibility flag for the desktop in-app dictation gate.
     InAppDictation,
-    /// Allow desktop apps to run local automations.
-    ///
-    /// Requirements-only gate: this should be set from requirements, not user config.
+    /// Removed compatibility flag for the desktop local automation gate.
     InAppLocalAutomation,
-    /// Allow desktop apps to perform in-app updates.
-    ///
-    /// Requirements-only gate: this should be set from requirements, not user config.
+    /// Removed compatibility flag for the desktop in-app update gate.
     InAppUpdates,
-    /// Allow automatic and explicit daemon updates.
-    ///
-    /// Requirements-only gate: this should be set from requirements, not user config.
+    /// Removed compatibility flag for the deleted background daemon update gate.
     DaemonUpdates,
-    /// Allow Browser Use agent integration in desktop apps.
-    ///
-    /// Requirements-only gate: this should be set from requirements, not user config.
+    /// Removed compatibility flag for the desktop Browser Use gate.
     BrowserUse,
-    /// Allow Browser Use integration to access the full Chrome DevTools Protocol surface.
-    ///
-    /// Requirements-only gate: this should be set from requirements, not user config.
+    /// Removed compatibility flag for the desktop Browser Use CDP gate.
     BrowserUseFullCdpAccess,
-    /// Allow Browser Use integration with external browsers.
-    ///
-    /// Requirements-only gate: this should be set from requirements, not user config.
+    /// Removed compatibility flag for the desktop external Browser Use gate.
     BrowserUseExternal,
-    /// Allow Codex Computer Use.
-    ///
-    /// Requirements-only gate: this should be set from requirements, not user config.
+    /// Removed compatibility flag for the desktop Computer Use gate.
     ComputerUse,
     /// Enable the PS-backed remote plugin catalog.
     RemotePlugin,
@@ -469,7 +446,7 @@ pub enum Feature {
     GuardianV2,
     /// Run Decisions alongside Guardian V2 for measurement without changing approvals.
     GuardianV2DecisionsComparison,
-    /// Enable Guardian V3 integrations.
+    /// Removed compatibility flag for the deleted Guardian V3 extension.
     GuardianV3,
     /// Removed compatibility flag for the unused Guardian extension prototype.
     GuardianExt,
@@ -493,7 +470,7 @@ pub enum Feature {
     ToolCallMcpElicitation,
     /// Prompt Codex Apps connector auth failures through MCP URL elicitations.
     AuthElicitation,
-    /// Offer custom gateway setup during TUI sign-in onboarding.
+    /// Removed compatibility flag for the deleted sign-in gateway setup wizard.
     GatewaySetupWizard,
     /// Removed compatibility flag retained as a no-op.
     Personality,
@@ -523,7 +500,7 @@ pub enum Feature {
     UseAgentIdentity,
     /// Register an ephemeral runtime for OpenAI request authentication.
     RuntimeAgentInstances,
-    /// Enable workspace dependency support.
+    /// Removed compatibility flag for workspace dependency support, which nothing reads.
     WorkspaceDependencies,
 
     // Removed
@@ -545,7 +522,7 @@ pub enum Feature {
     WindowsSandbox,
     /// Use the elevated Windows sandbox pipeline (setup + runner).
     WindowsSandboxElevated,
-    /// Attempt elevated Windows sandbox provisioning through the installed service.
+    /// Removed compatibility flag for the deleted Windows sandbox service.
     WindowsSandboxService,
     /// Prefer the local native Windows sandbox when available, retaining legacy fallback.
     PreferMxc,
@@ -1612,7 +1589,7 @@ pub const FEATURES: &[FeatureSpec] = &[
     FeatureSpec {
         id: Feature::WindowsSandboxService,
         key: "windows_sandbox_service",
-        stage: Stage::UnderDevelopment,
+        stage: Stage::Removed,
         default_enabled: false,
     },
     FeatureSpec {
@@ -1752,13 +1729,13 @@ pub const FEATURES: &[FeatureSpec] = &[
     FeatureSpec {
         id: Feature::AgentMessageBoard,
         key: "agent_message_board",
-        stage: Stage::UnderDevelopment,
+        stage: Stage::Removed,
         default_enabled: false,
     },
     FeatureSpec {
         id: Feature::AgentMessageBoardMcp,
         key: "agent_message_board_mcp",
-        stage: Stage::UnderDevelopment,
+        stage: Stage::Removed,
         default_enabled: false,
     },
     FeatureSpec {
@@ -1962,67 +1939,67 @@ pub const FEATURES: &[FeatureSpec] = &[
     FeatureSpec {
         id: Feature::InAppBrowser,
         key: "in_app_browser",
-        stage: Stage::Stable,
+        stage: Stage::Removed,
         default_enabled: true,
     },
     FeatureSpec {
         id: Feature::BrowserAnnotationApi,
         key: "browser_annotation_api",
-        stage: Stage::Stable,
+        stage: Stage::Removed,
         default_enabled: true,
     },
     FeatureSpec {
         id: Feature::InAppChat,
         key: "in_app_chat",
-        stage: Stage::Stable,
+        stage: Stage::Removed,
         default_enabled: true,
     },
     FeatureSpec {
         id: Feature::InAppDictation,
         key: "in_app_dictation",
-        stage: Stage::Stable,
+        stage: Stage::Removed,
         default_enabled: true,
     },
     FeatureSpec {
         id: Feature::InAppLocalAutomation,
         key: "in_app_local_automation",
-        stage: Stage::Stable,
+        stage: Stage::Removed,
         default_enabled: true,
     },
     FeatureSpec {
         id: Feature::InAppUpdates,
         key: "in_app_updates",
-        stage: Stage::Stable,
+        stage: Stage::Removed,
         default_enabled: true,
     },
     FeatureSpec {
         id: Feature::DaemonUpdates,
         key: "daemon_updates",
-        stage: Stage::Stable,
+        stage: Stage::Removed,
         default_enabled: true,
     },
     FeatureSpec {
         id: Feature::BrowserUse,
         key: "browser_use",
-        stage: Stage::Stable,
+        stage: Stage::Removed,
         default_enabled: true,
     },
     FeatureSpec {
         id: Feature::BrowserUseFullCdpAccess,
         key: "browser_use_full_cdp_access",
-        stage: Stage::Stable,
+        stage: Stage::Removed,
         default_enabled: true,
     },
     FeatureSpec {
         id: Feature::BrowserUseExternal,
         key: "browser_use_external",
-        stage: Stage::Stable,
+        stage: Stage::Removed,
         default_enabled: true,
     },
     FeatureSpec {
         id: Feature::ComputerUse,
         key: "computer_use",
-        stage: Stage::Stable,
+        stage: Stage::Removed,
         default_enabled: true,
     },
     FeatureSpec {
@@ -2274,7 +2251,7 @@ pub const FEATURES: &[FeatureSpec] = &[
     FeatureSpec {
         id: Feature::GuardianV3,
         key: "guardianv3",
-        stage: Stage::UnderDevelopment,
+        stage: Stage::Removed,
         default_enabled: false,
     },
     FeatureSpec {
@@ -2352,7 +2329,7 @@ pub const FEATURES: &[FeatureSpec] = &[
     FeatureSpec {
         id: Feature::GatewaySetupWizard,
         key: "gateway_setup_wizard",
-        stage: Stage::Stable,
+        stage: Stage::Removed,
         default_enabled: false,
     },
     FeatureSpec {
@@ -2480,7 +2457,7 @@ pub const FEATURES: &[FeatureSpec] = &[
     FeatureSpec {
         id: Feature::WorkspaceDependencies,
         key: "workspace_dependencies",
-        stage: Stage::Stable,
+        stage: Stage::Removed,
         default_enabled: true,
     },
 ];

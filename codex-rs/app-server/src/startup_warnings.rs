@@ -3,7 +3,6 @@
 
 use codex_app_server_protocol::ConfigWarningNotification;
 use codex_app_server_protocol::ServerNotification;
-use codex_app_server_protocol::WarningNotification;
 
 use crate::outgoing_message::ConnectionId;
 use crate::outgoing_message::OutgoingMessageSender;
@@ -27,13 +26,4 @@ impl StartupWarnings {
                 .await;
         }
     }
-}
-
-pub(crate) async fn send_warning(outgoing: &OutgoingMessageSender, message: String) {
-    outgoing
-        .send_server_notification(ServerNotification::Warning(WarningNotification {
-            thread_id: None,
-            message,
-        }))
-        .await;
 }

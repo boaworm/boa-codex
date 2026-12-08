@@ -56,6 +56,20 @@ impl PreparedPermissionRequest {
             normalize_additional_permissions_with_context(args.permissions.into(), &context)
                 .map(RequestPermissionProfile::from)
                 .map_err(FunctionCallError::RespondToModel)?;
+        // boa-codex: while confined, a grant made here lasts for the session, and the
+        // network is never given for longer than one command.
+        if codex_protocol::cwd_confinement::active().is_some()
+            && args.permissions.network.take().is_some()
+            && args.permissions.is_empty()
+        {
+            return Err(FunctionCallError::RespondToModel(
+                "network access cannot be requested for the session; it is approved one \
+                 command at a time. Run the command that needs it with `sandbox_permissions: \
+                 \"with_additional_permissions\"` and `additional_permissions: {\"network\": \
+                 {\"enabled\": true}}`."
+                    .to_string(),
+            ));
+        }
         if args.permissions.is_empty() {
             return Err(FunctionCallError::RespondToModel(
                 "request_permissions requires at least one permission".to_string(),

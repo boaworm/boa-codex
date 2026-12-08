@@ -53,7 +53,7 @@ requires_openai_auth = true
     let mut terminal = PtyCodex::start(
         &cwd,
         home,
-        &["--profile", "work", "--no-daemon", "verify the gateway"],
+        &["--profile", "work", "verify the gateway"],
     )?;
     terminal
         .wait_for_screen("Sign in another way")

@@ -5,7 +5,6 @@ use codex_protocol::auth::KnownPlan;
 
 pub(crate) enum SubscriptionDisplay {
     Status,
-    Analytics,
 }
 
 impl SubscriptionDisplay {
@@ -20,22 +19,16 @@ impl SubscriptionDisplay {
             (PlanType::Team | PlanType::SelfServeBusinessUsageBased, _) => "Business",
             (PlanType::Business, Self::Status) => "Enterprise",
             (PlanType::SelfServeBusinessProLite, Self::Status) => "Business Premium",
-            (PlanType::Business | PlanType::SelfServeBusinessProLite, Self::Analytics) => {
-                "Business"
-            }
             (PlanType::EnterpriseCbpAutomation, Self::Status) => "Enterprise (Automation)",
-            (PlanType::EnterpriseCbpAutomation, Self::Analytics)
-            | (PlanType::Enterprise | PlanType::Ent26 | PlanType::EnterpriseCbpUsageBased, _) => {
+            (PlanType::Enterprise | PlanType::Ent26 | PlanType::EnterpriseCbpUsageBased, _) => {
                 "Enterprise"
             }
             (PlanType::Edu, Self::Status) => "Edu",
             (PlanType::EduPlus, Self::Status) => "Edu Plus",
             (PlanType::EduPro, Self::Status) => "Edu Pro",
-            (PlanType::Edu | PlanType::EduPlus | PlanType::EduPro, Self::Analytics) => "Education",
             (PlanType::Sci, _) => KnownPlan::Sci.display_name(),
             (PlanType::SciPlus, _) => KnownPlan::SciPlus.display_name(),
             (PlanType::Unknown, Self::Status) => "Unknown",
-            (PlanType::Unknown, Self::Analytics) => "Account",
         }
     }
 }

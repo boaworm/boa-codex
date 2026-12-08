@@ -28,7 +28,7 @@ fn test_api_provider_applies_current_managed_residency() {
             "X-OpenAI-Internal-Codex-Residency".to_string() => "eu".into(),
             "x-provider-header".to_string() => "preserved".into(),
         }),
-        ..ModelProviderInfo::create_openai_provider(/*base_url*/ None)
+        ..ModelProviderInfo::create_openai_provider(Some("https://example.com/v1".to_string()))
     };
     let original_info = info.clone();
     let previous_requirement = read_managed_residency_requirement();
@@ -219,21 +219,47 @@ supports_websockets = true
 }
 
 #[test]
-fn test_personal_access_token_uses_chatgpt_codex_base_url() {
-    let api_provider = ModelProviderInfo::create_openai_provider(/*base_url*/ None)
-        .to_api_provider(Some(AuthMode::PersonalAccessToken))
-        .expect("OpenAI provider should build API provider");
-
-    assert_eq!(api_provider.base_url, CHATGPT_CODEX_BASE_URL);
+fn a_provider_without_base_url_has_no_default_server() {
+    for auth_mode in [None, Some(AuthMode::Headers), Some(AuthMode::ApiKey)] {
+        let result =
+            ModelProviderInfo::create_openai_provider(/*base_url*/ None).to_api_provider(auth_mode);
+        assert!(result.is_err(), "{auth_mode:?}");
+    }
 }
 
 #[test]
-fn test_header_auth_uses_chatgpt_codex_base_url() {
-    let api_provider = ModelProviderInfo::create_openai_provider(/*base_url*/ None)
-        .to_api_provider(Some(AuthMode::Headers))
-        .expect("OpenAI provider should build API provider");
+fn credentials_are_not_sent_in_clear_beyond_the_local_network() {
+    for local in [
+        "https://example.com/v1",
+        "http://localhost:8000/v1",
+        "http://127.0.0.1:8000/v1",
+        "http://[::1]:8000/v1",
+        "http://192.168.1.143:8000/v1",
+        "http://10.0.0.5/v1",
+        "http://spark:8000/v1",
+        "http://gpu.local/v1",
+        "http://box.home.arpa:8000/v1",
+    ] {
+        assert!(!sends_credentials_in_clear(local), "{local}");
+    }
+    for public in [
+        "http://example.com/v1",
+        "HTTP://Example.com:8000/v1",
+        "http://8.8.8.8/v1",
+        "http://user@example.com/v1",
+        "http://[2001:db8::1]/v1",
+    ] {
+        assert!(sends_credentials_in_clear(public), "{public}");
+    }
 
-    assert_eq!(api_provider.base_url, CHATGPT_CODEX_BASE_URL);
+    let endpoint = |base_url: &str, env_key: &str| {
+        format!(
+            r#"{{"endpoints":[{{"id":"a","name":"A","base_url":"{base_url}"{env_key}}}]}}"#
+        )
+    };
+    assert!(parse_boa_config(&endpoint("http://example.com/v1", "")).is_ok());
+    assert!(parse_boa_config(&endpoint("http://example.com/v1", r#","env_key":"T""#)).is_err());
+    assert!(parse_boa_config(&endpoint("http://192.168.1.2/v1", r#","env_key":"T""#)).is_ok());
 }
 
 #[test]
