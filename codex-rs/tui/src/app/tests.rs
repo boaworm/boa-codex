@@ -1,7 +1,5 @@
 //! App-level orchestration tests for the TUI.
 
-#[path = "tests/terminal_size_telemetry_tests.rs"]
-mod terminal_size_telemetry_tests;
 
 #[path = "tests/copy_mode_tests.rs"]
 mod copy_mode_tests;
@@ -17,18 +15,12 @@ mod advanced_reasoning_tests;
 mod agents_navigation_tests;
 #[path = "tests/approvals_reviewer_error_tests.rs"]
 mod approvals_reviewer_error_tests;
-#[path = "tests/backend_banner_fallback_tests.rs"]
-mod backend_banner_fallback_tests;
-#[path = "tests/backend_banner_recovery_tests.rs"]
-mod backend_banner_recovery_tests;
 #[path = "tests/background_exit_tests.rs"]
 mod background_exit_tests;
 #[path = "tests/background_task_defaults_tests.rs"]
 mod background_task_defaults_tests;
 #[path = "tests/buffered_replay.rs"]
 mod buffered_replay;
-#[path = "tests/connector_policy.rs"]
-mod connector_policy;
 #[path = "tests/external_writer_fork_tests.rs"]
 mod external_writer_fork_tests;
 #[path = "tests/fresh_sparkle_tests.rs"]
@@ -39,8 +31,6 @@ mod home_cleanup_tests;
 mod key_chords;
 #[path = "tests/local_command_scroll_tests.rs"]
 mod local_command_scroll_tests;
-#[path = "tests/luna_reserve_recovery_tests.rs"]
-mod luna_reserve_recovery_tests;
 #[path = "tests/misalignment_policy_tests.rs"]
 mod misalignment_policy;
 mod model_catalog;
@@ -93,8 +83,6 @@ mod transcript_composer;
 mod transcript_selection;
 #[path = "tests/turn_submission.rs"]
 mod turn_submission;
-#[path = "tests/user_verification_routes_tests.rs"]
-mod user_verification_routes;
 
 use super::agent_navigation::AgentPickerThreadVisibility;
 use super::owned_transcript::tests::buffer_text;
@@ -4989,145 +4977,6 @@ async fn reset_memories_clears_local_memory_directories() -> Result<()> {
 }
 
 #[tokio::test]
-async fn server_only_profile_selection_keeps_turns_on_the_selected_profile() -> Result<()> {
-    let (mut app, mut events, mut ops) = make_test_app_with_channels().await;
-    app.config.ephemeral = false;
-    let home = tempdir()?;
-    std::fs::write(
-        home.path().join("config.toml"),
-        "default_permissions = \":workspace\"\n[permissions.server-only]\nextends = \":read-only\"\n",
-    )?;
-    let server_config = ConfigBuilder::default()
-        .codex_home(home.path().into())
-        .build()
-        .await?;
-    let mut server = crate::start_embedded_app_server_for_picker(&server_config).await?;
-    let selection = PermissionProfileSelection {
-        profile_id: "server-only".into(),
-        approval_policy: None,
-        approvals_reviewer: Some(ApprovalsReviewer::User),
-        display_label: "server-only".into(),
-    };
-    app.select_permission_profile(&mut server, selection.clone())
-        .await;
-    insta::assert_snapshot!(
-        next_history_message(&mut events),
-        @"■ Wait for the task to connect before selecting permissions."
-    );
-    let started = server.start_thread(&app.config).await?;
-    let thread_id = started.session.thread_id;
-    app.enqueue_primary_thread_session(started.session, started.turns)
-        .await?;
-    app.runtime_approvals_reviewer_override = Some(ApprovalsReviewer::AutoReview);
-    app.runtime_permission_profile_override =
-        Some(RuntimePermissionProfileOverride::from_config(&app.config));
-    while events.try_recv().is_ok() {}
-    app.select_permission_profile(&mut server, selection.clone())
-        .await;
-    insta::assert_snapshot!(
-        next_history_message(&mut events),
-        @"• Permission selection requested: server-only"
-    );
-    let mut tui = crate::tui::test_support::make_test_tui()?;
-    app.chat_widget
-        .restore_user_message_to_composer("use the selected profile".into());
-    app.chat_widget
-        .handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    let turn = next_user_turn_op(&mut ops);
-    app.submit_thread_op(&mut server, thread_id, turn).await?;
-    server.startup_interrupt(thread_id).await?;
-    let settings = next_thread_settings_updated(&mut server, thread_id).await;
-    app.enqueue_thread_notification(
-        thread_id,
-        ServerNotification::ThreadSettingsUpdated(settings),
-    )
-    .await?;
-    assert!(!app.pending_server_profiles.contains_key(&thread_id));
-    assert_eq!(
-        (
-            app.runtime_approvals_reviewer_override,
-            app.chat_widget.config_ref().approvals_reviewer
-        ),
-        (None, ApprovalsReviewer::User),
-    );
-    app.runtime_approvals_reviewer_override = Some(ApprovalsReviewer::User);
-    app.select_permission_profile(
-        &mut server,
-        PermissionProfileSelection {
-            approvals_reviewer: None,
-            ..selection.clone()
-        },
-    )
-    .await;
-    let settings = next_thread_settings_updated(&mut server, thread_id).await;
-    app.enqueue_thread_notification(
-        thread_id,
-        ServerNotification::ThreadSettingsUpdated(settings),
-    )
-    .await?;
-    assert_eq!(
-        app.runtime_approvals_reviewer_override,
-        Some(ApprovalsReviewer::User),
-    );
-    assert!(app.selected_server_profile(thread_id).is_none());
-    while events.try_recv().is_ok() {}
-    app.change_working_directory(&mut tui, &mut server, home.path().abs())
-        .await;
-    insta::assert_snapshot!(
-        next_history_message(&mut events),
-        @"■ Changing directories with a named profile is not supported."
-    );
-    app.handle_thread_event_now(ThreadBufferedEvent::Notification(Box::new(
-        turn_completed_notification(thread_id, "first", TurnStatus::Interrupted),
-    )));
-    while events.try_recv().is_ok() {}
-    app.chat_widget
-        .restore_user_message_to_composer("busy".into());
-    app.chat_widget
-        .handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    let mut turn = next_user_turn_op(&mut ops);
-    if let Op::UserTurn {
-        active_permission_profile,
-        ..
-    } = &mut turn
-    {
-        *active_permission_profile = Some(ActivePermissionProfile::new("stale-profile"));
-    }
-    app.submit_thread_op(&mut server, thread_id, turn).await?;
-    let thread = server
-        .thread_read(thread_id, /*include_turns*/ true)
-        .await?;
-    assert_eq!(thread.turns.len(), 2);
-    while events.try_recv().is_ok() {}
-    app.chat_widget
-        .set_queue_autosend_suppressed(/*suppressed*/ true);
-    app.chat_widget
-        .restore_user_message_to_composer("queued follow-up".into());
-    app.chat_widget
-        .handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    let selection = PermissionProfileSelection {
-        profile_id: "server-only".into(),
-        approval_policy: None,
-        approvals_reviewer: None,
-        display_label: "server-only".into(),
-    };
-    app.select_permission_profile(&mut server, selection).await;
-    insta::assert_snapshot!(
-        next_history_message(&mut events),
-        @"• Permission selection requested: server-only"
-    );
-    app.handle_event(&mut tui, &mut server, AppEvent::SettingsSelectionSettled)
-        .await?;
-    app.handle_thread_event_now(ThreadBufferedEvent::Notification(Box::new(
-        turn_completed_notification(thread_id, "second", TurnStatus::Completed),
-    )));
-    assert!(!app.chat_widget.has_queued_follow_up_messages());
-    let _ = next_user_turn_op(&mut ops);
-    server.shutdown().await?;
-    Ok(())
-}
-
-#[tokio::test]
 async fn apply_permission_profile_selection_preserves_loader_overrides() -> Result<()> {
     let (mut app, mut app_event_rx, _op_rx) = make_test_app_with_channels().await;
     let codex_home = tempdir()?;
@@ -6196,6 +6045,7 @@ async fn inactive_thread_permissions_approval_preserves_file_system_permissions(
             started_at_ms: 0,
             cwd: test_absolute_path("/tmp").into(),
             reason: Some("Need access to .git".to_string()),
+            permission_origins: None,
             permissions: codex_app_server_protocol::RequestPermissionProfile {
                 network: Some(AdditionalNetworkPermissions {
                     enabled: Some(true),
@@ -6379,15 +6229,9 @@ async fn inactive_thread_approval_badge_clears_after_turn_completion_notificatio
 #[tokio::test]
 async fn inactive_thread_started_notification_initializes_replay_session() -> Result<()> {
     let mut app = make_test_app().await;
-    app.chat_widget
-        .set_feature_enabled(Feature::CliDaybreak, /*enabled*/ true);
     set_chatgpt_auth(&mut app.chat_widget);
     let mut model = crate::test_support::TEST_MODEL_PRESETS[0].clone();
     model.model = "gpt-agent".into();
-    model.available_access_programs = Some(codex_protocol::openai_models::ModelAccessPrograms {
-        daybreak_availability: Default::default(),
-        cyber: vec![codex_protocol::turn_input::CyberAccessProgram::DaybreakBlue],
-    });
     crate::chatwidget::tests::helpers::set_test_model_catalog(&mut app.chat_widget, vec![model]);
     let temp_dir = tempdir()?;
     let main_thread_id =
@@ -6406,7 +6250,6 @@ async fn inactive_thread_started_notification_initializes_replay_session() -> Re
                 developer_instructions: None,
             },
         })),
-        daybreak_enabled: false,
         windows_sandbox_host: WindowsSandboxHost::Local,
         approval_policy: AskForApproval::OnRequest,
         permission_profile: PermissionProfile::workspace_write(),
@@ -6448,8 +6291,6 @@ async fn inactive_thread_started_notification_initializes_replay_session() -> Re
                 section: None,
                 section_entered_at: None,
                 project_id: None,
-                daybreak_enabled: Some(true),
-                daybreak_program_propagation_enrolled: None,
                 history_mode: Default::default(),
                 model_provider: "openai".to_string(),
                 model: Some("gpt-agent".to_string()),
@@ -6487,7 +6328,6 @@ async fn inactive_thread_started_notification_initializes_replay_session() -> Re
 
     assert!(!session.read_only_history);
     assert_eq!(session.thread_id, agent_thread_id);
-    assert!(session.daybreak_enabled);
     assert_eq!(session.windows_sandbox_host, WindowsSandboxHost::Remote);
     assert_eq!(session.thread_name, Some("agent thread".to_string()));
     assert_eq!(session.model, "gpt-agent");
@@ -6516,7 +6356,6 @@ async fn inactive_thread_started_notification_initializes_replay_session() -> Re
     assert_eq!(thread["workspace"]["cwd"], "/executor/agent");
     assert_eq!(thread["model"]["id"], "gpt-agent");
     assert_eq!(thread["model"]["reasoning_level"], "low");
-    assert_eq!(thread["model"]["access_program"], "daybreak_blue");
     assert!(thread["model"].get("service_tier").is_none());
     assert!(thread.get("approval").is_none());
     assert!(thread.get("permissions").is_none());
@@ -6569,8 +6408,6 @@ async fn inactive_thread_started_notification_preserves_primary_model_when_path_
                 section: None,
                 section_entered_at: None,
                 project_id: None,
-                daybreak_enabled: None,
-                daybreak_program_propagation_enrolled: None,
                 history_mode: Default::default(),
                 model_provider: "agent-provider".to_string(),
                 model: None,
@@ -6645,8 +6482,6 @@ async fn thread_read_session_state_does_not_reuse_primary_permission_profile() {
         section: None,
         section_entered_at: None,
         project_id: None,
-        daybreak_enabled: None,
-        daybreak_program_propagation_enrolled: None,
         history_mode: Default::default(),
         model_provider: "read-provider".to_string(),
         model: Some("server-reported-model".to_string()),
@@ -7121,7 +6956,6 @@ async fn side_thread_snapshot_hides_forked_parent_transcript() {
     let side_thread_id = ThreadId::new();
     let mut store = ThreadEventStore::new(/*capacity*/ 4);
     let session = ThreadSessionState {
-        daybreak_enabled: false,
         windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
         forked_from_id: Some(parent_thread_id),
         fork_parent_title: None,
@@ -7188,7 +7022,6 @@ async fn side_thread_snapshot_skips_session_header_preamble() {
 
     let snapshot = ThreadEventSnapshot {
         session: Some(ThreadSessionState {
-            daybreak_enabled: false,
             windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
             forked_from_id: Some(parent_thread_id),
             fork_parent_title: None,
@@ -7789,7 +7622,6 @@ async fn render_clear_ui_header_after_long_transcript_for_snapshot() -> String {
             read_only_history: false,
             thread_settings_confirmed: true,
             primary_environment_cwd: None,
-            daybreak_enabled: false,
             windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
             thread_id: ThreadId::new(),
             forked_from_id: None,
@@ -8025,7 +7857,6 @@ async fn make_test_app() -> Box<App> {
         cli_kv_overrides: Vec::new(),
         harness_overrides: ConfigOverrides::default(),
         loader_overrides: LoaderOverrides::without_managed_config_for_tests(),
-        cloud_config_bundle: CloudConfigBundleLoader::default(),
         runtime_approval_policy_override: None,
         runtime_approvals_reviewer_override: None,
         runtime_permission_profile_override: None,
@@ -8159,7 +7990,6 @@ pub(super) async fn make_test_app_with_channels() -> (
             cli_kv_overrides: Vec::new(),
             harness_overrides: ConfigOverrides::default(),
             loader_overrides: LoaderOverrides::without_managed_config_for_tests(),
-            cloud_config_bundle: CloudConfigBundleLoader::default(),
             runtime_approval_policy_override: None,
             runtime_approvals_reviewer_override: None,
             runtime_permission_profile_override: None,
@@ -8500,7 +8330,6 @@ pub(super) fn test_thread_session(thread_id: ThreadId, cwd: PathBuf) -> ThreadSe
         read_only_history: false,
         thread_settings_confirmed: true,
         primary_environment_cwd: None,
-        daybreak_enabled: false,
         windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
         thread_id,
         forked_from_id: None,
@@ -9274,6 +9103,7 @@ fn exec_approval_request(
             command: Some("echo hello".to_string()),
             cwd: Some(test_path_buf("/tmp/project").abs().into()),
             command_actions: None,
+            permission_origins: None,
             additional_permissions: None,
             proposed_execpolicy_amendment: None,
             proposed_network_policy_amendments: None,
@@ -9455,7 +9285,6 @@ async fn backtrack_selection_preserves_selected_prompt_and_requests_branch() {
             read_only_history: false,
             thread_settings_confirmed: true,
             primary_environment_cwd: None,
-            daybreak_enabled: false,
             windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
             thread_id: ThreadId::new(),
             forked_from_id: None,
@@ -9528,7 +9357,6 @@ async fn backtrack_selection_preserves_selected_prompt_and_requests_branch() {
             read_only_history: false,
             thread_settings_confirmed: true,
             primary_environment_cwd: None,
-            daybreak_enabled: false,
             windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
             thread_id: base_id,
             forked_from_id: None,
@@ -10269,38 +10097,6 @@ async fn prompt_edit_reverts_earlier_and_first_visible_prompts_in_place_scenario
         AppEvent::UpdateModel("gpt-5.4".into()),
     ))
     .await?;
-    let before = app_server
-        .thread_read(source_thread_id, /*include_turns*/ true)
-        .await?;
-    for text in [None, Some("/help"), Some(" \t!")] {
-        let mut remote_prompt = prompt.clone();
-        if let Some(text) = text {
-            remote_prompt.text = text.into();
-            remote_prompt.local_images.clear();
-        }
-        Box::pin(app.handle_event(
-            &mut tui,
-            &mut app_server,
-            AppEvent::RevertSessionForPromptEdit {
-                thread_id: source_thread_id,
-                selected_cell: Arc::clone(
-                    &app.transcript_cells
-                        [nth_user_position(&app.transcript_cells, /*nth*/ 1).unwrap()],
-                ),
-                prompt: remote_prompt,
-            },
-        ))
-        .await?;
-        assert!(app.chat_widget.composer_is_empty());
-        assert_eq!(
-            app_server
-                .thread_read(source_thread_id, /*include_turns*/ true)
-                .await?
-                .turns,
-            before.turns
-        );
-    }
-    app.app_server_target = crate::AppServerTarget::Embedded;
     let selection = AppEvent::RevertSessionForPromptEdit {
         thread_id: source_thread_id,
         selected_cell: Arc::clone(
@@ -10746,7 +10542,6 @@ async fn new_session_requests_shutdown_for_previous_conversation() {
             read_only_history: false,
             thread_settings_confirmed: true,
             primary_environment_cwd: None,
-            daybreak_enabled: false,
             windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
             thread_id,
             forked_from_id: None,
@@ -11528,7 +11323,6 @@ async fn clear_only_ui_reset_preserves_chat_session_state() {
             read_only_history: false,
             thread_settings_confirmed: true,
             primary_environment_cwd: None,
-            daybreak_enabled: false,
             windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
             thread_id,
             forked_from_id: None,

@@ -4,7 +4,6 @@
 use super::*;
 
 pub(super) struct ForkNetwork {
-    pub cloud_config_bundle: CloudConfigBundleLoader,
     pub policy: codex_app_server_client::EmbeddedNetworkPolicy,
 }
 
@@ -37,7 +36,6 @@ pub(super) async fn fork_source(
             ..loader_overrides.clone()
         },
         strict_config,
-        cloud_config_bundle: network.cloud_config_bundle,
         embedded_network_policy: network.policy,
         feedback: CodexFeedback::new(),
         log_db: None,

@@ -24,7 +24,6 @@ use codex_app_server_protocol::TurnStartParams;
 use codex_app_server_protocol::TurnStartResponse;
 use codex_app_server_protocol::UserInput;
 use codex_arg0::Arg0DispatchPaths;
-use codex_config::CloudConfigBundleLoader;
 use codex_config::LoaderOverrides;
 use codex_core::config::Config;
 use codex_core::config::ConfigBuilder;
@@ -250,7 +249,6 @@ pub(super) async fn build_test_processor(
             config.codex_home.join("managed_config.toml").to_path_buf(),
         ),
         /*strict_config*/ false,
-        CloudConfigBundleLoader::default(),
         Arg0DispatchPaths::default(),
         Arc::new(codex_config::NoopThreadConfigLoader),
     );
@@ -276,11 +274,7 @@ pub(super) async fn build_test_processor(
         log_db: None,
         state_db: None,
         config_warnings: Vec::new(),
-        startup_warnings_tx: mpsc::unbounded_channel().0,
         session_source: SessionSource::VSCode,
-        user_verification: Arc::new(crate::user_verification::Service::new(Arc::clone(
-            &auth_manager,
-        ))),
         auth_manager,
         runtime_auth_slot: None,
         installation_id: "11111111-1111-4111-8111-111111111111".to_string(),
@@ -711,7 +705,6 @@ async fn turn_start_jsonrpc_span_parents_core_turn_spans() -> Result<()> {
                     output_schema: None,
                     collaboration_mode: None,
                     multi_agent_mode: None,
-                    cyber_access_program: None,
                 },
             },
             Some(remote_trace),

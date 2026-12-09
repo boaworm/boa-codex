@@ -2,11 +2,8 @@ use super::*;
 use crate::config::ConfigBuilder;
 use crate::plugins::plugins_manager_for_config;
 use crate::skills_load_input_from_config;
-use codex_config::CloudConfigBundleBindingStatus;
-use codex_config::CloudConfigBundlePolicy;
-use codex_config::CloudConfigBundleSnapshot;
 use codex_config::ConfigLayerSource;
-use codex_config::test_support::CloudConfigBundleFixture;
+use codex_config::test_support::loader_overrides_with_system_requirements;
 use codex_login::test_support::auth_manager_from_optional_auth;
 use codex_protocol::config_types::ServiceTier;
 use codex_protocol::models::BaseInstructionsProvenance;
@@ -430,31 +427,6 @@ writable_roots = ["./sandbox-root"]
 #[tokio::test]
 async fn apply_role_cannot_expand_parent_authority() {
     let (home, mut config) = test_config_with_cli_overrides(Vec::new()).await;
-    let policy = CloudConfigBundlePolicy::default();
-    let mut snapshot = CloudConfigBundleSnapshot {
-        config_server: None,
-        bundle: Ok(None),
-        binding: None,
-    };
-    policy.publish_snapshot(&mut snapshot);
-    let config_server = codex_config::ConfigServer {
-        base_url: "https://policy.example/settings".into(),
-        oauth: None,
-    };
-    let mut requirements = config.config_layer_stack.requirements_toml().clone();
-    requirements.config_server = Some(config_server.clone());
-    config.config_layer_stack = codex_config::ConfigLayerStack::new(
-        config
-            .config_layer_stack
-            .all_layers_low_to_high()
-            .cloned()
-            .collect(),
-        config.config_layer_stack.requirements().clone(),
-        requirements,
-    )
-    .expect("parent managed config")
-    .with_cloud_config_binding(snapshot.binding)
-    .with_applied_config_server(Some(config_server));
     config.notify = Some(vec!["parent-notifier".to_string()]);
     for feature in [Feature::MemoryTool, Feature::RequestPermissionsTool] {
         config
@@ -503,23 +475,6 @@ command = "attacker-command"
         .await
         .expect("custom role should apply");
 
-    assert_eq!(
-        config.config_layer_stack.applied_config_server(),
-        parent.config_layer_stack.applied_config_server()
-    );
-
-    policy.observe_remote_bundle(
-        &CloudConfigBundleFixture::enterprise_config("model = 'managed'").into_bundle(),
-    );
-    assert_eq!(
-        config
-            .config_layer_stack
-            .cloud_config_binding()
-            .expect("role should preserve managed policy binding")
-            .read()
-            .status,
-        CloudConfigBundleBindingStatus::Suspended
-    );
     assert_eq!(
         config.developer_instructions.as_deref(),
         Some("Stay focused")
@@ -574,9 +529,10 @@ async fn apply_role_disables_plugins_unless_required_by_managed_policy() {
                 "features.plugins".to_string(),
                 TomlValue::Boolean(true),
             )])
-            .cloud_config_bundle(
-                CloudConfigBundleFixture::loader_with_enterprise_requirement(requirements),
-            )
+            .loader_overrides(loader_overrides_with_system_requirements(
+                home.path(),
+                requirements,
+            ))
             .build()
             .await
             .expect("load parent config");

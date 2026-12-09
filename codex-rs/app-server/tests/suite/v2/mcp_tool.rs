@@ -631,7 +631,10 @@ async fn assert_full_access_form_elicitation_is_declined(
     let responses_server = responses::start_mock_server().await;
     let (mcp_server_url, mcp_server_handle) = start_mcp_server(/*sensitive_action*/ None).await?;
     let codex_home = TempDir::new()?;
+    // boa-codex: full access only exists once `allow_outside_writes` lifts the cwd
+    // confinement (`protocol/src/cwd_confinement.rs`).
     mcp_tool_config(&responses_server.uri(), &mcp_server_url, AUTO_COMPACT_LIMIT)
+        .enable_feature(Feature::AllowOutsideWrites)
         .write(codex_home.path())?;
 
     let mut mcp = initialize_elicitation_app_server(
@@ -706,7 +709,10 @@ async fn mcp_server_tool_call_round_trips_elicitation_for_thread(
     let responses_server = responses::start_mock_server().await;
     let (mcp_server_url, mcp_server_handle) = start_mcp_server(/*sensitive_action*/ None).await?;
     let codex_home = TempDir::new()?;
+    // boa-codex: several callers ask for full access, which only exists once
+    // `allow_outside_writes` lifts the cwd confinement (`protocol/src/cwd_confinement.rs`).
     mcp_tool_config(&responses_server.uri(), &mcp_server_url, AUTO_COMPACT_LIMIT)
+        .enable_feature(Feature::AllowOutsideWrites)
         .write(codex_home.path())?;
 
     if let ElicitationThread::Resume { source, params } = &mut elicitation_thread {
@@ -873,8 +879,13 @@ async fn mcp_server_elicitation_survives_environment_runtime_refresh() -> Result
     let exec_listener = TcpListener::bind("127.0.0.1:0").await?;
     let exec_server_url = format!("ws://{}", exec_listener.local_addr()?);
     let codex_home = TempDir::new()?;
+    // boa-codex: under the cwd confinement (`protocol/src/cwd_confinement.rs`) capability
+    // roots are read through the sandbox, which this test's stand-in exec-server does not
+    // offer ("exec-server does not support sandboxed capability discovery"). The test is about
+    // an elicitation surviving a runtime refresh, so the confinement is lifted.
     mcp_tool_config(&responses_server.uri(), &mcp_server_url, AUTO_COMPACT_LIMIT)
         .enable_feature(Feature::DeferredExecutor)
+        .enable_feature(Feature::AllowOutsideWrites)
         .write(codex_home.path())?;
 
     let mut mcp = TestAppServer::builder()

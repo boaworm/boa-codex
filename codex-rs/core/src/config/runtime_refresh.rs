@@ -70,8 +70,6 @@ impl Config {
                 layers = layers.with_session_apps(apps)?;
             }
         }
-        // User refreshes retain the session's managed configuration.
-        layers.ensure_config_server_applied()?;
         let cfg: McpRefreshToml = layers
             .effective_config()
             .try_into()
@@ -92,7 +90,6 @@ impl Config {
             Feature::McpLazyStdioStartup,
             Feature::SecretAuthStorage,
             Feature::McpOAuthRefreshCoordination,
-            Feature::DaybreakProgramPropagation,
         ] {
             if matches!(scope, RuntimeConfigRefresh::UserFiles) {
                 let explicitly_configured = cfg.features.as_ref().is_some_and(|features| {
@@ -157,15 +154,6 @@ impl Config {
             .features
             .refresh_mcp_features(&features)
             .map_err(std::io::Error::other)?;
-        if matches!(scope, RuntimeConfigRefresh::UserFiles) {
-            config
-                .features
-                .set_enabled(
-                    Feature::DaybreakProgramPropagation,
-                    features.enabled(Feature::DaybreakProgramPropagation),
-                )
-                .map_err(std::io::Error::other)?;
-        }
         config.mcp_servers =
             constrain_mcp_servers(servers, layers.requirements().mcp_servers.as_ref())
                 .map_err(std::io::Error::other)?;

@@ -6,7 +6,6 @@ use super::super::hooks::install_allow_permission_request_hook;
 use super::super::hooks::read_permission_request_hook_inputs;
 use super::*;
 use anyhow::Context;
-use codex_config::test_support::CloudConfigBundleFixture;
 use codex_core::config::Constrained;
 use codex_protocol::config_types::ApprovalsReviewer;
 use codex_protocol::models::PermissionProfile;
@@ -28,16 +27,14 @@ async fn managed_checkpoint_requires_fresh_human_decisions() -> Result<()> {
         install_allow_permission_request_hook(home).expect("allow permission request hook");
     });
     let test = builder
-        .with_cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                r#"
+        .with_managed_requirements(
+            r#"
 allowed_approvals_reviewers = ["auto_review", "user"]
 [[rules.prefix_rules]]
 pattern = [{ token = "echo" }]
 decision = "prompt-user"
 justification = "A person must approve this command."
 "#,
-            ),
         )
         .with_config(|config| {
             configure_scenario_catalog(config);

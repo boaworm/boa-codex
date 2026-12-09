@@ -2,79 +2,19 @@
 //!
 //! Production code should not depend on this module.
 
-use crate::CloudConfigBundle;
-use crate::CloudConfigBundleLoader;
-use crate::CloudConfigFragment;
-use crate::CloudRequirementsFragment;
+use crate::LoaderOverrides;
+use std::path::Path;
 
-#[derive(Debug, Clone, Default)]
-pub struct CloudConfigBundleFixture {
-    bundle: CloudConfigBundle,
-}
-
-impl CloudConfigBundleFixture {
-    pub fn enterprise_requirement(contents: impl Into<String>) -> Self {
-        Self::default().add_enterprise_requirement(contents)
-    }
-
-    pub fn enterprise_config(contents: impl Into<String>) -> Self {
-        Self::default().add_enterprise_config(contents)
-    }
-
-    pub fn loader_with_enterprise_requirement(
-        contents: impl Into<String>,
-    ) -> CloudConfigBundleLoader {
-        Self::enterprise_requirement(contents).into_loader()
-    }
-
-    pub fn loader_with_enterprise_config(contents: impl Into<String>) -> CloudConfigBundleLoader {
-        Self::enterprise_config(contents).into_loader()
-    }
-
-    pub fn add_enterprise_requirement(mut self, contents: impl Into<String>) -> Self {
-        let index = self.bundle.requirements_toml.enterprise_managed.len() + 1;
-        self.bundle
-            .requirements_toml
-            .enterprise_managed
-            .push(CloudRequirementsFragment {
-                id: format!("req_{index}"),
-                name: if index == 1 {
-                    "Base requirements".to_string()
-                } else {
-                    format!("Requirements {index}")
-                },
-                contents: contents.into(),
-            });
-        self
-    }
-
-    pub fn add_enterprise_config(mut self, contents: impl Into<String>) -> Self {
-        let index = self.bundle.config_toml.enterprise_managed.len() + 1;
-        self.bundle
-            .config_toml
-            .enterprise_managed
-            .push(CloudConfigFragment {
-                id: format!("cfg_{index}"),
-                name: if index == 1 {
-                    "Base config".to_string()
-                } else {
-                    format!("Config {index}")
-                },
-                contents: contents.into(),
-            });
-        self
-    }
-
-    pub fn into_bundle(self) -> CloudConfigBundle {
-        self.bundle
-    }
-
-    pub fn into_loader(self) -> CloudConfigBundleLoader {
-        let bundle = self.into_bundle();
-        CloudConfigBundleLoader::new(async move { Ok(Some(bundle)) })
+/// Writes `contents` as `requirements.toml` in `dir` and returns loader overrides
+/// that read it as the system requirements file, with host-managed inputs disabled.
+pub fn loader_overrides_with_system_requirements(
+    dir: &Path,
+    contents: impl AsRef<[u8]>,
+) -> LoaderOverrides {
+    let file = dir.join("requirements.toml");
+    std::fs::write(&file, contents).expect("write system requirements fixture");
+    LoaderOverrides {
+        system_requirements_path: Some(file),
+        ..LoaderOverrides::without_managed_config_for_tests()
     }
 }
-
-#[cfg(test)]
-#[path = "test_support_tests.rs"]
-mod tests;

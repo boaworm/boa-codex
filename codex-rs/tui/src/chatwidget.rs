@@ -321,11 +321,8 @@ mod permission_shortcuts;
 mod permissions_menu;
 pub(crate) use self::permissions_menu::auto_review_available;
 pub(crate) use self::permissions_menu::cyber_model_approval_reviewer;
-mod backend_banners;
 mod compaction;
 mod luna_reserve_model;
-mod luna_reserve_return;
-pub(crate) use backend_banners::AutomaticModelSwitchReason;
 mod protocol;
 pub(crate) use protocol::final_agent_message;
 pub(crate) use protocol::needs_agent_message;
@@ -497,7 +494,6 @@ pub(crate) enum ExternalEditorState {
 pub(crate) struct ChatWidget {
     pub(crate) empty_state_animation:
         std::cell::RefCell<crate::empty_state_animation::EmptyStateAnimation>,
-    pub(crate) daybreak_enabled: bool,
     app_event_tx: AppEventSender,
     codex_op_target: CodexOpTarget,
     bottom_pane: BottomPane,
@@ -567,11 +563,6 @@ pub(crate) struct ChatWidget {
     rate_limit_warnings: RateLimitWarningState,
     clock_format: crate::clock_format::ClockFormat,
     usage_notice_state: usage_notice::UsageNoticeState,
-    backend_banner_state: backend_banners::BackendBannerState,
-    automatic_model_switch_state: backend_banners::AutomaticModelSwitchState,
-    backend_banner_notice_model: Option<String>,
-    // Remember the account's Reserve entry notice across chats and transient banner refreshes.
-    luna_reserve_notice_account_id: Option<String>,
     pub(crate) warning_display_state: WarningDisplayState,
     pub(crate) composer_images: Option<crate::transcript_image::composer::ComposerImages>,
     pub(crate) rendered_selection: std::cell::RefCell<crate::rendered_selection::RenderedSelection>,
@@ -610,9 +601,6 @@ pub(crate) struct ChatWidget {
     ide_context: IdeContextState,
     plugins_cache: PluginsCacheState,
     plugins_fetch_state: PluginListFetchState,
-    plugin_remote_sections_loading: bool,
-    plugin_remote_sections_loaded: bool,
-    plugin_remote_section_errors: Vec<crate::app_event::PluginRemoteSectionError>,
     plugins_active_tab_id: Option<String>,
     newly_installed_marketplace_tab_id: Option<String>,
     // Queue of interruptive UI events deferred during an active write cycle
@@ -856,6 +844,7 @@ fn exec_approval_request_from_params(
         cwd,
         reason: params.reason,
         network_approval_context: params.network_approval_context,
+        permission_origins: params.permission_origins,
         additional_permissions: params.additional_permissions,
         turn_id: params.turn_id,
         approval_id: params.approval_id,
@@ -887,6 +876,7 @@ fn request_permissions_from_params(
         environment_id: params.environment_id,
         started_at_ms: params.started_at_ms,
         reason: params.reason,
+        permission_origins: params.permission_origins.map(Into::into),
         permissions: params.permissions.try_into()?,
         cwd: Some(params.cwd),
     })

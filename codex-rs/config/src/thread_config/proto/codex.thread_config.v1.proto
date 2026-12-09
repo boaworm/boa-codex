@@ -57,7 +57,7 @@ message ModelProvider {
 }
 
 message ModelProviderCapabilities {
-  optional bool cyber_access_programs = 1;
+  reserved 1;
 }
 
 message StringMap {

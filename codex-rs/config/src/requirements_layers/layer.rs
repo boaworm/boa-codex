@@ -10,14 +10,6 @@ use toml::Value as TomlValue;
 
 use super::stack::RequirementsCompositionError;
 
-// Authentication requirements that cloud-managed layers cannot set.
-const LOCAL_ONLY_AUTH_REQUIREMENTS: &[&str] = &[
-    "allowed_login_methods",
-    "allowed_chatgpt_workspaces",
-    "cli_auth_credentials_store",
-    "chatgpt_base_url",
-];
-
 #[derive(Clone, Debug)]
 pub struct RequirementsLayerEntry {
     pub(super) source: RequirementSource,
@@ -102,30 +94,6 @@ impl ComposableRequirementsLayer {
                 .map(|base_dir| AbsolutePathBufGuard::new(base_dir.as_path()));
             let mut regular_toml = parse_layer_toml(toml, &source)?;
 
-            if matches!(source, RequirementSource::EnterpriseManaged { .. })
-                && regular_toml.get("config_server").is_some()
-            {
-                return Err(RequirementsCompositionError::Parse {
-                    layer_source: source.clone(),
-                    message: "config_server may only be configured in local managed requirements"
-                        .into(),
-                });
-            }
-
-            if matches!(source, RequirementSource::EnterpriseManaged { .. })
-                && ["features", "feature_requirements"].into_iter().any(|key| {
-                    regular_toml
-                        .get(key)
-                        .and_then(|features| features.get("daemon_updates"))
-                        .is_some()
-                })
-            {
-                return Err(RequirementsCompositionError::Parse {
-                    layer_source: source.clone(),
-                    message: "features.daemon_updates may only be configured in local managed requirements".into(),
-                });
-            }
-
             if let Some(otel) = regular_toml.get("otel")
                 && (otel.get("headers_helper").is_some()
                     || otel.get("headers_helper_refresh_interval_ms").is_some())
@@ -163,9 +131,6 @@ impl ComposableRequirementsLayer {
                     });
                 }
             }
-
-            // These fields can only be set locally; ignore them before validating cloud policy.
-            strip_cloud_auth_requirements(&source, &mut regular_toml);
 
             // Provider fragments can be incomplete until all requirements layers
             // are merged. Resolve explicit paths while their source base is still
@@ -350,14 +315,6 @@ fn strip_special_fields(layer_toml: &mut TomlValue) {
     remove_top_level_field(layer_toml, "otel");
     remove_nested_field_and_prune_empty(layer_toml, &["permissions", "filesystem", "deny_read"]);
     remove_nested_field_and_prune_empty(layer_toml, &["auto_review", "required_on_models"]);
-}
-
-pub(crate) fn strip_cloud_auth_requirements(source: &RequirementSource, value: &mut TomlValue) {
-    if matches!(source, RequirementSource::EnterpriseManaged { .. }) {
-        for field in LOCAL_ONLY_AUTH_REQUIREMENTS {
-            remove_top_level_field(value, field);
-        }
-    }
 }
 
 pub(super) fn remove_top_level_field(value: &mut TomlValue, key: &str) -> Option<TomlValue> {

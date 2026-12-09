@@ -10,11 +10,6 @@ async fn thread_sample_cancel_only_signals_matching_request_contexts() {
     for method in [
         "thread/sample",
         "thread/sample/cancel",
-        "userVerification/status",
-        "userVerification/enroll",
-        "userVerification/delete",
-        "userVerification/verify",
-        "userVerification/cancel",
         "turn/start",
     ] {
         let target = ConnectionRequestId {

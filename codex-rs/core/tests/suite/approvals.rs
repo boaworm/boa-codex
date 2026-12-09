@@ -3,7 +3,6 @@
 use anyhow::Context;
 use anyhow::Result;
 #[cfg(unix)]
-use codex_config::test_support::CloudConfigBundleFixture;
 use codex_config::types::ApprovalsReviewer;
 use codex_core::CodexThread;
 use codex_core::TurnInputRequest;
@@ -39,7 +38,7 @@ use codex_protocol::protocol::ReviewDecision;
 use codex_protocol::protocol::SandboxPolicy;
 use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::user_input::UserInput;
-use core_test_support::managed_network_requirements_loader;
+use core_test_support::MANAGED_NETWORK_REQUIREMENTS;
 use core_test_support::responses::ev_apply_patch_custom_tool_call;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
@@ -2954,6 +2953,11 @@ env = ["CUSTOM_API_KEY"]
 patterns = ["custom_[a-z]{{24}}"]
 url_prefix_from_env = "CUSTOM_HOST"
 
+# boa-codex excludes credential-shaped variables by default (protocol/src/config_types.rs,
+# `ShellEnvironmentPolicy::default`), which would leave the broker nothing to protect.
+[shell_environment_policy]
+ignore_default_excludes = true
+
 [shell_environment_policy.set]
 ZDOTDIR = "{}"
 "#,
@@ -2962,7 +2966,7 @@ ZDOTDIR = "{}"
     )?;
     let mut builder = builder
         .with_home(home)
-        .with_cloud_config_bundle(managed_network_requirements_loader());
+        .with_managed_requirements(MANAGED_NETWORK_REQUIREMENTS);
     if !allow_login_shell {
         let Some(bash) = codex_core::shell::get_shell(codex_core::shell::ShellType::Bash) else {
             return Ok(());
@@ -3284,7 +3288,7 @@ async fn brokered_shell_snapshot_fallback(mode: &'static str) -> Result<()> {
         _ => "network_proxy = { enabled = true, credential_broker = true }",
     };
     let network_enabled = !matches!(mode, "flat_no_proxy" | "flat_policy_without_proxy");
-    let cloud_config_bundle = match mode {
+    let managed_requirements = match mode {
         "disabled" | "failed" | "managed_disabled" | "managed_failed" => {
             let feature_requirements = if mode.starts_with("managed_") {
                 format!(
@@ -3294,23 +3298,23 @@ async fn brokered_shell_snapshot_fallback(mode: &'static str) -> Result<()> {
             } else {
                 String::new()
             };
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(format!(
+            format!(
                 "{feature_requirements}\n[experimental_network]\nenabled = true\nallow_local_binding = true\n\
                  [experimental_network.domains]\n\"credential-masking-denied.invalid\" = \"deny\"\n"
-            ))
+            )
         }
         "flat_no_proxy" | "flat_profile_transition" => {
-            CloudConfigBundleFixture::loader_with_enterprise_requirement("")
+            String::from("")
         }
-        "flat_disabled_proxy" => CloudConfigBundleFixture::loader_with_enterprise_requirement(
+        "flat_disabled_proxy" => String::from(
             "[experimental_network]\nenabled = false",
         ),
         "flat_policy_without_proxy" => {
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(
+            String::from(
                 "[experimental_network]\nallow_local_binding = true",
             )
         }
-        _ => managed_network_requirements_loader(),
+        _ => String::from(MANAGED_NETWORK_REQUIREMENTS),
     };
     let home = Arc::new(TempDir::new()?);
     let default_permissions = if mode == "flat_yolo" {
@@ -3324,6 +3328,11 @@ async fn brokered_shell_snapshot_fallback(mode: &'static str) -> Result<()> {
             r#"default_permissions = "{default_permissions}"
 features = {{ {features} }}
 permissions = {{ brokered = {{ extends = ":workspace", network = {{ enabled = {network_enabled}, allow_local_binding = true }} }} }}
+
+# boa-codex excludes credential-shaped variables by default (protocol/src/config_types.rs,
+# `ShellEnvironmentPolicy::default`), which would leave the broker nothing to protect.
+[shell_environment_policy]
+ignore_default_excludes = true
 
 [shell_environment_policy.set]
 BASH_ENV = "{}"
@@ -3353,7 +3362,7 @@ GH_TOKEN = "{REAL_GITHUB_TOKEN}"
     let mut builder = test_codex()
         .with_home(home)
         .with_user_shell(bash)
-        .with_cloud_config_bundle(cloud_config_bundle)
+        .with_managed_requirements(managed_requirements)
         .with_config(move |config| {
             config.permissions.approval_policy = Constrained::allow_any(approval_policy);
             if mode == "flat_managed" {
@@ -3692,6 +3701,11 @@ async fn brokered_posix_startup_preserves_application_env(credential_startup: bo
             r#"default_permissions = "brokered"
 features = {{ network_proxy = {{ enabled = true, credential_broker = true }} }}
 permissions = {{ brokered = {{ extends = ":workspace", network = {{ enabled = true, allow_local_binding = true }} }} }}
+# boa-codex excludes credential-shaped variables by default (protocol/src/config_types.rs,
+# `ShellEnvironmentPolicy::default`), which would leave the broker nothing to protect.
+[shell_environment_policy]
+ignore_default_excludes = true
+
 [shell_environment_policy.set]
 ENV = "{}"
 "#,
@@ -3703,7 +3717,7 @@ ENV = "{}"
     let test = test_codex()
         .with_home(home)
         .with_user_shell(shell)
-        .with_cloud_config_bundle(managed_network_requirements_loader())
+        .with_managed_requirements(MANAGED_NETWORK_REQUIREMENTS)
         .with_config(move |config| {
             config.permissions.approval_policy = Constrained::allow_any(AskForApproval::Never);
             config.permissions.allow_login_shell = true;
@@ -4202,7 +4216,7 @@ allow_local_binding = true
     let sandbox_policy_for_config = sandbox_policy.clone();
     let mut builder = test_codex()
         .with_home(home)
-        .with_cloud_config_bundle(managed_network_requirements_loader())
+        .with_managed_requirements(MANAGED_NETWORK_REQUIREMENTS)
         .with_config(move |config| {
             config.permissions.approval_policy = Constrained::allow_any(approval_policy);
             config.workspace_roots_explicit = false;
@@ -4501,7 +4515,7 @@ allow_local_binding = true
     };
     let mut builder = test_codex()
         .with_home(home)
-        .with_cloud_config_bundle(managed_network_requirements_loader())
+        .with_managed_requirements(MANAGED_NETWORK_REQUIREMENTS)
         .with_config(move |config| {
             config.permissions.approval_policy = Constrained::allow_any(approval_policy);
         });
@@ -4703,7 +4717,7 @@ allow_local_binding = true
     };
     let mut builder = test_codex()
         .with_home(home)
-        .with_cloud_config_bundle(managed_network_requirements_loader())
+        .with_managed_requirements(MANAGED_NETWORK_REQUIREMENTS)
         .with_config(move |config| {
             config.permissions.approval_policy = Constrained::allow_any(approval_policy);
             let cwd = config.cwd.clone();

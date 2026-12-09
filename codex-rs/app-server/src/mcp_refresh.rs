@@ -131,9 +131,6 @@ async fn reload_mcp_config_with_policy(
 fn disabled_enterprise_config(current_config: &Config) -> Config {
     let mut config = current_config.clone();
     config.disable_mcp_enterprise_auth();
-    config.config_layer_stack = config
-        .config_layer_stack
-        .with_cloud_config_binding(/*binding*/ None);
     config
 }
 
@@ -155,7 +152,6 @@ mod tests {
     use crate::extensions::ThreadExtensionDependencies;
     use crate::extensions::thread_extensions;
     use codex_arg0::Arg0DispatchPaths;
-    use codex_config::CloudConfigBundleLoader;
     use codex_config::LoaderOverrides;
     use codex_config::ThreadConfigContext;
     use codex_config::ThreadConfigLoadError;
@@ -227,31 +223,6 @@ mod tests {
                     AuthKeyringBackendKind::Secrets
                 }
             );
-        }
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn best_effort_refresh_updates_healthy_threads() -> anyhow::Result<()> {
-        let (temp_dir, thread_manager, config_manager, loader) = refresh_test_state().await?;
-        std::fs::write(
-            temp_dir.path().join(codex_config::CONFIG_TOML_FILE),
-            "[features]\nsecret_auth_storage = true\n",
-        )?;
-
-        reload_mcp_config_best_effort(&thread_manager, &config_manager).await;
-
-        assert_eq!(loader.good_loads.load(Ordering::Relaxed), 1);
-        assert_eq!(loader.bad_loads.load(Ordering::Relaxed), 1);
-        for thread_id in thread_manager.list_thread_ids().await {
-            let thread = thread_manager.get_thread(thread_id).await?;
-            let config = thread.config().await;
-            let expected = if config.cwd.ends_with("good") {
-                AuthKeyringBackendKind::Secrets
-            } else {
-                AuthKeyringBackendKind::Direct
-            };
-            assert_eq!(config.auth_keyring_backend_kind(), expected);
         }
         Ok(())
     }
@@ -580,7 +551,6 @@ enabled = false
             Vec::new(),
             LoaderOverrides::without_managed_config_for_tests(),
             /*strict_config*/ false,
-            CloudConfigBundleLoader::default(),
             Arg0DispatchPaths::default(),
             loader.clone(),
         );

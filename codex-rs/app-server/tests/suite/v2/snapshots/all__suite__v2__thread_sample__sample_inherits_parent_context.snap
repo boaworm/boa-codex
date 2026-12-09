@@ -1,8 +1,8 @@
 ---
 source: app-server/tests/suite/v2/thread_sample.rs
-expression: "context_snapshot::format_request_history_snapshot(\"A parent uses high effort with custom instructions, client tools, permission tools, and priority service. A medium-effort sample, prediction fork, and subsequent parent turn preserve the same request context and high request-effort baseline.\",\n&requests, &ContextSnapshotOptions::default().include_request_settings(),)"
+expression: snapshot
 ---
-Scenario: A parent uses high effort with custom instructions, client tools, permission tools, and priority service. A medium-effort sample, prediction fork, and subsequent parent turn preserve the same request context and high request-effort baseline.
+Scenario: A parent uses high effort with custom instructions, client tools, permission tools, and priority service. A medium-effort sample keeps the parent's high effort; the prediction fork and subsequent parent turn preserve the same request context at medium effort.
 
 ## Window 1
 Settings:
@@ -16,10 +16,12 @@ Settings:
   stream: true
   tool_choice: "auto"
 -- request 1 (turn) --
-00:additional_tools/developer (3; hash=ba5ddd25650ac9fa):
-        - namespace/functions; hash=5fbfd3cadf9e76ac
+00:additional_tools/developer (2; hash=ecd01bea1c4fbf2a):
+        - namespace/functions; hash=abcfd17819563316
           - function/exec_command
           - function/write_stdin
+          - function/terminate_process
+          - function/git_remote
           - function/request_user_input
           - function/request_permissions
           - function/view_image
@@ -33,8 +35,6 @@ Settings:
           - function/send_input
           - function/spawn_agent
           - function/wait_agent
-        - namespace/web: Tools in the web namespace.; hash=0037b1ed8d50fab5
-          - function/run
 01:message/developer:
     Retain these base instructions.
 02:message/developer[4]:
@@ -45,10 +45,7 @@ Settings:
         ### Skill roots
         - `r0` = `<SKILLS_ROOT>/.system`
         ### Available skills
-        - imagegen: Generate or edit raster images when the task benefits from AI-created bitmap visuals such as...ctly in HTML/CSS/canvas. (file: r0/imagegen/SKILL.md) [hash=dcbada3f7f876b5c]
-        - openai-docs: API first-timers, Codex/Work Q&A. If the user already has an OpenAI API integration, skip...upplied text or data. (file: r0/openai-docs/SKILL.md) [hash=3bcb1206044c9862]
         - skill-creator: Create or update a Codex skill with appropriately scoped instructions and any needed supporting resources. (file: r0/skill-creator/SKILL.md)
-        - skill-installer: Install Codex skills into $CODEX_HOME/skills from a curated list or a GitHub repo pat...g private repos). (file: r0/skill-installer/SKILL.md) [hash=d3eb4395bd8e52c5]
         </skills_instructions>
     [03] <permissions instructions>
         Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `read-only`: The san... permits reading files. Network access is restricted. [hash=be7da4425f89053c]
@@ -61,26 +58,27 @@ Settings:
       <shell><HOST_SHELL></shell>
       <current_date><CURRENT_DATE></current_date>
       <timezone><HOST_TIMEZONE></timezone>
-      <filesystem><workspace_roots><root><CWD></root></workspace_roots><permission_profile type="managed"><f...ntry></file_system></permission_profile></filesystem> [hash=e8c1de60307d0a3d]
+      <filesystem><workspace_roots><root><CWD></root></workspace_roots><permission_profile type="managed"><f...ntry></file_system></permission_profile></filesystem> [hash=<path-dependent>]
     </environment_context>
 04:message/user:
     Initial turn
-05:configuration_update:reasoning={"effort":"high"}
 -- request 2 (turn) --
-06:reasoning:summary=Check the release.:encrypted=true
-07:message/assistant:
+05:reasoning:summary=Check the release.:encrypted=true
+06:message/assistant:
     Done
-08:message/user:
+07:message/user:
     Continue identically
-09:configuration_update:reasoning={"effort":"medium"}
 
 ## Window 2 (after request 2: input repeated)
-Settings: same as window 1
+Settings: relative to window 1
+  reasoning: {"context":"all_turns","effort":"medium","summary":"auto"}
 -- request 3 (turn) --
-00:additional_tools/developer (3; hash=ba5ddd25650ac9fa):
-        - namespace/functions; hash=5fbfd3cadf9e76ac
+00:additional_tools/developer (2; hash=ecd01bea1c4fbf2a):
+        - namespace/functions; hash=abcfd17819563316
           - function/exec_command
           - function/write_stdin
+          - function/terminate_process
+          - function/git_remote
           - function/request_user_input
           - function/request_permissions
           - function/view_image
@@ -94,8 +92,6 @@ Settings: same as window 1
           - function/send_input
           - function/spawn_agent
           - function/wait_agent
-        - namespace/web: Tools in the web namespace.; hash=0037b1ed8d50fab5
-          - function/run
 01:message/developer:
     Retain these base instructions.
 02:message/developer[4]:
@@ -106,10 +102,7 @@ Settings: same as window 1
         ### Skill roots
         - `r0` = `<SKILLS_ROOT>/.system`
         ### Available skills
-        - imagegen: Generate or edit raster images when the task benefits from AI-created bitmap visuals such as...ctly in HTML/CSS/canvas. (file: r0/imagegen/SKILL.md) [hash=dcbada3f7f876b5c]
-        - openai-docs: API first-timers, Codex/Work Q&A. If the user already has an OpenAI API integration, skip...upplied text or data. (file: r0/openai-docs/SKILL.md) [hash=3bcb1206044c9862]
         - skill-creator: Create or update a Codex skill with appropriately scoped instructions and any needed supporting resources. (file: r0/skill-creator/SKILL.md)
-        - skill-installer: Install Codex skills into $CODEX_HOME/skills from a curated list or a GitHub repo pat...g private repos). (file: r0/skill-installer/SKILL.md) [hash=d3eb4395bd8e52c5]
         </skills_instructions>
     [03] <permissions instructions>
         Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `read-only`: The san... permits reading files. Network access is restricted. [hash=be7da4425f89053c]
@@ -122,25 +115,25 @@ Settings: same as window 1
       <shell><HOST_SHELL></shell>
       <current_date><CURRENT_DATE></current_date>
       <timezone><HOST_TIMEZONE></timezone>
-      <filesystem><workspace_roots><root><CWD></root></workspace_roots><permission_profile type="managed"><f...ntry></file_system></permission_profile></filesystem> [hash=e8c1de60307d0a3d]
+      <filesystem><workspace_roots><root><CWD></root></workspace_roots><permission_profile type="managed"><f...ntry></file_system></permission_profile></filesystem> [hash=<path-dependent>]
     </environment_context>
 04:message/user:
     Initial turn
-05:configuration_update:reasoning={"effort":"high"}
-06:reasoning:summary=Check the release.:encrypted=true
-07:message/assistant:
+05:reasoning:summary=Check the release.:encrypted=true
+06:message/assistant:
     Done
-08:message/user:
+07:message/user:
     Continue identically
-09:configuration_update:reasoning={"effort":"medium"}
 
 ## Window 3 (after request 3: input repeated)
-Settings: same as window 1
+Settings: same as window 2
 -- request 4 (turn) --
-00:additional_tools/developer (3; hash=ba5ddd25650ac9fa):
-        - namespace/functions; hash=5fbfd3cadf9e76ac
+00:additional_tools/developer (2; hash=ecd01bea1c4fbf2a):
+        - namespace/functions; hash=abcfd17819563316
           - function/exec_command
           - function/write_stdin
+          - function/terminate_process
+          - function/git_remote
           - function/request_user_input
           - function/request_permissions
           - function/view_image
@@ -154,8 +147,6 @@ Settings: same as window 1
           - function/send_input
           - function/spawn_agent
           - function/wait_agent
-        - namespace/web: Tools in the web namespace.; hash=0037b1ed8d50fab5
-          - function/run
 01:message/developer:
     Retain these base instructions.
 02:message/developer[4]:
@@ -166,10 +157,7 @@ Settings: same as window 1
         ### Skill roots
         - `r0` = `<SKILLS_ROOT>/.system`
         ### Available skills
-        - imagegen: Generate or edit raster images when the task benefits from AI-created bitmap visuals such as...ctly in HTML/CSS/canvas. (file: r0/imagegen/SKILL.md) [hash=dcbada3f7f876b5c]
-        - openai-docs: API first-timers, Codex/Work Q&A. If the user already has an OpenAI API integration, skip...upplied text or data. (file: r0/openai-docs/SKILL.md) [hash=3bcb1206044c9862]
         - skill-creator: Create or update a Codex skill with appropriately scoped instructions and any needed supporting resources. (file: r0/skill-creator/SKILL.md)
-        - skill-installer: Install Codex skills into $CODEX_HOME/skills from a curated list or a GitHub repo pat...g private repos). (file: r0/skill-installer/SKILL.md) [hash=d3eb4395bd8e52c5]
         </skills_instructions>
     [03] <permissions instructions>
         Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `read-only`: The san... permits reading files. Network access is restricted. [hash=be7da4425f89053c]
@@ -182,14 +170,12 @@ Settings: same as window 1
       <shell><HOST_SHELL></shell>
       <current_date><CURRENT_DATE></current_date>
       <timezone><HOST_TIMEZONE></timezone>
-      <filesystem><workspace_roots><root><CWD></root></workspace_roots><permission_profile type="managed"><f...ntry></file_system></permission_profile></filesystem> [hash=e8c1de60307d0a3d]
+      <filesystem><workspace_roots><root><CWD></root></workspace_roots><permission_profile type="managed"><f...ntry></file_system></permission_profile></filesystem> [hash=<path-dependent>]
     </environment_context>
 04:message/user:
     Initial turn
-05:configuration_update:reasoning={"effort":"high"}
-06:reasoning:summary=Check the release.:encrypted=true
-07:message/assistant:
+05:reasoning:summary=Check the release.:encrypted=true
+06:message/assistant:
     Done
-08:message/user:
+07:message/user:
     Continue identically
-09:configuration_update:reasoning={"effort":"medium"}

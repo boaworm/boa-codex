@@ -265,7 +265,6 @@ impl App {
         cli_kv_overrides: Vec<(String, TomlValue)>,
         harness_overrides: ConfigOverrides,
         loader_overrides: LoaderOverrides,
-        cloud_config_bundle: CloudConfigBundleLoader,
         initial_prompt: Option<String>,
         initial_images: Vec<PathBuf>,
         session_selection: SessionSelection,
@@ -522,8 +521,7 @@ impl App {
                 .codex_home(config.codex_home.to_path_buf())
                 .cli_overrides(cli_kv_overrides.clone())
                 .harness_overrides(source_overrides)
-                .loader_overrides(loader_overrides.clone())
-                .cloud_config_bundle(cloud_config_bundle.clone()),
+                .loader_overrides(loader_overrides.clone()),
         ));
         let dynamic_tool_status_updates = tokio::sync::broadcast::channel(/*capacity*/ 64).0;
         if !crate::uses_remote_workspace_or_environment(
@@ -989,7 +987,6 @@ See the Codex keymap documentation for supported actions and examples."
             cli_kv_overrides,
             harness_overrides,
             loader_overrides,
-            cloud_config_bundle,
             runtime_approval_policy_override: None,
             runtime_approvals_reviewer_override: None,
             runtime_permission_profile_override: None,

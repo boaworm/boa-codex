@@ -203,6 +203,13 @@ async fn encrypted_parent_reply_survives_incremental_guardian_reviews(
         .with_model("gpt-5.5")
         .with_config(move |config| {
             super::configure_scenario_catalog(config);
+            // Native Guardian agent history is gated on the `openai` provider id
+            // (core/src/config/mod.rs, `guardian_native_multi_agent_history_enabled`); the
+            // boa-codex harness default is `local-test`. Keep the mock transport under that id.
+            config.model_provider_id = "openai".to_owned();
+            config
+                .model_providers
+                .insert("openai".to_owned(), config.model_provider.clone());
             for feature in [
                 Feature::Collab,
                 Feature::MultiAgentV2,

@@ -27,20 +27,20 @@ Scenario: A host updates and clears shared instructions for surviving descendant
 01:message/developer:
     <permissions instructions>
     Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `read-only`: The san... permits reading files. Network access is restricted. [hash=be7da4425f89053c]
-    # Escalation Requests
+    # Permission Requests
 
-    Commands are run outside the sandbox if they are approved by the user, or match an existing rule that al...hell control operators, including but not limited to: [hash=d24ebf5fa4e4b9bb]
+    Commands may require user approval before execution. Prefer requesting sandboxed additional permissions instead of asking to run fully outside the sandbox.
 
-    - Pipes: |
-    - Logical operators: &&, ||
-    <OMITTED 44 LINES; ~790 TOKENS; hash=3a8900343e968d61>
-    NEVER provide a prefix_rule if your command uses a heredoc or herestring.
+    ## Preferred request mode
 
-    ### Examples
-    Good examples of prefixes:
-    - ["npm", "run", "dev"]
-    - ["gh", "pr", "check"]
-    - ["cargo", "test"]
+    <OMITTED 25 LINES; ~356 TOKENS; hash=91deefb8468e2f6b>
+
+    Each segment is evaluated independently for sandbox restrictions and approval requirements.
+
+
+    # request_permissions Tool
+
+    The built-in `request_permissions` tool is available in this session. Invoke it when you need to request... only the specific permissions required for the task. [hash=a29255aad0722385]
     </permissions instructions>
 02:message/user[2]:
     [01] # AGENTS.md instructions
@@ -107,20 +107,20 @@ Scenario: A host updates and clears shared instructions for surviving descendant
 01:message/developer:
     <permissions instructions>
     Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `read-only`: The san... permits reading files. Network access is restricted. [hash=be7da4425f89053c]
-    # Escalation Requests
+    # Permission Requests
 
-    Commands are run outside the sandbox if they are approved by the user, or match an existing rule that al...hell control operators, including but not limited to: [hash=d24ebf5fa4e4b9bb]
+    Commands may require user approval before execution. Prefer requesting sandboxed additional permissions instead of asking to run fully outside the sandbox.
 
-    - Pipes: |
-    - Logical operators: &&, ||
-    <OMITTED 44 LINES; ~790 TOKENS; hash=3a8900343e968d61>
-    NEVER provide a prefix_rule if your command uses a heredoc or herestring.
+    ## Preferred request mode
 
-    ### Examples
-    Good examples of prefixes:
-    - ["npm", "run", "dev"]
-    - ["gh", "pr", "check"]
-    - ["cargo", "test"]
+    <OMITTED 25 LINES; ~356 TOKENS; hash=91deefb8468e2f6b>
+
+    Each segment is evaluated independently for sandbox restrictions and approval requirements.
+
+
+    # request_permissions Tool
+
+    The built-in `request_permissions` tool is available in this session. Invoke it when you need to request... only the specific permissions required for the task. [hash=a29255aad0722385]
     </permissions instructions>
 02:message/user[2]:
     [01] # AGENTS.md instructions
@@ -184,20 +184,20 @@ Scenario: A host updates and clears shared instructions for surviving descendant
 01:message/developer[2]:
     [01] <permissions instructions>
         Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `read-only`: The san... permits reading files. Network access is restricted. [hash=be7da4425f89053c]
-        # Escalation Requests
+        # Permission Requests
 
-        Commands are run outside the sandbox if they are approved by the user, or match an existing rule that al...hell control operators, including but not limited to: [hash=d24ebf5fa4e4b9bb]
+        Commands may require user approval before execution. Prefer requesting sandboxed additional permissions instead of asking to run fully outside the sandbox.
 
-        - Pipes: |
-        - Logical operators: &&, ||
-        <OMITTED 44 LINES; ~790 TOKENS; hash=3a8900343e968d61>
-        NEVER provide a prefix_rule if your command uses a heredoc or herestring.
+        ## Preferred request mode
 
-        ### Examples
-        Good examples of prefixes:
-        - ["npm", "run", "dev"]
-        - ["gh", "pr", "check"]
-        - ["cargo", "test"]
+        <OMITTED 25 LINES; ~356 TOKENS; hash=91deefb8468e2f6b>
+
+        Each segment is evaluated independently for sandbox restrictions and approval requirements.
+
+
+        # request_permissions Tool
+
+        The built-in `request_permissions` tool is available in this session. Invoke it when you need to request... only the specific permissions required for the task. [hash=a29255aad0722385]
         </permissions instructions>
     [02] <tools>
         Deferred tool namespaces:

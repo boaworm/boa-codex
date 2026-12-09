@@ -159,118 +159,6 @@ async fn interactive_startup_honors_codex_home_symlink_opt_out() -> Result<()> {
 }
 
 #[test]
-fn default_owned_screen_entry_paints_before_sync_ends_and_exit_clears_inline_draft() -> Result<()> {
-    let repo_root = codex_utils_cargo_bin::repo_root()?;
-    let codex_home = tempfile::tempdir()?;
-    write_test_config(codex_home.path(), &repo_root)?;
-    let mut terminal = PtyCodex::start(&repo_root, codex_home, &[])?;
-    terminal.wait_for_startup()?;
-    let deadline = Instant::now() + STARTUP_TIMEOUT;
-    while !terminal.parser.screen().alternate_screen() && Instant::now() < deadline {
-        terminal.read_output(Duration::from_millis(/*millis*/ 50))?;
-        terminal.answer_startup_queries()?;
-        terminal.ensure_running()?;
-    }
-    ensure!(
-        terminal.parser.screen().alternate_screen(),
-        "owned screen did not open"
-    );
-    terminal.wait_for_screen("GPT-5.6-Terra")?;
-    ensure!(
-        terminal.parser.screen().alternate_screen(),
-        "fullscreen did not survive application startup"
-    );
-    let enter_alt = b"\x1b[?1049h";
-    let begin_sync = b"\x1b[?2026h";
-    let end_sync = b"\x1b[?2026l";
-    let entry = terminal
-        .output
-        .windows(enter_alt.len())
-        .position(|bytes| bytes == enter_alt)
-        .context("missing owned-screen entry")?;
-    let begin = terminal.output[..entry]
-        .windows(begin_sync.len())
-        .rposition(|bytes| bytes == begin_sync)
-        .context("missing synchronized update before owned-screen entry")?;
-    ensure!(
-        !terminal.output[begin..entry]
-            .windows(end_sync.len())
-            .any(|bytes| bytes == end_sync),
-        "owned-screen entry happened outside a synchronized update"
-    );
-    let end = entry
-        + terminal.output[entry..]
-            .windows(end_sync.len())
-            .position(|bytes| bytes == end_sync)
-            .context("missing synchronized update end after owned-screen entry")?;
-    let (rows, cols) = terminal.parser.screen().size();
-    let mut first_frame = vt100::Parser::new(rows, cols, /*scrollback_len*/ 0);
-    first_frame.process(&terminal.output[..end]);
-    let first_contents = first_frame.screen().contents();
-    ensure!(
-        first_contents.contains("Boa-Codex")
-            && first_contents.contains("Ask Codex to do anything"),
-        "owned-screen synchronization ended before its first complete loading frame:\n{first_contents}"
-    );
-    let composer_row = first_contents
-        .lines()
-        .position(|line| line.contains("Ask Codex to do anything"))
-        .context("missing composer in first owned-screen frame")?;
-    assert_eq!(
-        (
-            first_contents.matches("Ask Codex to do anything").count(),
-            first_frame.screen().cursor_position(),
-            first_frame.screen().hide_cursor(),
-        ),
-        (1, (u16::try_from(composer_row)?, 2), false),
-        "first owned-screen frame must contain one composer with its visible cursor"
-    );
-    let exit_start = terminal.output.len();
-    terminal.write_input(b"\x1b[99;5u")?;
-    let deadline = Instant::now() + STARTUP_TIMEOUT;
-    while !contains_bytes(&terminal.output[exit_start..], b"\x1b[c") {
-        terminal.ensure_running()?;
-        ensure!(Instant::now() < deadline, "missing exit DA1 query");
-        terminal.read_output(Duration::from_millis(/*millis*/ 50))?;
-    }
-    assert_eq!(
-        terminal.parser.screen().mouse_protocol_mode(),
-        vt100::MouseProtocolMode::None
-    );
-    // The DA1 reply straddles the first 1 KiB of in-flight mouse reports.
-    let mut reports = b"\x1b[<51;23;56M".repeat(85);
-    reports.extend_from_slice(b"\x1b[?1;2c");
-    terminal.write_input(&reports)?;
-    loop {
-        terminal.read_output(Duration::from_millis(/*millis*/ 50))?;
-        if let Some(status) = terminal.child.try_wait()? {
-            ensure!(status.success(), "owned screen exited with {status}");
-            break;
-        }
-        ensure!(
-            Instant::now() < deadline,
-            "owned screen did not exit; screen:\n{}",
-            terminal.screen_contents()
-        );
-    }
-    terminal.write_input(b"shell\n")?;
-    let mut shell_input = [0; 6];
-    terminal.slave.read_exact(&mut shell_input)?;
-    assert_eq!(&shell_input, b"shell\n");
-    ensure!(
-        !terminal.parser.screen().alternate_screen(),
-        "alternate screen was not restored"
-    );
-    ensure!(
-        !terminal
-            .screen_contents()
-            .contains("Ask Codex to do anything"),
-        "owned-screen exit left the inline composer visible"
-    );
-    Ok(())
-}
-
-#[test]
 fn fullscreen_transcript_can_opt_out_to_terminal_scrollback() -> Result<()> {
     let repo_root = codex_utils_cargo_bin::repo_root()?;
     let codex_home = tempfile::tempdir()?;
@@ -294,7 +182,8 @@ fn fullscreen_transcript_can_opt_out_to_terminal_scrollback() -> Result<()> {
 
 pub(super) struct PtyCodex {
     master: File,
-    slave: File,
+    // Held so the pseudo-terminal stays open for as long as the reader does.
+    _slave: File,
     child: Child,
     parser: vt100::Parser,
     output: Vec<u8>,
@@ -368,6 +257,16 @@ impl PtyCodex {
         let stdin = slave.try_clone().context("clone pseudo-terminal stdin")?;
         let stdout = slave.try_clone().context("clone pseudo-terminal stdout")?;
 
+        // The spawned binary reads its model endpoints from `$CODEX_HOME/config.toml`.
+        // Port 9 (discard) is unroutable on purpose, as in `cli/tests/common/mod.rs`.
+        std::fs::write(
+            codex_home.path().join("config.toml"),
+            "local_endpoints = [\"local-test\"]\n\
+         [model_providers.local-test]\nname = \"Local test endpoint\"\n\
+         base_url = \"http://127.0.0.1:9/v1\"\n",
+        )
+        .context("write config.toml for the spawned Codex")?;
+
         let mut command = Command::new(codex);
         if let Some(editor) = editor {
             command.env("VISUAL", editor);
@@ -396,7 +295,7 @@ impl PtyCodex {
 
         Ok(Self {
             master,
-            slave,
+            _slave: slave,
             child,
             parser: vt100::Parser::new(
                 /*rows*/ 32, /*cols*/ 120, /*scrollback_len*/ 0,

@@ -231,7 +231,6 @@ async fn experimental_feature_enablement_set_applies_to_global_and_thread_config
     let enablement = BTreeMap::from([
         ("auth_elicitation".to_string(), true),
         ("mcp_lazy_stdio_startup".to_string(), true),
-        ("daybreak_program_propagation".to_string(), true),
     ]);
     let actual = set_experimental_feature_enablement(&mut mcp, enablement.clone()).await?;
     assert_eq!(actual.enablement, enablement);
@@ -309,7 +308,6 @@ async fn experimental_feature_enablement_set_only_updates_named_features() -> Re
         BTreeMap::from([
             ("auth_elicitation".to_string(), true),
             ("memories".to_string(), true),
-            ("remote_plugin".to_string(), true),
         ]),
     )
     .await?;
@@ -320,7 +318,6 @@ async fn experimental_feature_enablement_set_only_updates_named_features() -> Re
             enablement: BTreeMap::from([
                 ("auth_elicitation".to_string(), true),
                 ("memories".to_string(), true),
-                ("remote_plugin".to_string(), true),
             ]),
         }
     );
@@ -346,13 +343,6 @@ async fn experimental_feature_enablement_set_only_updates_named_features() -> Re
             .additional
             .get("features")
             .and_then(|features| features.get("memories")),
-        Some(&json!(true))
-    );
-    assert_eq!(
-        config
-            .additional
-            .get("features")
-            .and_then(|features| features.get("remote_plugin")),
         Some(&json!(true))
     );
 

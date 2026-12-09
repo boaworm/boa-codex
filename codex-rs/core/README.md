@@ -119,6 +119,3 @@ runtime. When runtime authentication is selected, legacy `AgentIdentity`
 credentials migrate to saved OAuth credentials for the same actor and remove the
 persisted signing key. If no matching actor credential exists, a supported
 sign-in is required. Ordinary credential loading does not perform this migration.
-
-Cloud-config bundle and requirements fetches retain their endpoint-restricted
-bootstrap authentication, including refreshes after runtime initialization.

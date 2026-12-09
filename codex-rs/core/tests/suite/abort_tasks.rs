@@ -354,7 +354,6 @@ async fn root_turn_suspension_preserves_unfinished_turn_history(fail_child_write
                 thread_settings: Default::default(),
                 trace: None,
                 prompt_cache_ttl: None,
-                cyber_access_program: None,
             })
             .await
             .expect("recover the unfinished turn"),
@@ -576,7 +575,7 @@ async fn graceful_suspend_preserves_a_finishing_child_result(
             loaded.thread.config_snapshot().await.request_country,
             RequestCountry::default()
         );
-        assert_matches!(loaded.thread.recover_turn_if_idle(RecoverTurnRequest { turn_id: worker_turn.clone(), thread_settings: Default::default(), trace: None, prompt_cache_ttl: None, cyber_access_program: None }).await?,
+        assert_matches!(loaded.thread.recover_turn_if_idle(RecoverTurnRequest { turn_id: worker_turn.clone(), thread_settings: Default::default(), trace: None, prompt_cache_ttl: None }).await?,
             codex_core::StartIfIdleSubmission::Started { turn_id, .. } if turn_id == worker_turn);
         Arc::clone(&loaded.thread)
     } else {

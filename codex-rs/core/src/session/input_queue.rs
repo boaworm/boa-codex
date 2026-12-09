@@ -916,28 +916,26 @@ mod tests {
 
     #[tokio::test]
     async fn input_queue_uses_latest_followup_choice_and_ignores_queue_only_mail() {
-        use codex_protocol::turn_input::CyberAccessProgram;
-
-        for latest in [Some(CyberAccessProgram::Standard), None] {
+        for latest in [Some("priority".to_string()), None] {
             let input_queue = InputQueue::new();
-            for (trigger_turn, program) in [
-                (true, Some(CyberAccessProgram::DaybreakBlue)),
-                (true, latest),
-                (false, Some(CyberAccessProgram::DaybreakRed)),
+            for (trigger_turn, service_tier) in [
+                (true, Some("flex".to_string())),
+                (true, latest.clone()),
+                (false, Some("default".to_string())),
             ] {
                 input_queue
                     .enqueue_mailbox_communication(
                         make_mail(AgentPath::root(), AgentPath::root(), "task", trigger_turn)
                             .into(),
                         TurnStartOptions {
-                            cyber_access_program: program,
+                            service_tier,
                             ..Default::default()
                         },
                     )
                     .await;
             }
             let (_, start_options) = input_queue.drain_mailbox_input_items().await;
-            assert_eq!(start_options.cyber_access_program, latest);
+            assert_eq!(start_options.service_tier, latest);
         }
     }
 

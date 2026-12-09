@@ -2,7 +2,6 @@ use anyhow::Context;
 use anyhow::Result;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use codex_config::test_support::CloudConfigBundleFixture;
 use codex_core::TurnInputRequest;
 use codex_exec_server::ExecParams;
 use codex_features::Feature;
@@ -31,7 +30,7 @@ use codex_protocol::protocol::TurnEnvironmentRequest;
 use codex_protocol::protocol::TurnEnvironmentRequests;
 use codex_protocol::user_input::UserInput;
 use codex_utils_path_uri::PathUri;
-use core_test_support::managed_network_requirements_loader;
+use core_test_support::MANAGED_NETWORK_REQUIREMENTS;
 use core_test_support::responses::ev_apply_patch_custom_tool_call;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
@@ -1075,13 +1074,13 @@ async fn exec_command_consumes_pushed_remote_process_events(
     ));
     let mut builder = test_codex().with_exec_server_url(exec_server_url);
     if managed_network_configured {
-        let cloud_config_bundle = match managed_network {
+        let managed_requirements = match managed_network {
             ManagedNetworkScenario::Enabled {
                 policy_callbacks: true,
-            } => managed_network_requirements_loader(),
+            } => String::from(MANAGED_NETWORK_REQUIREMENTS),
             ManagedNetworkScenario::Enabled {
                 policy_callbacks: false,
-            } => CloudConfigBundleFixture::loader_with_enterprise_requirement(
+            } => String::from(
                 r#"
 [experimental_network]
 enabled = true
@@ -1093,7 +1092,7 @@ managed_allowed_domains_only = true
 "#,
             ),
             ManagedNetworkScenario::Disabled => {
-                CloudConfigBundleFixture::loader_with_enterprise_requirement(
+                String::from(
                     r#"
 [experimental_network]
 enabled = false
@@ -1103,7 +1102,7 @@ enabled = false
             ManagedNetworkScenario::None => unreachable!("managed network is not configured"),
         };
         builder = builder
-            .with_cloud_config_bundle(cloud_config_bundle)
+            .with_managed_requirements(managed_requirements)
             .with_pre_build_hook(move |home| {
                 let provider_config = if matches!(
                     scenario,
@@ -1151,11 +1150,7 @@ timeout = 900
             });
     }
     if matches!(scenario, PushedExecScenario::OutputOpenWhenCancelled) {
-        builder = builder.with_cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                "[features]\nunified_exec = false\nshell_tool = true\n",
-            ),
-        );
+        builder = builder.with_managed_requirements("[features]\nunified_exec = false\nshell_tool = true\n");
     }
     let mut builder = builder.with_config(move |config| {
         config.project_doc_max_bytes = 0;

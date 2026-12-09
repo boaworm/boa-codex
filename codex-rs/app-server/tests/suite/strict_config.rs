@@ -145,7 +145,15 @@ fn managed_auth_requirements_fail_closed_for_standalone_app_server() -> Result<(
     ] {
         let codex_home = TempDir::new()?;
         std::fs::write(codex_home.path().join("requirements.toml"), requirements)?;
-        std::fs::write(codex_home.path().join("config.toml"), config)?;
+        // boa-codex: without a provider the server stops earlier, with a different error.
+        std::fs::write(
+            codex_home.path().join("config.toml"),
+            format!(
+                "local_endpoints = [\"local-test\"]\n{config}\n\
+                 [model_providers.local-test]\nname = \"Local test endpoint\"\n\
+                 base_url = \"http://127.0.0.1:9/v1\"\n"
+            ),
+        )?;
 
         let output = Command::new(codex_utils_cargo_bin::cargo_bin("codex-app-server")?)
             .env("CODEX_HOME", codex_home.path())

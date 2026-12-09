@@ -1,7 +1,6 @@
 //! Exercises independently opted-in async allocation through a complete classifier request.
 
 use super::*;
-use codex_config::test_support::CloudConfigBundleFixture;
 use codex_protocol::openai_models::GuardianV2ModelConfig;
 use codex_protocol::openai_models::GuardianV2TranscriptModelConfig;
 use core_test_support::responses::ev_function_call;
@@ -70,10 +69,9 @@ async fn async_elastic_classifier_request_history() -> anyhow::Result<()> {
         "[features.guardianv2]\nenabled = true\nasync_elastic_budgeting = true\n{}\n[features.guardianv2.review_scope]\ncomputer_use_only = false\n",
         core_test_support::guardian::async_elastic_sections_toml(),
     );
-    let cloud_config = CloudConfigBundleFixture::enterprise_config(settings).into_loader();
     let test = test_codex()
         .with_model("gpt-5.5")
-        .with_cloud_config_bundle(cloud_config)
+        .with_system_config(settings)
         .with_config(|config| {
             super::configure_scenario_catalog(config);
             config.update_plan_enabled = true;

@@ -86,7 +86,6 @@ impl App {
                 session.thread_settings_confirmed = false;
                 session.primary_environment_cwd = None;
                 session.collaboration_mode = None;
-                session.daybreak_enabled = false;
             }
             session
         } else {
@@ -94,7 +93,6 @@ impl App {
                 read_only_history: true,
                 thread_settings_confirmed: false,
                 primary_environment_cwd: None,
-                daybreak_enabled: false,
                 windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
                 thread_id,
                 forked_from_id: None,
@@ -134,7 +132,6 @@ impl App {
             crate::windows_sandbox::host_from_environments(thread.environments.as_deref());
         session.thread_id = thread_id;
         session.set_fork_parent(thread.forked_from_id.as_deref());
-        session.daybreak_enabled = thread.daybreak_enabled.unwrap_or(false);
         session.thread_name = thread.name.clone();
         session.model_provider_id = thread.model_provider.clone();
         if let Some(cwd) = cwd {
@@ -197,7 +194,6 @@ mod tests {
             read_only_history: false,
             thread_settings_confirmed: true,
             primary_environment_cwd: None,
-            daybreak_enabled: false,
             windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
             thread_id,
             forked_from_id: None,
@@ -452,8 +448,6 @@ mod tests {
             section: None,
             section_entered_at: None,
             project_id: None,
-            daybreak_enabled: None,
-            daybreak_program_propagation_enrolled: None,
             history_mode: Default::default(),
             model_provider: "read-provider".to_string(),
             model: None,

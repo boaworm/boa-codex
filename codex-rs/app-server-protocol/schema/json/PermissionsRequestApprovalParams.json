@@ -126,6 +126,27 @@
         }
       ]
     },
+    "FileSystemPermissionOrigin": {
+      "description": "boa-codex: the origin of one path in the permissions an approval prompt shows.",
+      "properties": {
+        "origin": {
+          "$ref": "#/definitions/PermissionOrigin"
+        },
+        "path": {
+          "$ref": "#/definitions/LegacyAppPathString"
+        },
+        "write": {
+          "description": "True for a write permission, false for a read.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "origin",
+        "path",
+        "write"
+      ],
+      "type": "object"
+    },
     "FileSystemSandboxEntry": {
       "properties": {
         "access": {
@@ -261,6 +282,40 @@
     "LegacyAppPathString": {
       "type": "string"
     },
+    "PermissionOrigin": {
+      "description": "boa-codex: where one permission in an approval prompt comes from. Display only.",
+      "enum": [
+        "new",
+        "thisCommandOnly",
+        "session",
+        "default"
+      ],
+      "type": "string"
+    },
+    "PermissionOrigins": {
+      "description": "boa-codex: origins of the permissions an approval prompt shows. Permissions it does not name have no known origin.",
+      "properties": {
+        "fileSystem": {
+          "default": [],
+          "items": {
+            "$ref": "#/definitions/FileSystemPermissionOrigin"
+          },
+          "type": "array"
+        },
+        "network": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PermissionOrigin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "type": "object"
+    },
     "RequestPermissionProfile": {
       "additionalProperties": false,
       "properties": {
@@ -301,6 +356,17 @@
     },
     "itemId": {
       "type": "string"
+    },
+    "permissionOrigins": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/PermissionOrigins"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "boa-codex: where each of `permissions` comes from, when the server knows."
     },
     "permissions": {
       "$ref": "#/definitions/RequestPermissionProfile"

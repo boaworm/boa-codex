@@ -11,8 +11,8 @@ use std::time::Duration;
 use codex_http_client::HttpClient;
 use codex_http_client::HttpClientBuilder;
 use codex_model_provider_info::ModelProviderInfo;
-use codex_model_provider_info::create_local_endpoint_provider;
-use codex_model_provider_info::local_endpoints;
+use codex_model_provider_info::built_in_model_providers;
+use codex_model_provider_info::endpoint_ids;
 use serde::Deserialize;
 
 /// How long a single endpoint may take to answer `GET /models`.
@@ -59,30 +59,19 @@ pub struct LocalModelSelection {
 /// Endpoints to probe, in display order.
 ///
 /// `configured_ids` comes from `local_endpoints` in config.toml; when it is absent every
-/// endpoint in `boa-config.json` is used. Each id is resolved against the providers
-/// defined in config.toml first and then against `boa-config.json`. Ids that resolve
-/// to nothing, or to a provider without a `base_url`, are returned in the second
-/// value so the caller can warn about them.
+/// provider with a `base_url` is used. Ids that resolve to nothing, or to a provider
+/// without a `base_url`, are returned in the second value so the caller can warn.
 pub fn local_endpoint_targets(
     configured_ids: Option<&[String]>,
     configured_providers: &HashMap<String, ModelProviderInfo>,
 ) -> (Vec<LocalEndpointTarget>, Vec<String>) {
-    let ids: Vec<String> = match configured_ids {
-        Some(ids) => ids.to_vec(),
-        None => local_endpoints()
-            .iter()
-            .map(|endpoint| endpoint.id.clone())
-            .collect(),
-    };
+    let mut providers = built_in_model_providers();
+    providers.extend(configured_providers.clone());
+    let ids = endpoint_ids(&providers, configured_ids);
     let mut targets = Vec::new();
     let mut unknown = Vec::new();
     for id in ids {
-        let provider = configured_providers.get(&id).cloned().or_else(|| {
-            local_endpoints()
-                .iter()
-                .find(|endpoint| endpoint.id == id)
-                .map(create_local_endpoint_provider)
-        });
+        let provider = providers.get(&id).cloned();
         match provider.and_then(|provider| {
             let base_url = provider.base_url.clone()?;
             let bearer_token = provider
@@ -236,7 +225,7 @@ mod tests {
 
     #[test]
     fn configured_ids_resolve_against_config_providers() {
-        // Uses ids defined in the test itself, so a boa-config.json on the machine
+        // Uses ids defined in the test itself, so a config.toml on the machine
         // running the tests does not matter.
         let providers = HashMap::from([(
             "boa-test-box".to_string(),

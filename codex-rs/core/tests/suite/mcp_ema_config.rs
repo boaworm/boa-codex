@@ -5,7 +5,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use codex_config::LoaderOverrides;
 use codex_config::McpServerAuth;
-use codex_config::test_support::CloudConfigBundleFixture;
+use codex_config::test_support::loader_overrides_with_system_requirements;
 use codex_core::ConfigRefreshOutcome;
 use codex_core::config::ConfigBuilder;
 use codex_core::config::set_project_trust_level;
@@ -39,22 +39,23 @@ async fn refresh_ema_denial_clears_authority_for_configured_servers() -> Result<
     let fixture = test_codex()
         .with_home(Arc::clone(&home))
         .with_auth(CodexAuth::from_api_key("test-api-key"))
-        .with_cloud_config_bundle(CloudConfigBundleFixture::loader_with_enterprise_config(
-            policy(1),
-        ))
+        .with_system_config(policy(1))
         .build_with_auto_env(&responses_server)
         .await?;
     let (before, _) = fixture.codex.current_mcp_config_and_runtime_context().await;
     let current_config = fixture.codex.config().await;
+    let system_config_path = home.path().join("system_config.toml");
+    std::fs::write(&system_config_path, policy(2))?;
     let refreshed = ConfigBuilder::default()
-        .loader_overrides(LoaderOverrides::without_managed_config_for_tests())
+        .loader_overrides(LoaderOverrides {
+            system_config_path: Some(system_config_path),
+            ..loader_overrides_with_system_requirements(
+                home.path(),
+                "[features]\nuse_xaa = false\n",
+            )
+        })
         .codex_home(home.path().to_path_buf())
         .fallback_cwd(Some(fixture.config.cwd.to_path_buf()))
-        .cloud_config_bundle(
-            CloudConfigBundleFixture::enterprise_config(policy(2))
-                .add_enterprise_requirement("[features]\nuse_xaa = false\n")
-                .into_loader(),
-        )
         .build()
         .await?;
     assert_eq!(
@@ -115,9 +116,7 @@ async fn enterprise_activation_respects_configuration(scenario: ActivationScenar
     let fixture = test_codex()
         .with_home(home)
         .with_auth(CodexAuth::from_api_key("test-api-key"))
-        .with_cloud_config_bundle(CloudConfigBundleFixture::loader_with_enterprise_config(
-            managed_config,
-        ))
+        .with_system_config(managed_config)
         .build_with_auto_env(&responses_server)
         .await?;
     let (runtime_config, _) = fixture.codex.current_mcp_config_and_runtime_context().await;
@@ -189,17 +188,18 @@ oauth_resource = "https://resource.example/mcp"
 [mcp_servers.enterprise.oauth]
 client_id = "mcp-client"
 "#;
+    let system_config_path = home.path().join("system_config.toml");
+    std::fs::write(&system_config_path, managed_config)?;
     let builder = ConfigBuilder::default()
-        .loader_overrides(LoaderOverrides::without_managed_config_for_tests())
+        .loader_overrides(LoaderOverrides {
+            system_config_path: Some(system_config_path),
+            ..loader_overrides_with_system_requirements(
+                home.path(),
+                "[mcp_servers.enterprise.identity]\nurl = \"https://resource.example/mcp\"\n",
+            )
+        })
         .codex_home(home.path().to_path_buf())
-        .fallback_cwd(Some(workspace.path().to_path_buf()))
-        .cloud_config_bundle(
-            CloudConfigBundleFixture::enterprise_config(managed_config.to_string())
-                .add_enterprise_requirement(
-                    "[mcp_servers.enterprise.identity]\nurl = \"https://resource.example/mcp\"\n",
-                )
-                .into_loader(),
-        );
+        .fallback_cwd(Some(workspace.path().to_path_buf()));
     assert_eq!(
         builder.clone().build().await?.mcp_servers.get()["enterprise"].auth,
         McpServerAuth::EmaAuth,

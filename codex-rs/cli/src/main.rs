@@ -5,7 +5,7 @@ use clap_complete::Shell;
 use clap_complete::generate;
 use codex_arg0::Arg0DispatchPaths;
 use codex_arg0::arg0_dispatch_or_else;
-use codex_cli::cloud_config;
+use codex_cli::config_load;
 use codex_exec::Cli as ExecCli;
 use codex_exec::Command as ExecCommand;
 use codex_exec::ReviewArgs;
@@ -35,9 +35,6 @@ use supports_color::Stream;
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 mod config_override_args;
-#[cfg(test)]
-#[path = "exec_args_tests.rs"]
-mod exec_args_tests;
 mod marketplace_cmd;
 mod mcp_cmd;
 mod mcp_login;
@@ -1003,7 +1000,7 @@ async fn dispatch_cli(
                 }
 
                 let config =
-                    cloud_config::load_config(&root_config_overrides, LoaderOverrides::default())
+                    config_load::load_config(&root_config_overrides, LoaderOverrides::default())
                         .await?;
                 let mut rows = Vec::with_capacity(FEATURES.len());
                 let mut name_width = 0;
@@ -1938,7 +1935,6 @@ mod tests {
     #[test]
     fn worktree_flag_rejects_unsupported_session_and_management_commands() {
         let arguments = [
-            vec!["codex", "--worktree", "login"],
             vec!["codex", "fork", "--worktree"],
             vec!["codex", "fork", "--worktree", "--last"],
             vec!["codex", "exec", "resume", "--worktree", "session"],
@@ -2270,7 +2266,10 @@ mod tests {
             .filter(|line| line.starts_with("  -") || line.starts_with("      --"))
             .map(str::trim)
             .collect::<Vec<_>>();
-        insta::assert_snapshot!(local_flags.join("\n"), @"-C, --cd <DIR>");
+        insta::assert_snapshot!(
+            local_flags.join("\n"),
+            @"-C, --cd <DIR>  Tell the agent to use the specified directory as its working root"
+        );
     }
 
     #[test]

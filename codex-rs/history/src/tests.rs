@@ -661,6 +661,26 @@ fn compacted_resume_metadata_presence_round_trips_empty_values() -> Result<()> {
 }
 
 #[test]
+fn previous_turn_settings_ignore_removed_cyber_access_program() -> Result<()> {
+    let settings: PreviousTurnSettings = serde_json::from_value(json!({
+        "model": "gpt-5",
+        "cyber_access_program": "daybreak_blue",
+        "comp_hash": null,
+        "realtime_active": null,
+    }))?;
+
+    assert_eq!(
+        settings,
+        PreviousTurnSettings {
+            model: "gpt-5".to_string(),
+            comp_hash: None,
+            realtime_active: None,
+        }
+    );
+    Ok(())
+}
+
+#[test]
 /// Rejects checkpoint sidecars that cannot be paired unambiguously with history.
 fn compacted_replacement_history_rejects_misaligned_metadata() {
     let malformed_items = [

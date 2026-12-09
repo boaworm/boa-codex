@@ -15,15 +15,13 @@ use pretty_assertions::assert_eq;
 #[tokio::test]
 async fn resumed_initial_messages_render_history() {
     let (mut chat, mut rx, _ops) = make_chatwidget_manual(/*model_override*/ None).await;
-    chat.set_feature_enabled(Feature::CliDaybreak, /*enabled*/ false);
 
     let thread_id = ThreadId::new();
     let rollout_file = NamedTempFile::new().unwrap();
-    let mut configured = crate::session_state::ThreadSessionState {
+    let configured = crate::session_state::ThreadSessionState {
         read_only_history: false,
         thread_settings_confirmed: true,
         primary_environment_cwd: None,
-        daybreak_enabled: true,
         windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
         thread_id,
         forked_from_id: None,
@@ -46,61 +44,15 @@ async fn resumed_initial_messages_render_history() {
         rollout_path: Some(rollout_file.path().to_path_buf()),
     };
 
-    // The first attachment can change project credentials even with an in-process server.
-    chat.status_account_display = Some(StatusAccountDisplay::ApiKey);
-    let mut model = crate::test_support::TEST_MODEL_PRESETS[0].clone();
-    model.available_access_programs = Some(codex_protocol::openai_models::ModelAccessPrograms {
-        daybreak_availability: Default::default(),
-        cyber: vec![codex_protocol::turn_input::CyberAccessProgram::Standard],
-    });
-    chat.model_catalog = Arc::new(ModelCatalog::new(vec![model]));
-    chat.handle_thread_session(configured.clone());
-    assert!(
-        chat.model_catalog
-            .models
-            .iter()
-            .all(|model| model.available_access_programs.is_none()),
-        "access from the launch directory must not carry over to the attached project"
-    );
-    assert!(!chat.daybreak_enabled);
-    insta::assert_snapshot!(
-        drain_insert_history(&mut rx).into_iter().flatten()
-            .map(|line| line.to_string())
-            .filter(|line| line.contains("Daybreak"))
-            .collect::<Vec<_>>().join("\n"),
-        @""
-    );
-
-    // A saved On preference cannot bypass the API-key gate.
-    chat.status_account_display = Some(StatusAccountDisplay::ApiKey);
-    chat.set_feature_enabled(Feature::ApiKeyCyberAccessPrograms, /*enabled*/ false);
-    chat.set_feature_enabled(Feature::CliDaybreak, /*enabled*/ true);
-    configured.thread_id = ThreadId::new();
-    chat.handle_thread_session(configured.clone());
-    assert!(!chat.daybreak_enabled);
-    insta::assert_snapshot!(
-        drain_insert_history(&mut rx).into_iter().flatten()
-            .map(|line| line.to_string())
-            .filter(|line| line.contains("Daybreak"))
-            .collect::<Vec<_>>().join("\n"),
-        @""
-    );
-
-    // Session hydration can precede the account update on ChatGPT sign-in.
-    let (mut chat, mut rx, _ops) = make_chatwidget_manual(/*model_override*/ None).await;
-    chat.set_feature_enabled(Feature::CliDaybreak, /*enabled*/ true);
     chat.show_welcome_banner = false;
     chat.local_settings.tui.show_tooltips = false;
     chat.config.cwd = configured.cwd.to_abs_path().ok().unwrap();
     chat.transcript.active_cell = Some(ChatWidget::placeholder_session_header_cell(&chat.config));
-    configured.thread_id = ThreadId::new();
     chat.handle_thread_session(configured);
-    assert!(chat.daybreak_enabled);
     chat.update_account_state(
         /*status_account_display*/ None, /*plan_type*/ None,
         /*has_chatgpt_account*/ true, /*has_codex_backend_auth*/ true,
     );
-    assert!(chat.daybreak_enabled);
     replay_user_message_text(
         &mut chat,
         "user-1",
@@ -125,7 +77,7 @@ async fn resumed_initial_messages_render_history() {
             &test_path_display("/home/user/project"),
             "/home/user/project",
         );
-    insta::assert_snapshot!("resumed_daybreak_banner", history);
+    insta::assert_snapshot!("resumed_initial_messages", history);
 }
 
 #[tokio::test]
@@ -189,7 +141,6 @@ async fn restored_conversation_ultra_remains_selected_after_switching_to_plan() 
         read_only_history: false,
         thread_settings_confirmed: true,
         primary_environment_cwd: None,
-        daybreak_enabled: false,
         windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
         thread_id: ThreadId::new(),
         forked_from_id: None,
@@ -254,20 +205,20 @@ async fn replayed_user_messages_seed_composer_history() {
     );
     replay_mention(
         "user-2",
-        "use $google-calendar",
-        "Google Calendar",
-        "app://google_calendar",
+        "use $other",
+        "Other Plugin",
+        "plugin://other@test",
     );
     drain_insert_history(&mut rx);
 
     chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
-    assert_eq!(chat.bottom_pane.composer_text(), "use $google-calendar");
+    assert_eq!(chat.bottom_pane.composer_text(), "use $other");
     assert_eq!(
         chat.bottom_pane.take_mention_bindings(),
         vec![MentionBinding {
             sigil: '$',
-            mention: "google-calendar".to_string(),
-            path: "app://google_calendar".to_string(),
+            mention: "other".to_string(),
+            path: "plugin://other@test".to_string(),
         }]
     );
 
@@ -299,7 +250,7 @@ async fn replayed_user_messages_seed_composer_history() {
     chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
     chat.handle_history_entry_response(response(
         next_lookup_offset(),
-        "use [$google-calendar](app://google_calendar)",
+        "use [$other](plugin://other@test)",
     ));
 
     assert_eq!(next_lookup_offset(), 1);
@@ -515,7 +466,6 @@ async fn replayed_user_message_preserves_text_elements_and_local_images() {
         read_only_history: false,
         thread_settings_confirmed: true,
         primary_environment_cwd: None,
-        daybreak_enabled: false,
         windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
         thread_id,
         forked_from_id: None,
@@ -591,7 +541,6 @@ async fn replayed_user_message_preserves_remote_image_urls() {
         read_only_history: false,
         thread_settings_confirmed: true,
         primary_environment_cwd: None,
-        daybreak_enabled: false,
         windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
         thread_id,
         forked_from_id: None,
@@ -697,7 +646,6 @@ async fn session_configured_syncs_widget_config_permissions_and_cwd() {
         read_only_history: false,
         thread_settings_confirmed: true,
         primary_environment_cwd: None,
-        daybreak_enabled: false,
         windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
         thread_id: ThreadId::new(),
         forked_from_id: None,
@@ -779,7 +727,6 @@ async fn session_configured_preserves_profile_workspace_roots() {
         read_only_history: false,
         thread_settings_confirmed: true,
         primary_environment_cwd: None,
-        daybreak_enabled: false,
         windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
         thread_id: ThreadId::new(),
         forked_from_id: None,
@@ -830,7 +777,6 @@ async fn session_configured_external_sandbox_keeps_external_runtime_policy() {
         read_only_history: false,
         thread_settings_confirmed: true,
         primary_environment_cwd: None,
-        daybreak_enabled: false,
         windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
         thread_id: ThreadId::new(),
         forked_from_id: None,
@@ -873,7 +819,6 @@ async fn replayed_user_message_with_only_remote_images_renders_history_cell() {
         read_only_history: false,
         thread_settings_confirmed: true,
         primary_environment_cwd: None,
-        daybreak_enabled: false,
         windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
         thread_id,
         forked_from_id: None,
@@ -937,7 +882,6 @@ async fn replayed_user_message_with_only_local_images_renders_history_cell() {
         read_only_history: false,
         thread_settings_confirmed: true,
         primary_environment_cwd: None,
-        daybreak_enabled: false,
         windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
         thread_id,
         forked_from_id: None,
@@ -1298,7 +1242,6 @@ async fn replayed_reasoning_item_preserves_summary_parts_and_hides_raw_reasoning
         read_only_history: false,
         thread_settings_confirmed: true,
         primary_environment_cwd: None,
-        daybreak_enabled: false,
         windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
         thread_id: ThreadId::new(),
         forked_from_id: None,
@@ -1353,7 +1296,6 @@ async fn replayed_reasoning_item_shows_raw_reasoning_when_enabled() {
         read_only_history: false,
         thread_settings_confirmed: true,
         primary_environment_cwd: None,
-        daybreak_enabled: false,
         windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
         thread_id: ThreadId::new(),
         forked_from_id: None,

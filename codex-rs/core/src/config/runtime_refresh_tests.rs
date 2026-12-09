@@ -3,13 +3,10 @@
 use super::*;
 use crate::config::ConfigBuilder;
 use codex_config::CONFIG_TOML_FILE;
-use codex_config::CloudConfigBundleLoader;
-use codex_config::CloudConfigBundlePolicy;
-use codex_config::CloudConfigBundleSnapshot;
 use codex_config::ConfigLayerSource;
 use codex_config::LoaderOverrides;
 use codex_config::loader::load_guardian_policy_snapshot;
-use codex_config::test_support::CloudConfigBundleFixture;
+use codex_config::test_support::loader_overrides_with_system_requirements;
 use codex_core_plugins::PluginLoadOutcome;
 use codex_exec_server::LOCAL_FS;
 use pretty_assertions::assert_eq;
@@ -33,16 +30,20 @@ async fn layered_config(
     session: &str,
 ) -> Config {
     std::fs::write(base.codex_home.join(CONFIG_TOML_FILE), user).unwrap();
+    let system_config_path = base.codex_home.join("system_config.toml");
+    std::fs::write(&system_config_path, managed).unwrap();
     let overrides: toml::Table = toml::from_str(session).unwrap();
     ConfigBuilder::without_managed_config_for_tests()
         .codex_home(base.codex_home.to_path_buf())
         .fallback_cwd(Some(base.cwd.to_path_buf()))
         .cli_overrides(overrides.into_iter().collect())
-        .cloud_config_bundle(
-            CloudConfigBundleFixture::enterprise_config(managed)
-                .add_enterprise_requirement(format!("[features]\n{requirements}"))
-                .into_loader(),
-        )
+        .loader_overrides(LoaderOverrides {
+            system_config_path: Some(system_config_path.to_path_buf()),
+            ..loader_overrides_with_system_requirements(
+                base.codex_home.as_path(),
+                format!("[features]\n{requirements}"),
+            )
+        })
         .build()
         .await
         .unwrap()
@@ -184,22 +185,18 @@ async fn mcp_refresh_preserves_current_user_and_session_layers_without_reopening
         "[mcp_servers.enterprise]\nenabled = false",
     )
     .await;
-    let bundle = CloudConfigBundleFixture::enterprise_config("auto_review.policy = 'published'")
-        .add_enterprise_requirement(
-            "allowed_approvals_reviewers = ['auto_review']\nauto_review.required_on_models = ['protected']",
-        )
-        .into_bundle();
-    let mut cloud = CloudConfigBundleSnapshot {
-        bundle: Ok(Some(bundle)),
-        config_server: None,
-        binding: None,
-    };
-    CloudConfigBundlePolicy::default().publish_snapshot(&mut cloud);
+    let policy_dir = tempfile::tempdir().unwrap();
+    let managed_config_path = policy_dir.path().join("managed_config.toml");
+    std::fs::write(&managed_config_path, "auto_review.policy = 'published'").unwrap();
+    std::fs::write(
+        policy_dir.path().join("requirements.toml"),
+        "allowed_approvals_reviewers = ['auto_review']\nauto_review.required_on_models = ['protected']",
+    )
+    .unwrap();
     let snapshot = load_guardian_policy_snapshot(
         LOCAL_FS.as_ref(),
         base.codex_home.as_path(),
-        &LoaderOverrides::without_managed_config_for_tests(),
-        &CloudConfigBundleLoader::from_snapshot(cloud),
+        &LoaderOverrides::with_managed_config_path_for_tests(managed_config_path),
         /*revision*/ 1,
     )
     .await
@@ -282,7 +279,6 @@ async fn mcp_refresh_preserves_current_user_and_session_layers_without_reopening
         layers.guardian_config().unwrap().policy.as_deref(),
         Some("published")
     );
-    assert!(layers.guardian_policy_binding().is_some());
     let server = &runtime_servers(&refreshed)["enterprise"];
     assert!(!server.enabled);
     assert_eq!(

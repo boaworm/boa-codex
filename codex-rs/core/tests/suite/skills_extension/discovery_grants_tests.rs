@@ -4,8 +4,6 @@
 use super::*;
 use codex_mcp::McpServerKey;
 use codex_protocol::protocol::SKILLS_INSTRUCTIONS_OPEN_TAG;
-use core_test_support::exec_server::ExecServerProcess;
-use core_test_support::test_codex::TestEnv;
 use pretty_assertions::assert_eq;
 use test_case::test_case;
 
@@ -18,13 +16,10 @@ enum Discovery {
     DisabledExecutorV1UnreadableAncestorPlugin,
     DisabledExecutorV1UnreadableAncestorPluginDirectory,
     StandaloneExecutorV1WithDisabledId,
-    ExecutorV2,
 }
 
 #[test_case(Discovery::ExecutorV1, PermissionGrantScope::Session; "executor v1 session grant")]
 #[test_case(Discovery::ExecutorV1, PermissionGrantScope::Turn; "executor v1 turn grant")]
-#[test_case(Discovery::ExecutorV2, PermissionGrantScope::Session; "executor v2 session grant")]
-#[test_case(Discovery::ExecutorV2, PermissionGrantScope::Turn; "executor v2 turn grant")]
 #[test_case(Discovery::DisabledExecutorV1Plugin, PermissionGrantScope::Turn; "turn grant respects plugin disablement")]
 #[test_case(Discovery::DisabledExecutorV1UnreadablePlugin, PermissionGrantScope::Turn; "turn grant cannot bypass unreadable disabled plugin manifest")]
 #[test_case(Discovery::DisabledExecutorV1UnreadablePluginDirectory, PermissionGrantScope::Turn; "turn grant cannot bypass unreadable disabled plugin directory")]
@@ -41,7 +36,6 @@ async fn executor_discovery_uses_current_environment_grants(
         Ok(()),
         "restricted reads require the elevated Windows sandbox backend, unavailable in this fixture"
     );
-    let v2 = matches!(discovery, Discovery::ExecutorV2);
     let plugin_enabled = !matches!(
         discovery,
         Discovery::DisabledExecutorV1Plugin
@@ -51,13 +45,9 @@ async fn executor_discovery_uses_current_environment_grants(
             | Discovery::DisabledExecutorV1UnreadableAncestorPluginDirectory
     );
     let plugin_mcp_server = "approved_plugin_mcp";
-    let environment = if v2 {
-        None
-    } else {
-        Some(core_test_support::test_codex::test_env().await?)
-    };
+    let environment = core_test_support::test_codex::test_env().await?;
     let mut extensions = ExtensionRegistryBuilder::new();
-    if let Some(environment) = &environment {
+    {
         #[cfg(target_os = "linux")]
         let sandbox_exe = Some(core_test_support::find_codex_linux_sandbox_exe()?);
         #[cfg(not(target_os = "linux"))]
@@ -101,11 +91,11 @@ async fn executor_discovery_uses_current_environment_grants(
                 .expect("permission tool");
             config
                 .features
-                .set_enabled(Feature::ExecutorCapabilityDiscoveryV2, v2)
+                .set_enabled(Feature::ExecutorCapabilityDiscoveryV2, /*enabled*/ false)
                 .expect("executor discovery version");
             config
                 .features
-                .set_enabled(Feature::Plugins, !v2)
+                .set_enabled(Feature::Plugins, /*enabled*/ true)
                 .expect("selected plugins in V1");
             config
                 .features
@@ -121,32 +111,12 @@ async fn executor_discovery_uses_current_environment_grants(
                 .expect("no initial filesystem access");
         });
     let server = responses::start_mock_server().await;
-    // V2 requires a remote executor with the final protocol version.
-    let executor;
-    let (test, root) = if v2 {
-        skip_if_remote!(Ok(()), "this case starts its own native exec-server");
-        let home = tempfile::tempdir()?;
-        let root = PathUri::from_host_native_path(home.path().canonicalize()?.join("skills"))?;
-        // V2 scans installed roots; create this root before the executor prewarms its locations.
-        std::fs::create_dir(home.path().join("skills"))?;
-        executor = ExecServerProcess::start_with_version_and_home("0.164.0", home).await?;
-        let environment =
-            TestEnv::local_with_exec_server_url(Some(executor.websocket_url.clone())).await?;
-        (
-            builder.build_with_environment(&server, environment).await?,
-            root,
-        )
-    } else {
-        let test = builder
-            .build_with_environment(&server, environment.expect("V1 test environment"))
-            .await?;
-        let root = test
-            .executor_environment()
-            .selection()
-            .cwd
-            .join(".agents/skills")?;
-        (test, root)
-    };
+    let test = builder.build_with_environment(&server, environment).await?;
+    let root = test
+        .executor_environment()
+        .selection()
+        .cwd
+        .join(".agents/skills")?;
     let selection = test.executor_environment().selection().clone();
     let plugin_root = if matches!(
         discovery,
@@ -175,7 +145,7 @@ async fn executor_discovery_uses_current_environment_grants(
         Default::default(),
         /*sandbox*/ None,
     ).await?;
-    if !v2 && !matches!(discovery, Discovery::StandaloneExecutorV1WithDisabledId) {
+    if !matches!(discovery, Discovery::StandaloneExecutorV1WithDisabledId) {
         let directory = if matches!(
             discovery,
             Discovery::DisabledExecutorV1UnreadablePluginDirectory
@@ -292,7 +262,6 @@ async fn executor_discovery_uses_current_environment_grants(
             | Discovery::DisabledExecutorV1UnreadableAncestorPlugin
             | Discovery::DisabledExecutorV1UnreadableAncestorPluginDirectory
             | Discovery::StandaloneExecutorV1WithDisabledId => "approved-root",
-            Discovery::ExecutorV2 => "codex-home-skills",
         },
         skill
             .inferred_native_path_string()
@@ -308,7 +277,7 @@ async fn executor_discovery_uses_current_environment_grants(
         )
     };
     let mut thread_extension_init = ExtensionDataInit::new();
-    if !v2 {
+    {
         thread_extension_init.insert(vec![SelectedCapabilityRoot {
             id: "approved-root".to_string(),
             location: CapabilityRootLocation::Environment {
@@ -382,7 +351,7 @@ async fn executor_discovery_uses_current_environment_grants(
         ("next-turn", "read-next-turn"),
     ] {
         let mut events = vec![ev_response_created(response_id), read_skill(call_id)];
-        if response_id == "granted" && !v2 {
+        if response_id == "granted" {
             events.push(responses::ev_function_call(
                 "request-sibling",
                 "request_permissions",
@@ -417,7 +386,7 @@ async fn executor_discovery_uses_current_environment_grants(
         panic!("expected permission request: {event:?}");
     };
     assert_eq!(request.permissions, permissions);
-    if !v2 {
+    {
         assert!(!plugin_is_published().await?);
     }
     thread
@@ -430,7 +399,7 @@ async fn executor_discovery_uses_current_environment_grants(
             },
         })
         .await?;
-    if !v2 {
+    {
         // The second permission request keeps the turn open while we inspect the live grant.
         let event = wait_for_event(&thread, |event| {
             matches!(
@@ -459,7 +428,7 @@ async fn executor_discovery_uses_current_environment_grants(
             .await?;
     }
     wait_for_event(&thread, |event| matches!(event, EventMsg::TurnComplete(_))).await;
-    if !v2 {
+    {
         assert_eq!(
             plugin_is_published().await?,
             scope == PermissionGrantScope::Session

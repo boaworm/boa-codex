@@ -46,15 +46,18 @@ use codex_app_server_protocol::CommandExecutionApprovalKind;
 use codex_app_server_protocol::FileChangeApprovalDecision;
 use codex_app_server_protocol::FileSystemAccessMode;
 use codex_app_server_protocol::FileSystemPath;
-use codex_app_server_protocol::FileSystemSandboxEntry;
 use codex_app_server_protocol::FileSystemSpecialPath;
 use codex_app_server_protocol::McpServerElicitationAction;
 use codex_app_server_protocol::NetworkApprovalContext;
 use codex_app_server_protocol::NetworkApprovalProtocol;
 use codex_app_server_protocol::NetworkPolicyRuleAction;
+use codex_app_server_protocol::PermissionOrigins;
 use codex_app_server_protocol::RequestId;
 use codex_features::Features;
 use codex_protocol::ThreadId;
+use codex_protocol::permission_display::PermissionDisplayInput;
+use codex_protocol::permission_display::PermissionRowEmphasis;
+use codex_protocol::permission_display::permission_display_rows;
 use codex_protocol::request_permissions::PermissionGrantScope;
 use codex_protocol::request_permissions::RequestPermissionProfile;
 use codex_utils_absolute_path::AbsolutePathBuf;
@@ -92,6 +95,8 @@ pub(crate) struct ExecApprovalRequest {
     pub available_decisions: Vec<CommandExecutionApprovalDecision>,
     pub network_approval_context: Option<NetworkApprovalContext>,
     pub additional_permissions: Option<AdditionalPermissionProfile>,
+    /// boa-codex: where each additional permission comes from, when the server says.
+    pub permission_origins: Option<PermissionOrigins>,
     /// The directory the command runs in; what a remembered answer is tied to.
     pub cwd: Option<String>,
 }
@@ -104,6 +109,8 @@ pub(crate) struct PermissionsApprovalRequest {
     pub environment_id: Option<String>,
     pub reason: Option<String>,
     pub permissions: RequestPermissionProfile,
+    /// boa-codex: where each requested permission comes from, when the server says.
+    pub permission_origins: Option<PermissionOrigins>,
 }
 
 #[derive(Clone, Debug)]
@@ -775,14 +782,16 @@ fn build_header(request: &ApprovalRequest) -> Box<dyn Renderable> {
                 header.push(Line::from(vec!["Reason: ".into(), reason.clone().italic()]));
                 header.push(Line::from(""));
             }
-            if let Some(additional_permissions) = &request.additional_permissions
-                && let Some(rule_line) = format_additional_permissions_rule(additional_permissions)
-            {
-                header.push(Line::from(vec![
-                    "Permission rule: ".into(),
-                    rule_line.fg(crate::style::accent_color()),
-                ]));
-                header.push(Line::from(""));
+            if let Some(additional_permissions) = &request.additional_permissions {
+                // boa-codex: one line per permission, what is new first.
+                let block = additional_permissions_lines(
+                    additional_permissions,
+                    request.permission_origins.as_ref(),
+                );
+                if !block.is_empty() {
+                    header.extend(block);
+                    header.push(Line::from(""));
+                }
             }
             if request.kind == CommandExecutionApprovalKind::WriteStdin {
                 let input = request.command.last().map_or("", String::as_str);
@@ -819,12 +828,10 @@ fn build_header(request: &ApprovalRequest) -> Box<dyn Renderable> {
                 header.push(Line::from(vec!["Reason: ".into(), reason.clone().italic()]));
                 header.push(Line::from(""));
             }
-            if let Some(rule_line) = format_requested_permissions_rule(&request.permissions) {
-                header.push(Line::from(vec![
-                    "Permission rule: ".into(),
-                    rule_line.fg(crate::style::accent_color()),
-                ]));
-            }
+            header.extend(requested_permissions_lines(
+                &request.permissions,
+                request.permission_origins.as_ref(),
+            ));
             Box::new(crate::terminal_hyperlinks::HyperlinkText::new(header))
         }
         ApprovalRequest::ApplyPatch(request) => super::apply_patch_header::build_header(request),
@@ -1047,81 +1054,104 @@ fn exec_options(
     options
 }
 
-pub(crate) fn format_additional_permissions_rule(
+/// boa-codex: what an approval prompt shows of `additional_permissions`: every permission
+/// on a line of its own, with its origin when `origins` names one.
+fn permission_display_input(
     additional_permissions: &AdditionalPermissionProfile,
-) -> Option<String> {
-    let mut parts = Vec::new();
-    if additional_permissions
+    origins: Option<&PermissionOrigins>,
+) -> PermissionDisplayInput {
+    let wants_network = additional_permissions
         .network
         .as_ref()
         .and_then(|network| network.enabled)
-        .unwrap_or(false)
-    {
-        parts.push("network".to_string());
-    }
-    if let Some(file_system) = additional_permissions.file_system.as_ref() {
-        let reads = format_file_system_entry_paths(
-            file_system
-                .entries
-                .iter()
-                .flatten()
-                .filter(|entry| entry.access == FileSystemAccessMode::Read),
-        );
-        if !reads.is_empty() {
-            parts.push(format!("read {reads}"));
+        .unwrap_or(false);
+    let mut input = PermissionDisplayInput {
+        network: wants_network.then(|| {
+            origins
+                .and_then(|origins| origins.network)
+                .map(codex_app_server_protocol::PermissionOrigin::to_core)
+        }),
+        ..Default::default()
+    };
+    let entries = additional_permissions
+        .file_system
+        .as_ref()
+        .and_then(|file_system| file_system.entries.as_ref())
+        .into_iter()
+        .flatten();
+    for entry in entries {
+        let label = match &entry.path {
+            FileSystemPath::Path { path } => path.to_string(),
+            FileSystemPath::GlobPattern { pattern } => format!("glob {pattern}"),
+            FileSystemPath::Special { value } => special_path_label(value),
+        };
+        // An origin is matched on the access and the path; anything else has none.
+        let origin = |write: bool| match &entry.path {
+            FileSystemPath::Path { path } => origins.and_then(|origins| {
+                origins
+                    .file_system
+                    .iter()
+                    .find(|origin| origin.write == write && origin.path.as_str() == path.as_str())
+                    .map(|origin| origin.origin.to_core())
+            }),
+            FileSystemPath::GlobPattern { .. } | FileSystemPath::Special { .. } => None,
+        };
+        match entry.access {
+            FileSystemAccessMode::Read => input.reads.push((label, origin(false))),
+            FileSystemAccessMode::Write => input.writes.push((label, origin(true))),
+            FileSystemAccessMode::Deny => input.denied_reads.push(label),
         }
-        let writes = format_file_system_entry_paths(
-            file_system
-                .entries
-                .iter()
-                .flatten()
-                .filter(|entry| entry.access == FileSystemAccessMode::Write),
-        );
-        if !writes.is_empty() {
-            parts.push(format!("write {writes}"));
-        }
-        let denied_reads = format_file_system_entry_paths(
-            file_system
-                .entries
-                .iter()
-                .flatten()
-                .filter(|entry| entry.access == FileSystemAccessMode::Deny),
-        );
-        if !denied_reads.is_empty() {
-            parts.push(format!("deny read {denied_reads}"));
-        }
     }
-    if parts.is_empty() {
-        None
-    } else {
-        Some(parts.join("; "))
-    }
+    input
 }
 
-pub(crate) fn format_requested_permissions_rule(
+/// boa-codex: the permissions block as styled lines. The text, order and folding are
+/// decided by `codex_protocol::permission_display`; this only adds the styles: what is
+/// new in green and bold, what is already allowed dimmed, the rest in the accent colour.
+pub(crate) fn permission_block_lines(input: &PermissionDisplayInput) -> Vec<Line<'static>> {
+    permission_display_rows(input)
+        .into_iter()
+        .map(|row| {
+            let style = |text: String| -> Span<'static> {
+                match row.emphasis {
+                    PermissionRowEmphasis::Plain => text.into(),
+                    PermissionRowEmphasis::New => text.green().bold(),
+                    PermissionRowEmphasis::Accent => text.fg(crate::style::accent_color()),
+                    PermissionRowEmphasis::Dim => text.dim(),
+                }
+            };
+            let mut spans = vec![style(row.label.clone())];
+            if let Some(tag) = row.tag {
+                spans.push(" ".repeat(row.padding).into());
+                spans.push(style(tag.to_string()));
+            }
+            Line::from(spans)
+        })
+        .collect()
+}
+
+pub(crate) fn additional_permissions_lines(
+    additional_permissions: &AdditionalPermissionProfile,
+    origins: Option<&PermissionOrigins>,
+) -> Vec<Line<'static>> {
+    permission_block_lines(&permission_display_input(additional_permissions, origins))
+}
+
+pub(crate) fn requested_permissions_lines(
     permissions: &RequestPermissionProfile,
-) -> Option<String> {
+    origins: Option<&PermissionOrigins>,
+) -> Vec<Line<'static>> {
     let permissions =
         crate::app_server_approval_conversions::granted_permission_profile_from_request(
             permissions.clone(),
         );
-    format_additional_permissions_rule(&AdditionalPermissionProfile {
-        network: permissions.network,
-        file_system: permissions.file_system,
-    })
-}
-
-fn format_file_system_entry_paths<'a>(
-    entries: impl Iterator<Item = &'a FileSystemSandboxEntry>,
-) -> String {
-    entries
-        .map(|entry| match &entry.path {
-            FileSystemPath::Path { path } => format!("`{path}`"),
-            FileSystemPath::GlobPattern { pattern } => format!("glob `{pattern}`"),
-            FileSystemPath::Special { value } => format!("`{}`", special_path_label(value)),
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
+    additional_permissions_lines(
+        &AdditionalPermissionProfile {
+            network: permissions.network,
+            file_system: permissions.file_system,
+        },
+        origins,
+    )
 }
 
 fn special_path_label(value: &FileSystemSpecialPath) -> String {
@@ -1264,7 +1294,10 @@ mod tests {
     use codex_app_server_protocol::AdditionalFileSystemPermissions;
     use codex_app_server_protocol::AdditionalNetworkPermissions;
     use codex_app_server_protocol::ExecPolicyAmendment;
+    use codex_app_server_protocol::FileSystemPermissionOrigin;
+    use codex_app_server_protocol::FileSystemSandboxEntry;
     use codex_app_server_protocol::NetworkApprovalProtocol;
+    use codex_app_server_protocol::PermissionOrigin;
     use codex_app_server_protocol::NetworkPolicyAmendment;
     use codex_config::types::KeybindingSpec;
     use codex_config::types::KeybindingsSpec;
@@ -1370,6 +1403,7 @@ mod tests {
                 CommandExecutionApprovalDecision::Cancel,
             ],
             network_approval_context: None,
+            permission_origins: None,
             additional_permissions: None,
             cwd: None,
         })
@@ -1382,6 +1416,7 @@ mod tests {
             call_id: "test".to_string(),
             environment_id: None,
             reason: Some("need workspace access".to_string()),
+            permission_origins: None,
             permissions: RequestPermissionProfile {
                 network: Some(NetworkPermissions {
                     enabled: Some(true),
@@ -1566,6 +1601,7 @@ mod tests {
                     CommandExecutionApprovalDecision::Decline,
                 ],
                 network_approval_context: None,
+                permission_origins: None,
                 additional_permissions: None,
                 cwd: None,
             }),
@@ -1671,6 +1707,7 @@ mod tests {
                     host: "example.com".to_string(),
                     protocol: NetworkApprovalProtocol::Https,
                 }),
+                permission_origins: None,
                 additional_permissions: None,
                 cwd: None,
             }),
@@ -1753,6 +1790,7 @@ mod tests {
                     CommandExecutionApprovalDecision::Cancel,
                 ],
                 network_approval_context: None,
+                permission_origins: None,
                 additional_permissions: None,
                 cwd: None,
             }),
@@ -1790,6 +1828,7 @@ mod tests {
                     CommandExecutionApprovalDecision::Cancel,
                 ],
                 network_approval_context: None,
+                permission_origins: None,
                 additional_permissions: None,
                 cwd: None,
             }),
@@ -1831,6 +1870,7 @@ mod tests {
                     CommandExecutionApprovalDecision::Cancel,
                 ],
                 network_approval_context: None,
+                permission_origins: None,
                 additional_permissions: None,
                 cwd: None,
             }),
@@ -1867,6 +1907,7 @@ mod tests {
                     CommandExecutionApprovalDecision::Cancel,
                 ],
                 network_approval_context: None,
+                permission_origins: None,
                 additional_permissions: None,
                 cwd: None,
             }),
@@ -1927,6 +1968,7 @@ mod tests {
                     host: "example.com".to_string(),
                     protocol: NetworkApprovalProtocol::Https,
                 }),
+                permission_origins: None,
                 additional_permissions: None,
                 cwd: None,
             }),
@@ -1959,6 +2001,7 @@ mod tests {
                 CommandExecutionApprovalDecision::Cancel,
             ],
             network_approval_context: None,
+            permission_origins: None,
             additional_permissions: None,
             cwd: None,
         });
@@ -2043,6 +2086,8 @@ mod tests {
             vec![
                 "Yes, proceed".to_string(),
                 "Yes, and don't ask again for [curl] in this session".to_string(),
+                "No, continue without running it".to_string(),
+                "No, and don't ask again for [curl] in this session".to_string(),
                 "No, and tell Codex what to do differently".to_string(),
             ]
         );
@@ -2069,8 +2114,8 @@ mod tests {
             "Yes, and don't ask again for [cargo build] in this session"
         );
         assert_eq!(
-            session_label(&["curl", "-s", "https://example.com"]),
-            "Yes, and don't ask again for [curl] in this session"
+            session_label(&["ls", "-l", "src"]),
+            "Yes, and don't ask again for [ls] in this session"
         );
     }
 
@@ -2083,6 +2128,10 @@ mod tests {
         assert_eq!(
             session_label(&["bash", "-lc", "rm -fR tmp"]),
             "Yes, and don't ask again for [rm -fR tmp] in this session"
+        );
+        assert_eq!(
+            session_label(&["curl", "-s", "https://example.com"]),
+            "Yes, and don't ask again for [curl -s https://example.com] in this session"
         );
         let long = format!("cargo build {}", "--features x ".repeat(8));
         assert_eq!(
@@ -2120,6 +2169,8 @@ mod tests {
             labels,
             vec![
                 "Yes, proceed".to_string(),
+                "No, continue without running it".to_string(),
+                "No, and don't ask again for [curl] in this session".to_string(),
                 "No, and tell Codex what to do differently".to_string(),
             ]
         );
@@ -2169,8 +2220,14 @@ mod tests {
         };
 
         assert_eq!(
-            format_additional_permissions_rule(&additional_permissions),
-            Some("write `:root`; deny read glob `**/*.env`".to_string())
+            permission_block_text(&additional_permissions, /*origins*/ None),
+            vec![
+                "Permissions:",
+                "  write:",
+                "    :root",
+                "  deny read:",
+                "    glob **/*.env",
+            ]
         );
     }
 
@@ -2196,8 +2253,201 @@ mod tests {
         };
 
         assert_eq!(
-            format_additional_permissions_rule(&additional_permissions),
-            Some("read `:workspace_roots/.git`".to_string())
+            permission_block_text(&additional_permissions, /*origins*/ None),
+            vec!["Permissions:", "  read:", "    :workspace_roots/.git"]
+        );
+    }
+
+    // boa-codex: the permissions block. Text, order and folding are also covered by
+    // `codex_protocol::permission_display` tests, which run without the TUI.
+    fn permission_block_text(
+        additional_permissions: &AdditionalPermissionProfile,
+        origins: Option<&PermissionOrigins>,
+    ) -> Vec<String> {
+        additional_permissions_lines(additional_permissions, origins)
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect()
+    }
+
+    fn path_origin(
+        path: &str,
+        write: bool,
+        origin: PermissionOrigin,
+    ) -> FileSystemPermissionOrigin {
+        FileSystemPermissionOrigin {
+            path: LegacyAppPathString::from_abs_path(&absolute_path(path)),
+            write,
+            origin,
+        }
+    }
+
+    fn network_and_files(read: &[&str], write: &[&str]) -> AdditionalPermissionProfile {
+        let paths = |paths: &[&str]| Some(paths.iter().map(|path| absolute_path(path)).collect());
+        AdditionalPermissionProfile {
+            network: Some(AdditionalNetworkPermissions {
+                enabled: Some(true),
+            }),
+            file_system: Some(
+                FileSystemPermissions::from_read_write_roots(paths(read), paths(write)).into(),
+            ),
+        }
+    }
+
+    #[test]
+    fn permission_block_puts_new_entries_first_and_tags_origins() {
+        let permissions = network_and_files(
+            &["/Users/x/src/OSDU", "/Users/x/.ssh/config", "/Users/x/.azure"],
+            &["/Users/x/src/OSDU/docs_rag"],
+        );
+        let origins = PermissionOrigins {
+            network: Some(PermissionOrigin::ThisCommandOnly),
+            file_system: vec![
+                path_origin("/Users/x/src/OSDU", false, PermissionOrigin::Session),
+                path_origin("/Users/x/.ssh/config", false, PermissionOrigin::ThisCommandOnly),
+                path_origin("/Users/x/.azure", false, PermissionOrigin::New),
+                path_origin("/Users/x/src/OSDU/docs_rag", true, PermissionOrigin::Default),
+            ],
+        };
+
+        assert_eq!(
+            permission_block_text(&permissions, Some(&origins)),
+            vec![
+                "Permissions:",
+                "  network                       this command only",
+                "  read:",
+                "    /Users/x/.azure             NEW",
+                "    /Users/x/.ssh/config        this command only",
+                "    /Users/x/src/OSDU           allowed earlier this session",
+                "  write:",
+                "    /Users/x/src/OSDU/docs_rag  allowed by default",
+            ]
+        );
+    }
+
+    #[test]
+    fn permission_block_styles_new_green_bold_and_allowed_dim() {
+        let permissions = network_and_files(&["/Users/x/.azure", "/Users/x/src/OSDU"], &[]);
+        let origins = PermissionOrigins {
+            network: Some(PermissionOrigin::ThisCommandOnly),
+            file_system: vec![
+                path_origin("/Users/x/.azure", false, PermissionOrigin::New),
+                path_origin("/Users/x/src/OSDU", false, PermissionOrigin::Session),
+            ],
+        };
+
+        let lines = additional_permissions_lines(&permissions, Some(&origins));
+
+        let accent = crate::style::accent_color();
+        // network: accent, with its tag.
+        assert_eq!(lines[1].spans[0].style.fg, Some(accent));
+        assert_eq!(lines[1].spans[2].content.as_ref(), "this command only");
+        // The new entry: green and bold, tag included.
+        let new = &lines[3];
+        assert_eq!(new.spans[2].content.as_ref(), "NEW");
+        for span in [&new.spans[0], &new.spans[2]] {
+            assert_eq!(span.style.fg, Some(ratatui::style::Color::Green));
+            assert!(
+                span.style
+                    .add_modifier
+                    .contains(ratatui::style::Modifier::BOLD)
+            );
+        }
+        // The session's entry: dimmed.
+        let session = &lines[4];
+        for span in [&session.spans[0], &session.spans[2]] {
+            assert!(
+                span.style
+                    .add_modifier
+                    .contains(ratatui::style::Modifier::DIM)
+            );
+        }
+    }
+
+    #[test]
+    fn permission_block_matches_origins_on_access_as_well_as_path() {
+        // Reading is allowed already; writing the same folder is what is asked.
+        let permissions = AdditionalPermissionProfile {
+            network: None,
+            file_system: Some(
+                FileSystemPermissions::from_read_write_roots(
+                    Some(vec![absolute_path("/Users/x/src/OSDU")]),
+                    Some(vec![absolute_path("/Users/x/src/OSDU")]),
+                )
+                .into(),
+            ),
+        };
+        let origins = PermissionOrigins {
+            network: None,
+            file_system: vec![
+                path_origin("/Users/x/src/OSDU", false, PermissionOrigin::Session),
+                path_origin("/Users/x/src/OSDU", true, PermissionOrigin::New),
+            ],
+        };
+
+        assert_eq!(
+            permission_block_text(&permissions, Some(&origins)),
+            vec![
+                "Permissions:",
+                "  read:",
+                "    /Users/x/src/OSDU  allowed earlier this session",
+                "  write:",
+                "    /Users/x/src/OSDU  NEW",
+            ]
+        );
+    }
+
+    #[test]
+    fn permission_block_without_origins_is_plain_accent() {
+        let permissions = network_and_files(&["/tmp/readme.txt"], &["/tmp/out.txt"]);
+
+        let lines = additional_permissions_lines(&permissions, /*origins*/ None);
+
+        assert_eq!(
+            permission_block_text(&permissions, /*origins*/ None),
+            vec![
+                "Permissions:",
+                "  network",
+                "  read:",
+                "    /tmp/readme.txt",
+                "  write:",
+                "    /tmp/out.txt",
+            ]
+        );
+        let accent = crate::style::accent_color();
+        for index in [1, 3, 5] {
+            assert_eq!(lines[index].spans.len(), 1);
+            assert_eq!(lines[index].spans[0].style.fg, Some(accent));
+        }
+    }
+
+    #[test]
+    fn permission_block_shows_an_entry_the_origins_do_not_name() {
+        let permissions = network_and_files(&["/Users/x/.azure", "/Users/x/.aws"], &[]);
+        let origins = PermissionOrigins {
+            network: Some(PermissionOrigin::ThisCommandOnly),
+            file_system: vec![path_origin(
+                "/Users/x/.azure",
+                false,
+                PermissionOrigin::Default,
+            )],
+        };
+
+        // Nothing says `.aws` is allowed, so it is listed with the new entries, untagged.
+        assert_eq!(
+            permission_block_text(&permissions, Some(&origins)),
+            vec![
+                "Permissions:",
+                "  network            this command only",
+                "  read:",
+                "    /Users/x/.aws",
+                "    /Users/x/.azure  allowed by default",
+            ]
         );
     }
 
@@ -2308,6 +2558,7 @@ mod tests {
                 CommandExecutionApprovalDecision::Cancel,
             ],
             network_approval_context: None,
+            permission_origins: None,
             additional_permissions: Some(AdditionalPermissionProfile {
                 network: Some(AdditionalNetworkPermissions {
                     enabled: Some(true),
@@ -2339,13 +2590,11 @@ mod tests {
             .collect();
 
         assert!(
-            rendered
-                .iter()
-                .any(|line| line.contains("Permission rule:")),
-            "expected permission-rule line, got {rendered:?}"
+            rendered.iter().any(|line| line.contains("Permissions:")),
+            "expected the permissions block, got {rendered:?}"
         );
         assert!(
-            rendered.iter().any(|line| line.contains("network;")),
+            rendered.iter().any(|line| line.trim() == "network"),
             "expected network permission text, got {rendered:?}"
         );
     }
@@ -2367,6 +2616,7 @@ mod tests {
                 CommandExecutionApprovalDecision::Cancel,
             ],
             network_approval_context: None,
+            permission_origins: None,
             additional_permissions: Some(AdditionalPermissionProfile {
                 network: Some(AdditionalNetworkPermissions {
                     enabled: Some(true),
@@ -2501,6 +2751,7 @@ mod tests {
                 host: "example.com".to_string(),
                 protocol: NetworkApprovalProtocol::Https,
             }),
+            permission_origins: None,
             additional_permissions: None,
             cwd: None,
         });
@@ -2633,6 +2884,7 @@ mod tests {
                     CommandExecutionApprovalDecision::Cancel,
                 ],
                 network_approval_context: None,
+                permission_origins: None,
                 additional_permissions: None,
                 cwd: None,
             }),

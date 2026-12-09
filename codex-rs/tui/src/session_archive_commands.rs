@@ -21,7 +21,6 @@ use crate::named_session_lookup::display_label;
 use crate::named_session_lookup::lookup;
 use codex_app_server_protocol::Thread as AppServerThread;
 use codex_arg0::Arg0DispatchPaths;
-use codex_config::CloudConfigBundleLoader;
 use codex_config::ConfigLoadOptions;
 use codex_config::LoaderOverrides;
 use codex_exec_server::EnvironmentManager;
@@ -269,19 +268,11 @@ pub(super) async fn start_app_server_for_session_command(
         ConfigLoadOptions {
             loader_overrides: loader_overrides.clone(),
             strict_config,
-            cloud_config_bundle: CloudConfigBundleLoader::default(),
         },
     )
     .await
     .wrap_err("failed to load config.toml")?;
     let config_toml = &bootstrap_config.config_toml;
-    let cloud_config_bundle = super::cloud_config_bundle_for_app_server_target(
-        &app_server_target,
-        &bootstrap_config,
-        codex_home.as_path(),
-        &embedded_network_policy,
-    )
-    .await?;
 
     let model_provider = if cli.oss {
         resolve_oss_provider(cli.oss_provider.as_deref(), config_toml)
@@ -308,7 +299,6 @@ pub(super) async fn start_app_server_for_session_command(
         })
         .loader_overrides(loader_overrides.clone())
         .strict_config(strict_config)
-        .cloud_config_bundle(cloud_config_bundle.clone())
         .build()
         .await
         .wrap_err("failed to load configuration")?;
@@ -330,7 +320,6 @@ pub(super) async fn start_app_server_for_session_command(
         cli_kv_overrides,
         loader_overrides,
         strict_config,
-        cloud_config_bundle,
         codex_feedback::CodexFeedback::new(),
         /*log_db*/ None,
         state_db,

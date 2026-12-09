@@ -60,7 +60,6 @@ use crate::request_permissions::RequestPermissionsEvent;
 use crate::request_permissions::RequestPermissionsResponse;
 use crate::request_user_input::RequestUserInputResponse;
 use crate::response_item_id::OptionalWireItemId;
-use crate::turn_input::CyberAccessProgram;
 use crate::turn_input::SuspendTurnOutcome;
 use crate::turn_input::TurnInputSubmission;
 use crate::turn_input::TurnStartOptions;
@@ -1425,8 +1424,6 @@ pub enum HookSource {
     Mdm,
     SessionFlags,
     Plugin,
-    CloudRequirements,
-    CloudManagedConfig,
     LegacyManagedConfigFile,
     LegacyManagedConfigMdm,
     #[default]
@@ -3266,8 +3263,6 @@ pub struct TurnContextItem {
     pub multi_agent_version: Option<MultiAgentVersion>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub realtime_active: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cyber_access_program: Option<CyberAccessProgram>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<ReasoningEffortConfig>,
     /// Legacy placeholder written as `Some(ReasoningSummaryConfig::None)` for older readers.
@@ -3300,7 +3295,6 @@ impl<'de> Deserialize<'de> for TurnContextItem {
             collaboration_mode: Option<CollaborationMode>,
             multi_agent_version: Option<MultiAgentVersion>,
             realtime_active: Option<bool>,
-            cyber_access_program: Option<CyberAccessProgram>,
             effort: Option<ReasoningEffortConfig>,
             summary: Option<ReasoningSummaryConfig>,
         }
@@ -3346,7 +3340,6 @@ impl<'de> Deserialize<'de> for TurnContextItem {
             collaboration_mode: wire.collaboration_mode,
             multi_agent_version: wire.multi_agent_version,
             realtime_active: wire.realtime_active,
-            cyber_access_program: wire.cyber_access_program,
             effort: wire.effort,
             summary: wire.summary,
         })
@@ -6178,6 +6171,24 @@ mod tests {
         assert_eq!(item.permission_profile, PermissionProfile::Disabled);
         assert_eq!(item.comp_hash, None);
         assert_eq!(serde_json::to_value(item)?.get("summary"), None);
+        Ok(())
+    }
+
+    #[test]
+    fn turn_context_item_ignores_removed_cyber_access_program() -> Result<()> {
+        let without_program = json!({
+            "cwd": test_path_buf("/tmp"),
+            "approval_policy": "never",
+            "sandbox_policy": { "type": "danger-full-access" },
+            "model": "gpt-5",
+        });
+        let mut with_program = without_program.clone();
+        with_program["cyber_access_program"] = json!("daybreak_blue");
+
+        let item: TurnContextItem = serde_json::from_value(with_program)?;
+
+        assert_eq!(item, serde_json::from_value(without_program)?);
+        assert_eq!(serde_json::to_value(item)?.get("cyber_access_program"), None);
         Ok(())
     }
 

@@ -10,7 +10,6 @@ use codex_protocol::protocol::RateLimitSnapshot;
 use codex_protocol::protocol::TokenUsage;
 use codex_protocol::protocol::TurnModerationMetadataEvent;
 use codex_protocol::protocol::W3cTraceContext;
-use codex_protocol::turn_input::CyberAccessProgram;
 use codex_protocol::turn_input::PromptCacheTtl;
 use futures::Stream;
 use serde::Deserialize;
@@ -109,24 +108,6 @@ pub(crate) fn with_tool_results(
     }
     enriched.push_str(&json[cursor..]);
     Some(enriched)
-}
-
-/// Explicit per-request access selection using the Responses API wire values.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
-pub struct AccessPrograms {
-    cyber: &'static str,
-}
-
-impl From<CyberAccessProgram> for AccessPrograms {
-    fn from(program: CyberAccessProgram) -> Self {
-        Self {
-            cyber: match program {
-                CyberAccessProgram::Standard => "standard",
-                CyberAccessProgram::DaybreakBlue => "daybreak_blue",
-                CyberAccessProgram::DaybreakRed => "daybreak_red",
-            },
-        }
-    }
 }
 
 /// Canonical input payload for the memory summarize endpoint.
@@ -430,8 +411,6 @@ pub struct ResponsesApiRequest {
     pub text: Option<TextControls>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client_metadata: Option<HashMap<String, String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub access_programs: Option<AccessPrograms>,
     #[serde(skip_serializing_if = "codex_protocol::RequestCountry::is_omitted")]
     pub request_country: codex_protocol::RequestCountry,
 }
@@ -457,7 +436,6 @@ impl<'a> From<&'a ResponsesApiRequest> for ResponseCreateWsRequest<'a> {
             text: request.text.as_ref(),
             generate: None,
             client_metadata: request.client_metadata.clone(),
-            access_programs: request.access_programs,
             request_country: &request.request_country,
         }
     }
@@ -496,8 +474,6 @@ pub struct ResponseCreateWsRequest<'a> {
     pub generate: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client_metadata: Option<HashMap<String, String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub access_programs: Option<AccessPrograms>,
     #[serde(skip_serializing_if = "codex_protocol::RequestCountry::is_omitted")]
     pub request_country: &'a codex_protocol::RequestCountry,
 }

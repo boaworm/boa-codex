@@ -2,12 +2,10 @@ mod app_mcp_routing;
 mod artifact_operation;
 mod catalog;
 mod command_migration;
-mod error_subtype;
 mod executor_catalog;
 mod executor_hooks;
 mod executor_provider;
 mod git_policy;
-mod http_client_selector;
 pub mod installed_marketplaces;
 mod loaded_cache_metrics;
 pub mod loader;
@@ -21,15 +19,9 @@ mod marketplace_staging;
 pub mod marketplace_upgrade;
 mod npm_source;
 mod plugin_bundle_archive;
-mod plugin_measurement_references;
 mod plugin_metrics;
 mod plugin_metrics_sidecar;
 mod provider;
-pub mod remote;
-pub mod remote_bundle;
-pub mod remote_legacy;
-mod remote_metadata;
-mod remote_plugin_id_resolver;
 mod script_attribution;
 mod skill_snapshots;
 pub mod startup_sync;
@@ -46,6 +38,17 @@ pub const OPENAI_API_CURATED_MARKETPLACE_NAME: &str = "openai-api-curated";
 pub const OPENAI_BUNDLED_MARKETPLACE_NAME: &str = "openai-bundled";
 pub(crate) const OPENAI_BUNDLED_ALPHA_MARKETPLACE_NAME: &str = "openai-bundled-alpha";
 pub(crate) const OPENAI_PRIMARY_RUNTIME_MARKETPLACE_NAME: &str = "openai-primary-runtime";
+/// Marketplace names of the removed ChatGPT-hosted plugin catalog. They stay reserved so a
+/// configured marketplace cannot claim them.
+pub(crate) const REMOTE_GLOBAL_MARKETPLACE_NAME: &str = "openai-curated-remote";
+pub(crate) const RESERVED_REMOTE_MARKETPLACE_NAMES: [&str; 6] = [
+    REMOTE_GLOBAL_MARKETPLACE_NAME,
+    "created-by-me-remote",
+    "workspace-directory",
+    "workspace-shared-with-me",
+    "workspace-shared-with-me-private",
+    "workspace-shared-with-me-unlisted",
+];
 
 pub fn is_openai_curated_marketplace_name(marketplace_name: &str) -> bool {
     marketplace_name == OPENAI_CURATED_MARKETPLACE_NAME
@@ -61,6 +64,7 @@ pub use artifact_operation::recognize_artifact_operation;
 pub use catalog::PluginCatalog;
 pub use catalog::PluginCatalogEntry;
 pub use catalog::PluginSourceLocation;
+pub use catalog::is_valid_remote_plugin_id;
 pub use catalog::merge_catalogs;
 pub use codex_core_plugin_common::PluginIdentity;
 pub use command_migration::CommandDescriptionMode;
@@ -81,7 +85,6 @@ pub use manager::ConfiguredMarketplace;
 pub use manager::ConfiguredMarketplaceListOutcome;
 pub use manager::ConfiguredMarketplacePlugin;
 pub use manager::EffectivePluginsChange;
-pub use manager::InstalledPluginSyncSource;
 pub use manager::PluginDetail;
 pub use manager::PluginDetailsUnavailableReason;
 pub use manager::PluginInstallError;
@@ -95,17 +98,10 @@ pub use manager::PluginReadRequest;
 pub use manager::PluginUninstallError;
 pub use manager::PluginsConfigInput;
 pub use manager::PluginsManager;
-pub use manager::RemotePluginInstallOutcome;
-pub use manager::RemotePluginInstallRequest;
-pub use manager::RemotePluginOperationError;
-pub use manager::RemotePluginOperationErrorKind;
-pub use manager::RemotePluginUninstallOutcome;
 pub use marketplace_policy::allowed_configured_marketplace_names;
 pub use marketplace_upgrade::ConfigLayerReload;
 pub use marketplace_upgrade::ConfiguredMarketplaceUpgradeError as PluginMarketplaceUpgradeError;
 pub use marketplace_upgrade::ConfiguredMarketplaceUpgradeOutcome as PluginMarketplaceUpgradeOutcome;
-pub use plugin_measurement_references::PluginMeasurementReference;
-pub use plugin_measurement_references::RemotePluginMeasurementCache;
 pub use plugin_metrics::PluginMeasurementDefinition;
 pub use plugin_metrics::PluginMetricsOperation;
 pub use plugin_metrics::ResolvedPluginMetricsOperation;
@@ -118,9 +114,7 @@ pub use provider::PluginProvider;
 pub use provider::PluginProviderError;
 pub use provider::PluginProviderFuture;
 pub use provider::PluginProviderResult;
-pub use remote_metadata::remote_catalog_metadata_eq;
 pub use script_attribution::PluginCommandAttribution;
-pub use script_attribution::PluginMeasurementTarget;
 pub use script_attribution::TrustedPluginRoots;
 pub use script_attribution::command_script_arguments;
 

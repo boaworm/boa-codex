@@ -1,3 +1,4 @@
+mod common;
 #[path = "common/relay.rs"]
 mod relay_support;
 

@@ -539,41 +539,6 @@ client_request_definitions! {
         response: v2::ServerDiagnosticsResponse,
     },
 
-    #[experimental("userVerification/status")]
-    UserVerificationStatus => "userVerification/status" {
-        params: v2::UserVerificationStatusParams,
-        serialization: None,
-        response: v2::UserVerificationStatusResponse,
-    },
-
-    #[experimental("userVerification/enroll")]
-    UserVerificationEnroll => "userVerification/enroll" {
-        params: v2::UserVerificationEnrollParams,
-        serialization: None,
-        response: v2::UserVerificationEnrollResponse,
-    },
-
-    #[experimental("userVerification/delete")]
-    UserVerificationDelete => "userVerification/delete" {
-        params: v2::UserVerificationDeleteParams,
-        serialization: None,
-        response: v2::UserVerificationDeleteResponse,
-    },
-
-    #[experimental("userVerification/verify")]
-    UserVerificationVerify => "userVerification/verify" {
-        params: v2::UserVerificationVerifyParams,
-        serialization: None,
-        response: v2::UserVerificationVerifyResponse,
-    },
-
-    #[experimental("userVerification/cancel")]
-    UserVerificationCancel => "userVerification/cancel" {
-        params: v2::UserVerificationCancelParams,
-        serialization: None,
-        response: v2::UserVerificationCancelResponse,
-    },
-
     /// NEW APIs
     // Thread lifecycle
     // Uses `inspect_params` because only some fields are experimental.
@@ -1021,45 +986,10 @@ client_request_definitions! {
         serialization: None,
         response: v2::PluginInstalledResponse,
     },
-    PluginReconcile => "plugin/reconcile" {
-        params: v2::PluginReconcileParams,
-        serialization: None,
-        response: v2::PluginReconcileResponse,
-    },
     PluginRead => "plugin/read" {
         params: v2::PluginReadParams,
         serialization: None,
         response: v2::PluginReadResponse,
-    },
-    PluginSkillRead => "plugin/skill/read" {
-        params: v2::PluginSkillReadParams,
-        serialization: global("config"),
-        response: v2::PluginSkillReadResponse,
-    },
-    PluginShareSave => "plugin/share/save" {
-        params: v2::PluginShareSaveParams,
-        serialization: global("config"),
-        response: v2::PluginShareSaveResponse,
-    },
-    PluginShareUpdateTargets => "plugin/share/updateTargets" {
-        params: v2::PluginShareUpdateTargetsParams,
-        serialization: global("config"),
-        response: v2::PluginShareUpdateTargetsResponse,
-    },
-    PluginShareList => "plugin/share/list" {
-        params: v2::PluginShareListParams,
-        serialization: global("config"),
-        response: v2::PluginShareListResponse,
-    },
-    PluginShareCheckout => "plugin/share/checkout" {
-        params: v2::PluginShareCheckoutParams,
-        serialization: global("config"),
-        response: v2::PluginShareCheckoutResponse,
-    },
-    PluginShareDelete => "plugin/share/delete" {
-        params: v2::PluginShareDeleteParams,
-        serialization: global("config"),
-        response: v2::PluginShareDeleteResponse,
     },
     AppsRead => "app/read" {
         params: v2::AppsReadParams,
@@ -2424,7 +2354,6 @@ mod tests {
             request_id: request_id(),
             params: v2::PluginInstallParams {
                 marketplace_path: Some(absolute_path("/tmp/marketplace")),
-                remote_marketplace_name: None,
                 install_attempt_id: None,
                 plugin_name: "plugin-a".to_string(),
             },
@@ -2480,7 +2409,6 @@ mod tests {
             request_id: request_id(),
             params: v2::PluginReadParams {
                 marketplace_path: Some(absolute_path("/tmp/marketplace")),
-                remote_marketplace_name: None,
                 plugin_name: "plugin-a".to_string(),
             },
         };
@@ -3234,8 +3162,6 @@ mod tests {
                     agent_role: None,
                     git_info: None,
                     name: None,
-                    daybreak_enabled: None,
-                    daybreak_program_propagation_enrolled: None,
                     turns: Vec::new(),
                 },
                 model: "gpt-5".to_string(),
@@ -3298,8 +3224,6 @@ mod tests {
                         "agentRole": null,
                         "gitInfo": null,
                         "name": null,
-                        "daybreakEnabled": null,
-                        "daybreakProgramPropagationEnrolled": null,
                         "turns": []
                     },
                     "model": "gpt-5",
@@ -4255,6 +4179,7 @@ mod tests {
             command: Some("cat file".to_string()),
             cwd: None,
             command_actions: None,
+            permission_origins: None,
             additional_permissions: Some(v2::AdditionalPermissionProfile {
                 network: None,
                 file_system: Some(v2::AdditionalFileSystemPermissions {

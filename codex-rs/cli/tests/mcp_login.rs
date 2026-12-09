@@ -1,5 +1,7 @@
 //! Exercises terminal OAuth pasteback and its shared callback validation through the CLI.
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::process::Output;
 use std::process::Stdio;
@@ -45,6 +47,7 @@ impl Fixture {
     async fn with_scopes(client_secret: Option<&'static str>, scopes: &[&str]) -> Result<Self> {
         let server = MockServer::start().await;
         let home = TempDir::new()?;
+        common::write_boa_config(home.path())?;
         let issuer = format!("{}/mcp", server.uri());
         let saved_client_secret = client_secret
             .map(|secret| format!("client_secret = \"{secret}\"\n"))

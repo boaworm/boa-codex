@@ -96,13 +96,11 @@ async fn concurrent_plugin_loads_preserve_mcp_precedence_and_hook_warnings() {
     let store = PluginStore::new(temp_dir.path().to_path_buf());
     let config: ConfigToml = stack.effective_config().try_into().expect("plugin config");
     let skill_config_rules = skill_config_rules_from_stack(&stack);
-    let remote_plugin_id_resolver = RemotePluginIdResolver::default();
     let skill_root_loader = test_skill_root_loader();
     let scope = PluginLoadScope::AllCapabilities {
         restriction_product: Some(Product::Codex),
         skill_config_rules: &skill_config_rules,
         plugin_skill_snapshots: None,
-        remote_plugin_id_resolver: &remote_plugin_id_resolver,
         skill_root_loader: skill_root_loader.as_ref(),
     };
     let mut expected = Vec::new();
@@ -126,11 +124,9 @@ async fn concurrent_plugin_loads_preserve_mcp_precedence_and_hook_warnings() {
     let loaded = load_plugins_from_layer_stack(
         &stack,
         &config.plugins,
-        RemoteInstalledPluginsSnapshot::default(),
         &store,
         /*plugin_skill_snapshots*/ None,
         Some(Product::Codex),
-        /*remote_global_catalog_active*/ false,
         &overlap_loader,
     )
     .await;
@@ -170,11 +166,7 @@ async fn agent_plugin_overlay_apps_are_not_runtime_active() {
         r#"{"apps":{"example":{"id":"connector_example"}}}"#,
     );
 
-    assert!(
-        load_plugin_apps(&plugin_root, &PluginId::parse("plugin@test").unwrap())
-            .await
-            .is_empty()
-    );
+    assert!(load_plugin_apps(&plugin_root).await.is_empty());
 }
 
 #[tokio::test]
@@ -210,7 +202,6 @@ async fn agent_plugin_codex_mcp_overlay_only_forwards_matching_stdio_server_env_
 
     let mut expected = load_plugin_mcp_servers(
         &plugin_root,
-        &PluginId::parse("plugin@test").unwrap(),
         /*auth_mode*/ None,
     )
     .await;
@@ -247,7 +238,6 @@ async fn agent_plugin_codex_mcp_overlay_only_forwards_matching_stdio_server_env_
     assert_eq!(
         load_plugin_mcp_servers(
             &plugin_root,
-            &PluginId::parse("plugin@test").unwrap(),
             /*auth_mode*/ None
         )
         .await,
@@ -278,7 +268,6 @@ async fn agent_plugin_codex_mcp_overlay_supports_inline_legacy_servers_without_p
 
     let mut expected = load_plugin_mcp_servers(
         &plugin_root,
-        &PluginId::parse("plugin@test").unwrap(),
         /*auth_mode*/ None,
     )
     .await;
@@ -304,7 +293,6 @@ async fn agent_plugin_codex_mcp_overlay_supports_inline_legacy_servers_without_p
     assert_eq!(
         load_plugin_mcp_servers(
             &plugin_root,
-            &PluginId::parse("plugin@test").unwrap(),
             /*auth_mode*/ None
         )
         .await,
@@ -433,11 +421,9 @@ async fn installed_agent_plugin_uses_isolated_data_root_for_stdio_mcp() {
             .try_into::<codex_config::config_toml::ConfigToml>()
             .unwrap()
             .plugins,
-        RemoteInstalledPluginsSnapshot::default(),
         &store,
         /*plugin_skill_snapshots*/ None,
         Some(Product::Codex),
-        /*remote_global_catalog_active*/ false,
         test_skill_root_loader().as_ref(),
     )
     .await;
@@ -592,14 +578,12 @@ async fn legacy_ema_policy_disables_installed_and_selected_plugin_servers() {
         let policy = &config.plugins.plugins["plugin@market"].mcp_servers;
         let installed = load_plugin_mcp_servers_with_policy(
             &plugin_root,
-            &PluginId::parse("plugin@test").unwrap(),
             /*auth_mode*/ None,
             Some(policy),
         )
         .await;
         let mut selected = load_plugin_mcp_servers(
             &plugin_root,
-            &PluginId::parse("plugin@test").unwrap(),
             /*auth_mode*/ None,
         )
         .await;
@@ -715,11 +699,9 @@ enabled = true
             .try_into::<codex_config::config_toml::ConfigToml>()
             .unwrap()
             .plugins,
-        RemoteInstalledPluginsSnapshot::default(),
         &store,
         /*plugin_skill_snapshots*/ None,
         Some(Product::Codex),
-        /*remote_global_catalog_active*/ false,
         test_skill_root_loader().as_ref(),
     )
     .await;
@@ -730,9 +712,7 @@ enabled = true
             .try_into::<codex_config::config_toml::ConfigToml>()
             .unwrap()
             .plugins,
-        HashMap::new(),
         &store,
-        /*remote_global_catalog_active*/ false,
         PluginLoadScope::HooksOnly,
     )
     .await;
@@ -772,32 +752,26 @@ enabled = true
     assert!(hooks_only_valid.mcp_servers.is_empty());
     assert!(hooks_only_valid.apps.is_empty());
 
-    for (policy, active, extra_plugins) in [
+    for (policy, active) in [
         (
             "[plugins._default]\nenabled = false\n[plugins.\"valid@test\"]\nenabled = true",
             true,
-            // Typed policy must also veto enabled entries from the original source map.
-            configured_plugins_from_stack(&stack, temp_dir.path()),
         ),
         (
             "[plugins.\"valid@test\".mcp_servers.example]\nenabled = true",
             true,
-            HashMap::new(),
         ),
         (
             "[plugins._default]\nenabled = false\n[plugins.\"valid@test\".mcp_servers.example]\ndefault_tools_approval_mode = 'approve'",
             false,
-            HashMap::new(),
         ),
         (
             "[plugins.\"valid@test\"]\nremote_plugin_id = 'remote-plugin-123'\nrelease_id = 'plugin-release-123'\nauto_provision = true",
             true,
-            HashMap::new(),
         ),
         (
             "[plugins._default]\nenabled = false\n[plugins.\"valid@test\"]\nremote_plugin_id = 'remote-plugin-123'\nrelease_id = 'plugin-release-123'\nauto_provision = true",
             false,
-            HashMap::new(),
         ),
     ] {
         let stack = ConfigLayerStack::default()
@@ -814,11 +788,9 @@ enabled = true
         let plugins = load_plugins_from_layer_stack(
             &stack,
             &policy,
-            RemoteInstalledPluginsSnapshot::default(),
             &store,
             /*plugin_skill_snapshots*/ None,
             Some(Product::Codex),
-            /*remote_global_catalog_active*/ false,
             test_skill_root_loader().as_ref(),
         )
         .await;
@@ -835,10 +807,8 @@ enabled = true
         let hooks = load_plugin_hooks_from_layer_stack(
             &stack,
             &policy,
-            extra_plugins,
             &store,
             TargetCuratedMarketplace::OpenAi,
-            /*remote_global_catalog_active*/ false,
         )
         .await;
         assert_eq!(

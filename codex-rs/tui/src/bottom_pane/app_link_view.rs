@@ -1400,13 +1400,6 @@ mod tests {
 
         view.handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         match rx.try_recv() {
-            Ok(AppEvent::RefreshConnectors { force_refetch }) => {
-                assert!(force_refetch);
-            }
-            Ok(other) => panic!("unexpected app event: {other:?}"),
-            Err(err) => panic!("missing app event: {err}"),
-        }
-        match rx.try_recv() {
             Ok(AppEvent::SubmitThreadOp { thread_id, op }) => {
                 assert_eq!(thread_id, suggestion_target().thread_id);
                 assert_eq!(

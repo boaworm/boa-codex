@@ -418,7 +418,7 @@ async fn managed_browser_import_denial_survives_user_and_session_config() {
     let allow = "[in_app_browser]\nallow_external_browser_settings_import = true";
     let deny = "[in_app_browser]\nallow_external_browser_settings_import = false";
     let requirements_path = tmp.path().join("requirements.toml");
-    std::fs::write(&requirements_path, allow).expect("write system requirements");
+    std::fs::write(&requirements_path, deny).expect("write system requirements");
     std::fs::write(tmp.path().join(CONFIG_TOML_FILE), allow).expect("write user config");
     let mut loader_overrides = LoaderOverrides::without_managed_config_for_tests();
     loader_overrides.system_requirements_path = Some(requirements_path);
@@ -434,10 +434,6 @@ async fn managed_browser_import_denial_survives_user_and_session_config() {
         ConfigLoadOptions {
             loader_overrides,
             strict_config: false,
-            cloud_config_bundle:
-                crate::test_support::CloudConfigBundleFixture::enterprise_requirement(deny)
-                    .add_enterprise_requirement("[in_app_browser]")
-                    .into_loader(),
         },
         &crate::NoopThreadConfigLoader,
     )
@@ -1345,15 +1341,12 @@ async fn guardian_refresh_validates_fallback_after_merging_retained_layers() {
     let mut stack = ConfigLayerStack::new(
         vec![
             ConfigLayerEntry::new(
-                ConfigLayerSource::EnterpriseManaged {
-                    id: "workspace".into(),
-                    name: "Workspace".into(),
-                },
-                toml::from_str("[auto_review]\npolicy = 'old policy'").unwrap(),
-            ),
-            ConfigLayerEntry::new(
                 ConfigLayerSource::SessionFlags,
                 toml::from_str("model = 'session-model'").unwrap(),
+            ),
+            ConfigLayerEntry::new(
+                ConfigLayerSource::LegacyManagedConfigTomlFromMdm,
+                toml::from_str("[auto_review]\npolicy = 'old policy'").unwrap(),
             ),
         ],
         ConfigRequirements {
@@ -1371,24 +1364,18 @@ async fn guardian_refresh_validates_fallback_after_merging_retained_layers() {
     .unwrap();
     let home = tempdir().unwrap();
     let path = home.path().join("managed.toml");
-    std::fs::write(&path, "sandbox_mode = 'invalid'").unwrap();
-    let overrides = LoaderOverrides::with_managed_config_path_for_tests(path);
-    let load = |cloud_config_bundle, revision| {
-        load_guardian_policy_snapshot(
-            &TestFileSystem,
-            home.path(),
-            &overrides,
-            cloud_config_bundle,
-            revision,
-        )
+    let requirements_path = home.path().join("requirements.toml");
+    std::fs::write(&path, "sandbox_mode = 'invalid'\nauto_review = 1").unwrap();
+    std::fs::write(
+        &requirements_path,
+        "allowed_approvals_reviewers = ['auto_review']",
+    )
+    .unwrap();
+    let overrides = LoaderOverrides::with_managed_config_path_for_tests(path.clone());
+    let load = |revision| {
+        load_guardian_policy_snapshot(&TestFileSystem, home.path(), &overrides, revision)
     };
-    let bundle =
-        crate::test_support::CloudConfigBundleFixture::enterprise_config("model = 'irrelevant'")
-            .add_enterprise_config("auto_review = 1")
-            .add_enterprise_config("auto_review.policy = 'lower priority'")
-            .add_enterprise_requirement("allowed_approvals_reviewers = ['auto_review']")
-            .into_loader();
-    let snapshot = load(&bundle, /*revision*/ 1).await.unwrap();
+    let snapshot = load(/*revision*/ 1).await.unwrap();
     let before = stack.effective_config();
     let mut retained = stack.clone();
     stack.apply_guardian_policy(&snapshot);
@@ -1411,6 +1398,16 @@ async fn guardian_refresh_validates_fallback_after_merging_retained_layers() {
     );
     assert!(stack.guardian_config().is_err());
 
+    // Removing the managed fallback must not revive the old managed fallback.
+    std::fs::write(&path, "sandbox_mode = 'invalid'").unwrap();
+    std::fs::remove_file(&requirements_path).unwrap();
+    let removed = load(snapshot.revision + 1).await.unwrap();
+    stack.apply_guardian_policy(&removed);
+    assert_eq!(
+        stack.guardian_config().unwrap(),
+        crate::config_toml::AutoReviewToml::default()
+    );
+
     let local = stack
         .clone()
         .with_session_config(toml::from_str("auto_review.policy = 'local'").unwrap())
@@ -1421,17 +1418,5 @@ async fn guardian_refresh_validates_fallback_after_merging_retained_layers() {
             policy: Some("local".to_owned()),
             ..Default::default()
         }
-    );
-    // Removing the workspace bundle must not revive its old managed fallback.
-    let removed = load(
-        &crate::CloudConfigBundleLoader::default(),
-        snapshot.revision + 1,
-    )
-    .await
-    .unwrap();
-    stack.apply_guardian_policy(&removed);
-    assert_eq!(
-        stack.guardian_config().unwrap(),
-        crate::config_toml::AutoReviewToml::default()
     );
 }

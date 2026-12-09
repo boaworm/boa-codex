@@ -68,19 +68,16 @@ const BACKGROUND_PAGINATED_ROLLOUT_MIGRATION_FEATURE: &str =
     "background_paginated_rollout_migration";
 
 const SUPPORTED_EXPERIMENTAL_FEATURE_ENABLEMENT: &[&str] = &[
-    "api_key_cyber_access_programs",
     "api_key_model_discovery",
     "auth_elicitation",
     BACKGROUND_PAGINATED_ROLLOUT_MIGRATION_FEATURE,
     "codex_apps_mcp_2026_07_28",
-    "daybreak_program_propagation",
     "mcp_2026_07_28",
     "mcp_connection_sharing",
     "mcp_lazy_stdio_startup",
     "mcp_shared_repl_cwd",
     "memories",
     "mentions_v2",
-    "remote_plugin",
     "windows_sandbox_service",
 ];
 
@@ -1022,7 +1019,6 @@ mod tests {
     use codex_config::BrowserUseAccessApprovalLifetimeToml;
     use codex_config::BrowserUseOriginPolicyToml;
     use codex_config::BrowserUseRequirementsToml;
-    use codex_config::CloudConfigBundleLoader;
     use codex_config::ComputerUseMacosRequirementsToml;
     use codex_config::ComputerUseRequirementsToml;
     use codex_config::ComputerUseWindowsExeRequirementToml;
@@ -1072,7 +1068,6 @@ client_id = "mcp-client"
             home.path().to_path_buf(),
             Vec::new(),
             LoaderOverrides::with_managed_config_path_for_tests(managed_config_path),
-            CloudConfigBundleLoader::default(),
         );
         let initial = config_manager
             .load_latest_config(Some(home.path().to_path_buf()))

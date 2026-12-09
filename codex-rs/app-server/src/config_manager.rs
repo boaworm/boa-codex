@@ -1,6 +1,5 @@
 use codex_app_server_protocol::ModelProviderError;
 use codex_arg0::Arg0DispatchPaths;
-use codex_config::CloudConfigBundleLoader;
 use codex_config::ConfigLayerStack;
 use codex_config::LoaderOverrides;
 use codex_config::ThreadConfigLoader;
@@ -13,7 +12,6 @@ use codex_core::config::ConfigOverrides;
 use codex_core::config::McpLaunchCwds;
 use codex_exec_server::LOCAL_FS;
 use codex_features::feature_for_key;
-use codex_login::AuthManager;
 use codex_login::default_client::set_default_client_residency_requirement;
 use codex_model_provider_info::built_in_model_providers;
 use codex_utils_absolute_path::AbsolutePathBuf;
@@ -43,7 +41,6 @@ pub(crate) struct ConfigManager {
     runtime_feature_enablement: Arc<RwLock<BTreeMap<String, bool>>>,
     loader_overrides: LoaderOverrides,
     strict_config: bool,
-    cloud_config_bundle: Arc<RwLock<CloudConfigBundleLoader>>,
     arg0_paths: Arg0DispatchPaths,
     mcp_launch_cwds: Arc<McpLaunchCwds>,
     thread_config_loader: Arc<dyn ThreadConfigLoader>,
@@ -67,15 +64,14 @@ pub(crate) struct StartupConfig {
     pub(crate) used_defaults: bool,
 }
 
-/// Local auth authority and the cloud-backed configuration loaded with it.
+/// Startup configuration loaded with local policy, and the configuration loaded after it.
 pub(crate) struct CloudStartupConfig {
     pub(crate) bootstrap: Config,
     pub(crate) config: std::io::Result<Config>,
 }
 
-/// Configuration and policy must finish loading against the same account and cloud snapshot.
+/// Configuration and policy must finish loading against the same policy snapshot.
 pub(crate) struct ApplicationPolicyLoad {
-    cloud_config: CloudConfigBundleLoader,
     snapshot: Arc<ApplicationPolicySnapshot>,
 }
 
@@ -83,7 +79,6 @@ pub(crate) struct ApplicationPolicyLoad {
 struct ApplicationPolicySnapshot {
     revision: codex_http_client::NetworkPolicyRevision,
     policy: codex_http_client::DestinationPolicy,
-    cloud: Option<codex_config::CloudConfigBundle>,
 }
 
 impl ConfigManager {
@@ -92,7 +87,6 @@ impl ConfigManager {
         cli_overrides: Vec<(String, TomlValue)>,
         loader_overrides: LoaderOverrides,
         strict_config: bool,
-        cloud_config_bundle: CloudConfigBundleLoader,
         arg0_paths: Arg0DispatchPaths,
         thread_config_loader: Arc<dyn ThreadConfigLoader>,
     ) -> Self {
@@ -103,7 +97,6 @@ impl ConfigManager {
             runtime_feature_enablement: Arc::new(RwLock::new(BTreeMap::new())),
             loader_overrides,
             strict_config,
-            cloud_config_bundle: Arc::new(RwLock::new(cloud_config_bundle)),
             arg0_paths,
             mcp_launch_cwds: Arc::default(),
             thread_config_loader,
@@ -177,13 +170,6 @@ impl ConfigManager {
             .unwrap_or_default()
     }
 
-    pub(crate) fn current_managed_config_loader(&self) -> CloudConfigBundleLoader {
-        self.cloud_config_bundle
-            .read()
-            .map(|guard| guard.clone())
-            .unwrap_or_default()
-    }
-
     pub(crate) fn extend_runtime_feature_enablement<I>(&self, enablement: I) -> Result<(), ()>
     where
         I: IntoIterator<Item = (String, bool)>,
@@ -192,31 +178,6 @@ impl ConfigManager {
             self.runtime_feature_enablement.write().map_err(|_| ())?;
         runtime_feature_enablement.extend(enablement);
         Ok(())
-    }
-
-    pub(crate) async fn update_managed_config_loader(
-        &self,
-        _auth_manager: Arc<AuthManager>,
-        _config: &Config,
-    ) {
-        // Keep config-server settings and their refresh worker when only
-        // ChatGPT/API-key credentials change.
-        if self
-            .current_managed_config_loader()
-            .config_server()
-            .is_some()
-        {
-            self.revoke_mcp_ema();
-            return;
-        }
-        let loader = CloudConfigBundleLoader::default();
-        if let Ok(mut guard) = self.cloud_config_bundle.write() {
-            guard.retire_ema_policy();
-            *guard = loader;
-        } else {
-            warn!("failed to update cloud config bundle loader");
-        }
-        self.revoke_mcp_ema();
     }
 
     pub(crate) async fn sync_default_client_residency_requirement(&self) {
@@ -258,7 +219,6 @@ impl ConfigManager {
             .loader_overrides(self.loader_overrides.clone())
             .strict_config(self.strict_config)
             .fallback_cwd(Some(self.codex_home.clone()))
-            .cloud_config_bundle(policy_load.cloud_config.clone())
             .thread_config_loader(Arc::clone(&self.thread_config_loader))
             .without_project_context()
             .build()
@@ -313,7 +273,6 @@ impl ConfigManager {
             codex_config::ConfigLoadOptions {
                 loader_overrides: self.loader_overrides.clone(),
                 strict_config: self.strict_config,
-                cloud_config_bundle: policy_load.cloud_config.clone(),
             },
         )
         .await?;
@@ -348,23 +307,19 @@ impl ConfigManager {
         Ok(())
     }
 
-    /// Load local policy before auth, then fetch the account's cloud configuration.
+    /// Load local policy, then the latest configuration.
     /// Callers choose their error/recovery policy before initializing any runtimes.
     pub(crate) async fn load_managed_startup_config(
         &self,
         cwd: Option<PathBuf>,
     ) -> std::io::Result<CloudStartupConfig> {
         let bootstrap = self.load_startup_config(cwd.clone()).await?.config;
-        let auth =
-            AuthManager::shared_from_config(&bootstrap, /*enable_codex_api_key_env*/ false)
-                .await
-                .map_err(std::io::Error::other)?;
-        self.update_managed_config_loader(auth, &bootstrap).await;
+        self.revoke_mcp_ema();
         let config = self.load_latest_config(cwd).await;
         Ok(CloudStartupConfig { bootstrap, config })
     }
 
-    /// Installs local policy before cloud access; failed policy loads block traffic while
+    /// Installs local policy first; failed policy loads block traffic while
     /// non-strict startup remains available for configuration repair.
     pub(crate) async fn load_startup_config(
         &self,
@@ -403,7 +358,6 @@ impl ConfigManager {
             .cli_overrides(self.current_cli_overrides())
             .loader_overrides(loader_overrides)
             .fallback_cwd(Some(self.codex_home.clone()))
-            .cloud_config_bundle(CloudConfigBundleLoader::default())
             .build()
             .await?;
         self.apply_network_policy(&mut config);
@@ -478,14 +432,15 @@ impl ConfigManager {
             typesafe_overrides,
             cwd,
             |config, _overrides, layers| {
+                let default_provider = codex_model_provider_info::default_local_provider_id();
                 // Local patch (M1.10 item 6): the third `"openai"` fallback. Nothing was
                 // requested and nothing is saved, so there is no route to validate; the
-                // first boa-config.json endpoint stands in for the removed built-in default.
+                // first configured endpoint stands in for the removed built-in default.
                 let Some(requested_provider) = requested_provider
                     .as_deref()
                     .or(saved_provider)
                     .or(config.model_provider.as_deref())
-                    .or_else(|| codex_model_provider_info::default_local_provider_id())
+                    .or(default_provider.as_deref())
                 else {
                     return Ok(());
                 };
@@ -505,8 +460,7 @@ impl ConfigManager {
                             },
                         ));
                     }
-                    // Local patch (M1.10 item 6): the built-in set is the boa-config.json
-                    // endpoints; a retired built-in id is rejected by config validation.
+                    // Local patch (M1.10 item 6): there are no built-in providers; a retired built-in id is rejected by config validation.
                     if !config.model_providers.contains_key(provider)
                         && !built_in_model_providers().contains_key(provider)
                     {
@@ -627,7 +581,6 @@ impl ConfigManager {
             .strict_config(self.strict_config)
             .harness_overrides(typesafe_overrides)
             .fallback_cwd(fallback_cwd)
-            .cloud_config_bundle(policy_load.cloud_config.clone())
             .thread_config_loader(Arc::clone(&self.thread_config_loader))
             .build_with_validation(validate)
             .await;
@@ -662,7 +615,6 @@ impl ConfigManager {
             codex_config::ConfigLoadOptions {
                 loader_overrides: self.loader_overrides().clone(),
                 strict_config: self.strict_config,
-                cloud_config_bundle: policy_load.cloud_config.clone(),
             },
             self.thread_config_loader.as_ref(),
         )
@@ -710,14 +662,12 @@ impl ConfigManager {
         codex_home: PathBuf,
         cli_overrides: Vec<(String, TomlValue)>,
         loader_overrides: LoaderOverrides,
-        cloud_config_bundle: CloudConfigBundleLoader,
     ) -> Self {
         Self::new(
             codex_home,
             cli_overrides,
             loader_overrides,
             /*strict_config*/ false,
-            cloud_config_bundle,
             Arg0DispatchPaths::default(),
             Arc::new(codex_config::NoopThreadConfigLoader),
         )
@@ -729,7 +679,6 @@ impl ConfigManager {
             codex_home,
             Vec::new(),
             LoaderOverrides::without_managed_config_for_tests(),
-            CloudConfigBundleLoader::default(),
         )
     }
 }
@@ -745,7 +694,6 @@ impl GuardianPolicyLoader for ConfigManager {
                 LOCAL_FS.as_ref(),
                 &self.codex_home,
                 &self.loader_overrides,
-                &policy_load.cloud_config,
                 revision,
             )
             .await?;

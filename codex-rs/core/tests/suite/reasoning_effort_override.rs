@@ -1,6 +1,5 @@
 //! Trusted reasoning-effort updates follow surviving history and the next turn's selected settings.
 
-use codex_config::test_support::CloudConfigBundleFixture;
 use codex_core::ForkSnapshot;
 use codex_core::RecoverTurnRequest;
 use codex_core::RequestCountry;
@@ -328,11 +327,7 @@ async fn worker_reasoning_overrides_follow_effective_client_policy(
         );
     }
     let mut test = override_builder()
-        .with_cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                "[features]\nreasoning_effort_override = true\n",
-            ),
-        )
+        .with_managed_requirements("[features]\nreasoning_effort_override = true\n")
         .with_config(|config| config.model_provider.supports_websockets = false)
         .build_with_auto_env(&server)
         .await?;
@@ -534,7 +529,6 @@ async fn reasoning_effort_override_recovery_sends_latest_tail_update(
                 },
                 trace: None,
                 prompt_cache_ttl: None,
-                cyber_access_program: None,
             })
             .await?,
         StartIfIdleSubmission::Started {

@@ -101,7 +101,7 @@ pub fn model_info_from_slug(slug: &str) -> ModelInfo {
     fallback_model_info(slug)
 }
 
-/// Metadata for a model served by a local OpenAI-compatible endpoint (`boa-config.json`).
+/// Metadata for a model served by a local OpenAI-compatible endpoint (`[model_providers]`).
 ///
 /// Local patch: the startup probe only learns the served model id and, for vLLM,
 /// `max_model_len`. Every other field keeps the fallback default, so a newly added
@@ -143,7 +143,6 @@ fn fallback_model_info(slug: &str) -> ModelInfo {
         additional_speed_tiers: Vec::new(),
         service_tiers: Vec::new(),
         default_service_tier: None,
-        available_access_programs: None,
         availability_nux: None,
         upgrade: None,
         model_messages: Some(local_model_messages()),

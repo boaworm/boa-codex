@@ -1,7 +1,6 @@
 //! An unloaded worker retains its own permissions when a sibling wakes it.
 
 use super::*;
-use codex_config::test_support::CloudConfigBundleFixture;
 use codex_core::ThreadEvictionOutcome;
 use codex_core::TurnInputRequest;
 use codex_core::config::Config;
@@ -42,7 +41,7 @@ async fn sibling_wake_preserves_worker_permissions(selection: WorkerPermissions)
     let files = tempfile::tempdir()?;
     let instructions = files.path().join("instructions.md");
     std::fs::write(&instructions, "Keep responses brief.")?;
-    let cloud_config = CloudConfigBundleFixture::loader_with_enterprise_config(format!(
+    let system_config = format!(
         r#"
 default_permissions = "startup"
 model_instructions_file = {}
@@ -67,7 +66,7 @@ extends = "startup"
 "blocked.example" = "deny"
 "#,
         serde_json::to_string(&instructions)?,
-    ));
+    );
     // A child's completion can require another sampling request before its sender becomes idle.
     wiremock::Mock::given(wiremock::matchers::method("POST"))
         .and(wiremock::matchers::path("/v1/responses"))
@@ -107,7 +106,7 @@ extends = "startup"
     };
     let mut builder = test_codex()
         .with_extensions(Arc::new(extensions.build()))
-        .with_cloud_config_bundle(cloud_config)
+        .with_system_config(system_config)
         .with_config(configure);
     let initial = builder.build_with_auto_env(&server).await?;
     // Start with the loader's profile, including a memory read grant where supported.

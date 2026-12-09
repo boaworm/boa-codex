@@ -186,8 +186,6 @@ impl ConfiguredHandler {
                 | HookSource::Plugin => false,
                 HookSource::System
                 | HookSource::Mdm
-                | HookSource::CloudRequirements
-                | HookSource::CloudManagedConfig
                 | HookSource::LegacyManagedConfigFile
                 | HookSource::LegacyManagedConfigMdm
                 // Required hooks can have unknown attribution; retain them fail-closed.

@@ -52,6 +52,9 @@ async fn build_tool_call_retains_native_evidence_only_for_reviewed_mav2_tools() 
             let (_, mut turn) = make_session_and_context().await;
             turn.multi_agent_version = codex_protocol::protocol::MultiAgentVersion::V2;
             let config = Arc::make_mut(&mut turn.config);
+            // Native review is limited to the provider id `openai`
+            // (`Config::guardian_native_multi_agent_history_enabled`).
+            config.model_provider_id = codex_model_provider_info::OPENAI_PROVIDER_ID.to_string();
             config.multi_agent_v2.tool_namespace = namespace.map(str::to_owned);
             if review_enabled {
                 config

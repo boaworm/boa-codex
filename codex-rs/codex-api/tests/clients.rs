@@ -369,7 +369,6 @@ async fn responses_client_stream_request_preserves_item_ids() -> Result<()> {
         prompt_cache_options: None,
         text: None,
         client_metadata: None,
-        access_programs: None,
     };
     let expected = serde_json::to_value(&request)?;
 
@@ -427,7 +426,6 @@ async fn responses_client_stream_request_sends_routing_fields_ahead_of_large_inp
         prompt_cache_options: None,
         text: None,
         client_metadata: None,
-        access_programs: None,
     };
     let expected = serde_json::to_value(&request)?;
 
@@ -513,7 +511,6 @@ fn sampling_request(input: Vec<ResponseItem>) -> ResponsesApiRequest {
         prompt_cache_options: None,
         text: None,
         client_metadata: None,
-        access_programs: None,
     }
 }
 
@@ -725,7 +722,6 @@ async fn azure_store_sends_ids_and_headers() -> Result<()> {
         prompt_cache_options: None,
         text: None,
         client_metadata: None,
-        access_programs: None,
     };
 
     let mut extra_headers = HeaderMap::new();

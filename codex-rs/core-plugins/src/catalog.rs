@@ -7,6 +7,14 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 
+/// Accepts the plugin-service identity spelling carried by `PluginIdentity::Remote`.
+pub fn is_valid_remote_plugin_id(plugin_id: &str) -> bool {
+    !plugin_id.is_empty()
+        && plugin_id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' || ch == '~')
+}
+
 /// One source's discovery snapshot; only a complete empty catalog establishes absence.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PluginCatalog {

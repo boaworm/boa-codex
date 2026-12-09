@@ -125,8 +125,7 @@ impl App {
             .codex_home(codex_home.to_path_buf())
             .cli_overrides(self.cli_kv_overrides.clone())
             .harness_overrides(overrides)
-            .loader_overrides(self.loader_overrides.clone())
-            .cloud_config_bundle(self.cloud_config_bundle.clone());
+            .loader_overrides(self.loader_overrides.clone());
         build_config_on_runtime_worker(
             builder,
             base.application_network_policy.clone(),
@@ -148,8 +147,7 @@ impl App {
             .codex_home(self.config.codex_home.to_path_buf())
             .cli_overrides(self.cli_kv_overrides.clone())
             .harness_overrides(overrides)
-            .loader_overrides(self.loader_overrides.clone())
-            .cloud_config_bundle(self.cloud_config_bundle.clone());
+            .loader_overrides(self.loader_overrides.clone());
         build_config_on_runtime_worker(
             builder,
             self.config.application_network_policy.clone(),
@@ -1754,28 +1752,28 @@ mod tests {
         Ok(())
     }
 
-    // Regression coverage for `/new` and `/clear`: cloud requirements
+    // Regression coverage for `/new` and `/clear`: managed requirements
     // must survive the config refresh that runs before thread transitions.
     #[tokio::test]
-    async fn refresh_in_memory_config_from_disk_keeps_cloud_requirements_for_thread_transitions()
+    async fn refresh_in_memory_config_from_disk_keeps_managed_requirements_for_thread_transitions()
     -> Result<()> {
         let mut app = make_test_app().await;
         let codex_home = tempdir()?;
         let required_policy = codex_protocol::protocol::AskForApproval::Never;
-        let cloud_config_bundle =
-            codex_config::test_support::CloudConfigBundleFixture::loader_with_enterprise_requirement(
+        let loader_overrides =
+            codex_config::test_support::loader_overrides_with_system_requirements(
+                codex_home.path(),
                 r#"allowed_approval_policies = ["never"]"#,
             );
 
         let config = ConfigBuilder::default()
             .codex_home(codex_home.path().to_path_buf())
-            .loader_overrides(LoaderOverrides::without_managed_config_for_tests())
-            .cloud_config_bundle(cloud_config_bundle.clone())
+            .loader_overrides(loader_overrides.clone())
             .build()
             .await?;
         app.config = config;
-        app.cloud_config_bundle = cloud_config_bundle;
-        let app_id = "unit_test_cloud_requirements_reload_marker";
+        app.loader_overrides = loader_overrides;
+        let app_id = "unit_test_managed_requirements_reload_marker";
         std::fs::write(
             codex_home.path().join("config.toml"),
             format!(
@@ -1786,7 +1784,7 @@ enabled = false
             ),
         )?;
 
-        let assert_cloud_requirements = |app: &App| {
+        let assert_managed_requirements = |app: &App| {
             let config = &app.config;
             assert_eq!(
                 config
@@ -1799,7 +1797,7 @@ enabled = false
             assert_eq!(config.permissions.approval_policy.value(), required_policy);
         };
 
-        assert_cloud_requirements(&app);
+        assert_managed_requirements(&app);
         assert_eq!(app_enabled_in_effective_config(&app.config, app_id), None);
 
         // This is the fallible reload that the best-effort `/new`, `/clear`,
@@ -1810,7 +1808,7 @@ enabled = false
             app_enabled_in_effective_config(&app.config, app_id),
             Some(false)
         );
-        assert_cloud_requirements(&app);
+        assert_managed_requirements(&app);
         Ok(())
     }
 
@@ -1909,7 +1907,6 @@ enabled = false
                 read_only_history: false,
                 thread_settings_confirmed: true,
                 primary_environment_cwd: None,
-                daybreak_enabled: false,
                 windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
                 thread_id: ThreadId::new(),
                 forked_from_id: None,

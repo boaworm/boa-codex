@@ -1,7 +1,6 @@
 //! Defines the managed review policy boundary and its ordered publication snapshot.
 //! Reviewer permissions, model requirements, and policy text always travel together.
 
-use crate::CloudConfigBundleBinding;
 use crate::ConfigLayerEntry;
 use crate::ConfigLayerSource;
 use crate::ConfigRequirements;
@@ -40,7 +39,6 @@ pub(crate) fn copy_guardian_requirements(
 #[derive(Debug)]
 pub struct GuardianPolicySnapshot {
     pub revision: u64,
-    pub binding: Option<CloudConfigBundleBinding>,
     pub(crate) policy: Box<GuardianPolicy>,
     pub(crate) managed_config: Vec<GuardianFallbackLayer>,
 }
@@ -49,13 +47,11 @@ impl GuardianPolicySnapshot {
     pub(crate) fn from_requirements(
         revision: u64,
         requirements: ConfigRequirementsWithSources,
-        binding: Option<CloudConfigBundleBinding>,
         managed_config: Vec<GuardianFallbackLayer>,
     ) -> std::io::Result<Self> {
         let parsed = ConfigRequirements::try_from(requirements.clone())?;
         Ok(Self {
             revision,
-            binding,
             policy: Box::new(GuardianPolicy {
                 requirements: parsed,
                 requirements_toml: requirements.into_toml(),

@@ -1,6 +1,5 @@
 use anyhow::Context;
 use anyhow::Result;
-use codex_config::test_support::CloudConfigBundleFixture;
 use codex_config::types::ApprovalsReviewer;
 use codex_core::EnvironmentConfig;
 use codex_core::EnvironmentNetworkPolicy;
@@ -70,7 +69,7 @@ use codex_protocol::user_input::UserInput;
 use codex_thread_store::LoadThreadHistoryParams;
 use core_test_support::PathBufExt;
 use core_test_support::PathExt;
-use core_test_support::managed_network_requirements_loader;
+use core_test_support::MANAGED_NETWORK_REQUIREMENTS;
 use core_test_support::responses::ResponseMock;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
@@ -133,11 +132,9 @@ async fn guardian_network_approval_preserves_action_and_outcome_routing(
 
     let server = start_mock_server().await;
     let test = managed_network_unified_exec_builder(&[])?
-        .with_cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(format!(
-                "[{requirements_table}]\nenabled = true\nallow_local_binding = true\n"
-            )),
-        )
+        .with_managed_requirements(format!(
+            "[{requirements_table}]\nenabled = true\nallow_local_binding = true\n"
+        ))
         .build_with_remote_and_local_env(&server)
         .await?;
     assert!(test.config.managed_network_requirements_enabled());
@@ -1162,12 +1159,12 @@ async fn user_network_approval_once_session_and_denial_semantics(
     let server = start_mock_server().await;
     // Keep the test's trace subscriber installed until the queued tool tasks finish.
     let mut queued = NamedTraceEvents::subscribe("codex.network_approval.queued");
-    let requirements = CloudConfigBundleFixture::loader_with_enterprise_requirement(format!(
+    let requirements = format!(
         "[{requirements_table}]\nenabled = true\nallow_local_binding = true\n"
-    ));
+    );
     let matching_calls = ["network-first", "network-second", "network-third"];
     let (test, responses, mut prompts) = start_concurrent_network_requests(
-        managed_network_unified_exec_builder(&[])?.with_cloud_config_bundle(requirements),
+        managed_network_unified_exec_builder(&[])?.with_managed_requirements(requirements),
         &server,
         &[
             (matching_calls[0], 80),
@@ -3482,7 +3479,7 @@ allow_local_binding = true
     let features = features.to_vec();
     Ok(test_codex()
         .with_home(home)
-        .with_cloud_config_bundle(managed_network_requirements_loader())
+        .with_managed_requirements(MANAGED_NETWORK_REQUIREMENTS)
         .with_config(move |config| {
             for feature in &features {
                 config

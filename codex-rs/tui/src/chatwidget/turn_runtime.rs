@@ -404,51 +404,10 @@ impl ChatWidget {
         true
     }
 
-    pub(super) fn cyber_policy_notice(&self) -> crate::daybreak::Notice {
-        let can_enable_daybreak =
-            self.daybreak_account_eligible() && !self.side_conversation_active();
-        crate::daybreak::notice_for_setting(
-            &self.model_catalog.models,
-            self.current_model(),
-            self.daybreak_enabled && can_enable_daybreak,
-            can_enable_daybreak,
-        )
-    }
-
     pub(super) fn on_cyber_policy_error(&mut self) {
-        let notice = self.cyber_policy_notice();
         self.input_queue.submit_pending_steers_after_interrupt = false;
         self.finalize_turn();
-        self.add_to_history(history_cell::new_cyber_policy_error_event(notice));
-        if notice == crate::daybreak::Notice::Disabled
-            && !self.thread_usage.replaying_turn_completion
-            && !self.blocks_direct_input
-            && let Some(thread_id) = self.thread_id
-        {
-            self.bottom_pane.show_selection_view(SelectionViewParams {
-                title: Some("Turn on Daybreak for your next request?".into()),
-                items: vec![
-                    SelectionItem {
-                        name: "Enable Daybreak".into(),
-                        actions: vec![Box::new(move |tx| {
-                            tx.send(AppEvent::PersistDaybreakSelection {
-                                thread_id,
-                                enabled: true,
-                            })
-                        })],
-                        dismiss_on_select: true,
-                        ..Default::default()
-                    },
-                    SelectionItem {
-                        name: "Not now".into(),
-                        dismiss_on_select: true,
-                        ..Default::default()
-                    },
-                ],
-                ..SelectionViewParams::picker()
-            });
-            self.defer_input_until_settings_applied();
-        }
+        self.add_to_history(history_cell::new_cyber_policy_error_event());
         self.request_redraw();
 
         // After an error ends the turn, try sending the next queued input.
@@ -456,7 +415,6 @@ impl ChatWidget {
     }
 
     pub(super) fn on_rate_limit_error(&mut self, error_kind: RateLimitErrorKind, message: String) {
-        self.invalidate_ordinary_usage_recovery();
         // on_error can drain queued input, before the asynchronous recovery read completes.
         self.input_queue.rate_limit_recovery_pending = self.has_chatgpt_account;
         let usage_limit_error = matches!(error_kind, RateLimitErrorKind::UsageLimit);
@@ -475,9 +433,6 @@ impl ChatWidget {
                 kind
             }
         });
-        if self.codex_rate_limit_reached_type != rate_limit_reached_type {
-            self.clear_backend_banner();
-        }
         self.codex_rate_limit_reached_type = rate_limit_reached_type;
         // Keep owner remediation in history even when the optional backend banner is unavailable.
         let (message, nudge) = match rate_limit_reached_type {
@@ -498,9 +453,7 @@ impl ChatWidget {
             Some(RateLimitReachedType::RateLimitReached) | None => (message, None),
         };
         self.on_error(message);
-        if !self.has_applicable_backend_banner()
-            && let Some(credit_type) = nudge
-        {
+        if let Some(credit_type) = nudge {
             self.open_workspace_owner_nudge_prompt(credit_type);
         }
         if self.has_chatgpt_account {

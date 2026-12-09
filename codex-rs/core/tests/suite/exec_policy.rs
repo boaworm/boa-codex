@@ -1,7 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
 use anyhow::Result;
-use codex_config::test_support::CloudConfigBundleFixture;
 use codex_core::EnvironmentConfig;
 use codex_core::TurnInputRequest;
 use codex_core::config::Constrained;
@@ -646,10 +645,10 @@ async fn inherited_policy_allows_remembered_commands_and_enforces_managed_denial
     skip_if_target_windows!(Ok(()), "uses POSIX touch");
     let server = start_mock_server().await;
     let test = test_codex()
-        .with_cloud_config_bundle(CloudConfigBundleFixture::loader_with_enterprise_requirement(
+        .with_managed_requirements(
             r#"[rules]
 prefix_rules = [{ pattern = [{ token = "touch" }, { token = "denied-ma\u0301rker" }], canonical_matching = true, decision = "forbidden" }]"#,
-        ))
+        )
         .build_with_auto_env(&server)
         .await?;
     let mut options = test.start_thread_options().await;
@@ -731,15 +730,13 @@ async fn malformed_custom_rules_preserve_managed_forbidden_prefix() -> Result<()
     );
 
     let mut builder = test_codex()
-        .with_cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                r#"
+        .with_managed_requirements(
+            r#"
 [rules]
 prefix_rules = [
     { pattern = [{ token = "echo" }], decision = "forbidden" },
 ]
 "#,
-            ),
         )
         .with_config(|config| {
             config

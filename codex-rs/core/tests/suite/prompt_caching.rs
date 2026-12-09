@@ -267,12 +267,16 @@ async fn prompt_tools_are_consistent_across_requests(
         .await?;
     wait_for_event(&codex, |ev| matches!(ev, EventMsg::TurnComplete(_))).await;
 
-    let mut expected_tools_names = vec!["exec_command", "write_stdin"];
+    // boa-codex: `terminate_process` is a fork tool (core/src/tools/handlers/shell_spec.rs,
+    // "Local patch (M1.7)") and `request_permissions` is enabled by default
+    // (features/src/lib.rs, `Feature::RequestPermissionsTool`).
+    let mut expected_tools_names = vec!["exec_command", "write_stdin", "terminate_process"];
     if expected_update_plan_enabled {
         expected_tools_names.push("update_plan");
     }
     expected_tools_names.extend([
         "request_user_input",
+        "request_permissions",
         "apply_patch",
         "view_image",
         "tool_search",

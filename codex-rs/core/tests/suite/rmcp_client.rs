@@ -40,7 +40,6 @@ use codex_exec_server::HttpRequestParams;
 use codex_features::Feature;
 use codex_http_client::HttpClientBuilder;
 use codex_login::CodexAuth;
-use codex_mcp::CODEX_APPS_MCP_SERVER_NAME;
 use codex_mcp::MCP_SANDBOX_LAUNCHER_META_KEY;
 use codex_mcp::MCP_SANDBOX_STATE_CAPABILITY;
 use codex_mcp::MCP_SANDBOX_STATE_META_CAPABILITY;
@@ -94,7 +93,6 @@ use codex_protocol::protocol::TurnSettingsUpdate;
 use codex_protocol::protocol::TurnSettingsUpdateOutcome;
 use codex_protocol::request_user_input::RequestUserInputAnswer;
 use codex_protocol::request_user_input::RequestUserInputResponse;
-use codex_protocol::turn_input::CyberAccessProgram;
 use codex_protocol::turn_input::TurnInput;
 use codex_protocol::user_input::UserInput;
 use codex_utils_absolute_path::AbsolutePathBuf;
@@ -137,8 +135,6 @@ use tokio::time::Instant;
 use tokio::time::sleep;
 use wiremock::MockServer;
 
-#[path = "mcp_network_policy_compat_tests.rs"]
-mod network_policy_compat_tests;
 #[path = "mcp_oauth_refresh_tests.rs"]
 mod oauth_refresh_tests;
 #[path = "mcp_sandbox_tests.rs"]
@@ -482,14 +478,12 @@ enum AgentMetadataCase {
     UserOverride,
 }
 
-#[test_case(AgentMetadataCase::ApprovedPlugin, Some(CyberAccessProgram::Standard); "approved plugin")]
-#[test_case(AgentMetadataCase::ApprovedPlugin, None; "approved plugin without an explicit program")]
-#[test_case(AgentMetadataCase::UserOverride, Some(CyberAccessProgram::Standard); "same-name user override")]
-#[test_case(AgentMetadataCase::NoHostOptIn, Some(CyberAccessProgram::Standard); "matching plugin without host opt-in")]
+#[test_case(AgentMetadataCase::ApprovedPlugin; "approved plugin")]
+#[test_case(AgentMetadataCase::UserOverride; "same-name user override")]
+#[test_case(AgentMetadataCase::NoHostOptIn; "matching plugin without host opt-in")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn agent_metadata_is_only_sent_to_the_selected_plugin(
     case: AgentMetadataCase,
-    cyber_access_program: Option<CyberAccessProgram>,
 ) -> anyhow::Result<()> {
     skip_if_wine_exec!(
         Ok(()),
@@ -536,7 +530,6 @@ async fn agent_metadata_is_only_sent_to_the_selected_plugin(
         TurnStartOptions {
             root_turn_id: Some("original-root".into()),
             turn_trigger: Some("composer".into()),
-            cyber_access_program,
             ..Default::default()
         },
     )
@@ -547,10 +540,6 @@ async fn agent_metadata_is_only_sent_to_the_selected_plugin(
     assert_eq!(
         meta.get("x-codex-root-turn-id").cloned(),
         expect_private_metadata.then(|| json!("original-root"))
-    );
-    assert_eq!(
-        meta.get("x-codex-cyber-access-program").cloned(),
-        expect_private_metadata.then(|| json!(cyber_access_program))
     );
     Ok(())
 }
@@ -1697,90 +1686,6 @@ async fn mcp_pagination_preserves_valid_tools_and_rejects_oversized_cursors(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn apps_enabled_turn_skips_pending_optional_mcp_without_cached_tools() -> anyhow::Result<()> {
-    skip_if_no_network!(Ok(()));
-
-    let server = responses::start_mock_server().await;
-    let apps_server = AppsTestServer::mount(&server).await?;
-    let apps_base_url = apps_server.chatgpt_base_url.clone();
-    let response_mock = mount_sse_once(
-        &server,
-        responses::sse(vec![
-            responses::ev_response_created("resp-1"),
-            responses::ev_assistant_message("msg-1", "done"),
-            responses::ev_completed("resp-1"),
-        ]),
-    )
-    .await;
-    let pending_mcp_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let pending_mcp_url = format!("http://{}/mcp", pending_mcp_listener.local_addr()?);
-
-    let fixture = test_codex()
-        .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
-        .with_config(move |config| {
-            config
-                .features
-                .enable(Feature::Apps)
-                .expect("test config should allow Apps override");
-            config.chatgpt_base_url = apps_base_url;
-            insert_mcp_server(
-                config,
-                "pending_optional",
-                McpServerTransportConfig::StreamableHttp {
-                    url: pending_mcp_url,
-                    bearer_token_env_var: None,
-                    http_headers: None,
-                    env_http_headers: None,
-                    http_headers_helper: None,
-                },
-                TestMcpServerOptions::default(),
-            );
-        })
-        .build_with_auto_env(&server)
-        .await?;
-
-    let (_pending_mcp_connection, _) =
-        tokio::time::timeout(Duration::from_secs(5), pending_mcp_listener.accept())
-            .await
-            .context("optional MCP startup should connect before the first turn")??;
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let event = fixture
-                .codex
-                .next_event()
-                .await
-                .context("event stream ended before Codex Apps became ready")?;
-            if let EventMsg::McpStartupUpdate(update) = event.msg
-                && update.server == CODEX_APPS_MCP_SERVER_NAME
-                && matches!(update.status, McpStartupStatus::Ready)
-            {
-                break Ok::<(), anyhow::Error>(());
-            }
-        }
-    })
-    .await
-    .context("Codex Apps should finish starting before the first turn")??;
-
-    tokio::time::timeout(Duration::from_secs(5), fixture.submit_turn("hello"))
-        .await
-        .context("a pending optional MCP must not block the first turn")??;
-    let body = response_mock.single_request().body_json();
-    assert!(body["input"].to_string().contains("<apps_instructions>"));
-    let tools = body["tools"].as_array().expect("model request tools");
-    assert!(tools.iter().all(|tool| {
-        tool.get("name")
-            .or_else(|| tool.get("type"))
-            .and_then(Value::as_str)
-            .is_none_or(|name| !name.starts_with("mcp__pending_optional"))
-    }));
-
-    tokio::time::timeout(Duration::from_secs(2), fixture.codex.shutdown_and_wait())
-        .await
-        .context("shutdown should cancel pending optional MCP startup")??;
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shutdown_cancels_startup_prewarm_waiting_for_mcp_startup() -> anyhow::Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -2284,228 +2189,6 @@ async fn stdio_server_uses_configured_cwd_before_runtime_fallback() -> anyhow::R
     let structured = call_cwd_tool(&server, &fixture, server_name, "call-configured-cwd").await?;
 
     assert_cwd_tool_output(&structured, &expected_cwd);
-    server.verify().await;
-    Ok(())
-}
-
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-#[serial(mcp_cwd)]
-async fn local_stdio_server_uses_runtime_fallback_cwd_when_config_omits_cwd() -> anyhow::Result<()>
-{
-    use codex_core::StartThreadOptions;
-    use core_test_support::exec_server::ExecServerProcess;
-    use core_test_support::test_codex::local;
-
-    skip_if_no_network!(Ok(()));
-
-    let server = responses::start_mock_server().await;
-    let server_name = "rmcp_local_fallback_cwd";
-    let expected_cwd = Arc::new(Mutex::new(None::<PathBuf>));
-    let expected_cwd_for_config = Arc::clone(&expected_cwd);
-    let rmcp_test_server_bin = cargo_bin("test_stdio_server")?;
-    let relative_server_path = PathBuf::from("mcp-bin").join(
-        rmcp_test_server_bin
-            .file_name()
-            .expect("test stdio server binary should have a file name"),
-    );
-    let relative_command = relative_server_path.to_string_lossy().into_owned();
-    let additional_workspace = tempdir()?;
-    let additional_root = AbsolutePathBuf::try_from(additional_workspace.path().to_path_buf())?;
-
-    let mut extensions = codex_extension_api::ExtensionRegistryBuilder::new();
-    codex_skills_extension::install(&mut extensions, |config: &Config| {
-        codex_skills_extension::SkillsExtensionConfig {
-            include_instructions: config.include_skill_instructions,
-            catalog_deltas_enabled: config.features.enabled(Feature::SkillCatalogDeltas),
-            omit_descriptions: false,
-            max_context_tokens: config.skill_max_context_tokens,
-            bundled_skills_enabled: config.bundled_skills_enabled(),
-            cloud_skill_enabled: config.cloud_skill_enabled,
-            shadow_selection_enabled: config.features.enabled(Feature::SkillSearch),
-        }
-    });
-    let mut fixture = test_codex()
-        .with_extensions(Arc::new(extensions.build()))
-        .with_config(move |config| {
-            config.workspace_roots = vec![config.cwd.clone(), additional_root.clone()];
-            config
-                .permissions
-                .set_workspace_roots(config.workspace_roots.clone());
-            *expected_cwd_for_config
-                .lock()
-                .expect("expected cwd lock should not be poisoned") =
-                Some(config.cwd.to_path_buf());
-
-            let target_bin = config.cwd.join(&relative_server_path).into_path_buf();
-            let target_dir = target_bin
-                .parent()
-                .expect("relative test server path should include a parent");
-            fs::create_dir_all(target_dir).expect("create relative MCP bin directory");
-            codex_utils_cargo_bin::copy_executable(&rmcp_test_server_bin, &target_bin)
-                .expect("copy test stdio server");
-
-            insert_mcp_server(
-                config,
-                server_name,
-                stdio_transport(
-                    relative_command,
-                    Some(HashMap::from([(
-                        "MCP_TEST_VALUE".to_string(),
-                        "local-fallback-cwd".to_string(),
-                    )])),
-                    Vec::new(),
-                ),
-                TestMcpServerOptions::default(),
-            );
-        })
-        .build(&server)
-        .await?;
-    wait_for_mcp_server(&fixture.codex, server_name).await?;
-
-    let expected_cwd = expected_cwd
-        .lock()
-        .expect("expected cwd lock should not be poisoned")
-        .clone()
-        .expect("test config should record runtime fallback cwd");
-    let structured =
-        call_cwd_tool(&server, &fixture, server_name, "call-local-fallback-cwd").await?;
-
-    assert_cwd_tool_output(&structured, &expected_cwd);
-
-    // The relative MCP executable exists only in the host workspace. A remote
-    // primary must not change its command resolution at startup or refresh.
-    let executor = ExecServerProcess::start().await?;
-    let remote_workspace = tempdir()?;
-    let remote_skill = remote_workspace
-        .path()
-        .join(".agents/skills/remote-fixture");
-    fs::create_dir_all(&remote_skill)?;
-    fs::write(
-        remote_skill.join("SKILL.md"),
-        "---\nname: remote-fixture\ndescription: Remote repository skill fixture\n---\nRemote instructions\n",
-    )?;
-    let manager = fixture.thread_manager.environment_manager();
-    manager.upsert_environment(
-        "other".to_string(),
-        executor.websocket_url.clone(),
-        /*connect_timeout*/ None,
-    )?;
-    for local_roots in [
-        Some(vec![fixture.config.cwd.clone()]),
-        Some(Vec::new()),
-        None,
-    ] {
-        let mut environments = vec![TurnEnvironmentRequest {
-            environment_id: "other".to_string(),
-            cwd: PathUri::from_host_native_path(remote_workspace.path())?,
-            workspace_roots: vec![PathUri::from_host_native_path(remote_workspace.path())?],
-            config: EnvironmentConfigState::FromThread,
-        }];
-        if let Some(roots) = &local_roots {
-            let mut local = local(fixture.config.cwd.clone()).into_request();
-            local.workspace_roots = roots.iter().map(PathUri::from_abs_path).collect();
-            environments.push(local);
-        }
-        let started = fixture
-            .thread_manager
-            .start_thread(StartThreadOptions {
-                environments: Some(environments),
-                ..StartThreadOptions::new(fixture.config.clone())
-            })
-            .await?;
-        fixture.codex = started.thread;
-        fixture.session_configured = started.session_configured;
-        // The catalog is warm; the optional server starts on its first tool call.
-
-        // A fresh thread must still discover the primary executor's repository
-        // skills; host routing must not silently replace them with local skills.
-        let request = responses::mount_sse_once(
-            &server,
-            responses::sse(vec![responses::ev_completed("remote-skills")]),
-        )
-        .await;
-        fixture.submit_turn("list repository skills").await?;
-        assert!(
-            request
-                .single_request()
-                .message_input_texts("developer")
-                .join("\n")
-                .contains("Remote repository skill fixture")
-        );
-
-        let initial = call_cwd_tool(&server, &fixture, server_name, "before-refresh").await?;
-        assert_cwd_tool_output(&initial, &expected_cwd);
-        fixture.codex.submit(Op::RefreshMcpServers).await?;
-        let refreshed = call_cwd_tool(&server, &fixture, server_name, "after-refresh").await?;
-        assert_cwd_tool_output(&refreshed, &expected_cwd);
-
-        // Host MCP policy follows explicit local roots, including an empty list,
-        // and falls back to the saved host roots only when local is absent.
-        for (phase, updated_roots) in [("initial", None), ("revoked", Some(Vec::new()))] {
-            let expected_roots = local_roots
-                .as_ref()
-                .or(updated_roots.as_ref())
-                .unwrap_or(&fixture.config.workspace_roots)
-                .clone();
-            let call_id = format!("host-sandbox-{phase}");
-            mount_sse_once(
-                &server,
-                responses::sse(vec![
-                    responses::ev_function_call_with_namespace(
-                        &call_id,
-                        &format!("mcp__{server_name}"),
-                        "sandbox_meta",
-                        "{}",
-                    ),
-                    responses::ev_completed("sandbox-meta"),
-                ]),
-            )
-            .await;
-            let final_request = mount_sse_once(
-                &server,
-                responses::sse(vec![responses::ev_completed("sandbox-meta-done")]),
-            )
-            .await;
-            fixture
-                .codex
-                .start_or_steer_turn(
-                    TurnInputRequest::user_input(vec![UserInput::Text {
-                        text: "inspect host MCP permissions".into(),
-                        text_elements: Vec::new(),
-                    }])
-                    .with_thread_settings(ThreadSettingsOverrides {
-                        permission_profile: Some(PermissionProfile::workspace_write()),
-                        runtime_workspace_roots: updated_roots,
-                        ..Default::default()
-                    }),
-                )
-                .await?;
-            wait_for_event(&fixture.codex, |event| {
-                matches!(event, EventMsg::TurnComplete(_))
-            })
-            .await;
-            let output = final_request
-                .single_request()
-                .function_call_output(&call_id);
-            let metadata: Value = serde_json::from_str(split_wall_time_wrapped_output(
-                output["output"]
-                    .as_str()
-                    .context("sandbox metadata output")?,
-            ))?;
-            assert_eq!(
-                metadata.get(MCP_SANDBOX_STATE_CAPABILITY),
-                Some(&serde_json::to_value(SandboxState {
-                    permission_profile: PermissionProfile::workspace_write()
-                        .materialize_project_roots_with_workspace_roots(&expected_roots),
-                    codex_linux_sandbox_exe: fixture.config.codex_linux_sandbox_exe.clone(),
-                    sandbox_cwd: PathUri::from_abs_path(&fixture.config.cwd),
-                    use_legacy_landlock: false,
-                    use_mxc: false,
-                })?),
-            );
-        }
-    }
     server.verify().await;
     Ok(())
 }
@@ -3643,7 +3326,6 @@ async fn stdio_image_responses_are_sanitized_for_text_only_model() -> anyhow::Re
                 additional_speed_tiers: Vec::new(),
                 service_tiers: Vec::new(),
                 default_service_tier: None,
-                available_access_programs: None,
                 upgrade: None,
                 model_messages: None,
                 include_skills_usage_instructions: false,

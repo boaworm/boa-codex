@@ -247,13 +247,23 @@ impl ChatWidget {
     }
 
     pub(crate) fn finish_rate_limit_recovery(&mut self) {
-        if self.waiting_for_luna_reserve() {
-            return;
-        }
         if std::mem::take(&mut self.input_queue.rate_limit_recovery_pending) {
             self.submit_initial_user_message_if_pending();
             self.maybe_send_next_queued_input();
         }
+    }
+
+    /// Carry account usage observed by the previous widget over to its replacement.
+    pub(crate) fn inherit_account_usage_state(&mut self, previous: &mut ChatWidget) {
+        // The task list can use a different local provider from the chat whose quota it inherits.
+        self.inherited_quota_provider = Some(previous.quota_provider_id().to_owned());
+        self.rate_limit_snapshots_by_limit_id =
+            std::mem::take(&mut previous.rate_limit_snapshots_by_limit_id);
+        self.quota_plan = previous.quota_plan.take();
+        self.refresh_billing_plan();
+        self.usage_notice_state = std::mem::take(&mut previous.usage_notice_state);
+        self.codex_rate_limit_reached_type = previous.codex_rate_limit_reached_type;
+        self.codex_spend_control_reached = previous.codex_spend_control_reached;
     }
 
     pub(crate) fn on_rate_limit_snapshot(&mut self, snapshot: Option<RateLimitSnapshot>) {
@@ -279,15 +289,6 @@ impl ChatWidget {
     }
 
     pub(crate) fn on_rolling_rate_limit_snapshot(&mut self, snapshot: RateLimitSnapshot) {
-        if let (Some(previous), Some(current)) = (
-            self.codex_rate_limit_reached_type,
-            snapshot.rate_limit_reached_type,
-        ) && previous != current
-        {
-            // Do not keep a credits CTA when a newer notification requires a different remedy.
-            // An absent aggregate limit type is not a contradiction of model-scoped recovery.
-            self.clear_backend_banner();
-        }
         // Rolling app-server notifications are sparse. Preserve metadata learned from the full read.
         self.on_rate_limit_snapshot_from(Some(snapshot), RateLimitSnapshotSource::RollingUpdate);
     }
@@ -485,12 +486,10 @@ impl ChatWidget {
     }
 
     pub(super) fn maybe_show_pending_rate_limit_prompt(&mut self) {
-        if self.has_applicable_backend_banner()
-            || matches!(
-                self.rate_limit_switch_prompt,
-                RateLimitSwitchPromptState::Recovering { .. }
-            )
-        {
+        if matches!(
+            self.rate_limit_switch_prompt,
+            RateLimitSwitchPromptState::Recovering { .. }
+        ) {
             return;
         }
         if self.rate_limit_switch_prompt_hidden()

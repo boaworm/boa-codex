@@ -30,7 +30,6 @@ use codex_app_server_protocol::InitializeParams;
 use codex_app_server_protocol::McpResourceContent;
 use codex_app_server_protocol::McpResourceReadParams;
 use codex_app_server_protocol::McpResourceReadResponse;
-use codex_app_server_protocol::McpResourceReadTarget;
 use codex_app_server_protocol::McpServerToolCallParams;
 use codex_app_server_protocol::McpServerToolCallResponse;
 use codex_app_server_protocol::ProjectCreateParams;
@@ -61,7 +60,6 @@ use codex_app_server_protocol::TurnStartResponse;
 use codex_app_server_protocol::TurnStatus;
 use codex_app_server_protocol::UserInput;
 use codex_arg0::Arg0DispatchPaths;
-use codex_config::CloudConfigBundleLoader;
 use codex_config::LoaderOverrides;
 use codex_config::ThreadConfigContext;
 use codex_config::ThreadConfigLoader;
@@ -123,8 +121,6 @@ use tokio::time::timeout;
 
 #[path = "mcp_resource/caller_metadata.rs"]
 mod caller_metadata;
-#[path = "mcp_resource/plugin_metadata_refresh.rs"]
-mod plugin_metadata_refresh;
 
 pub(super) const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(10);
 const TEST_RESOURCE_URI: &str = "test://codex/resource";
@@ -152,122 +148,6 @@ const SKILL_CONTENTS: &str = concat!(
 );
 const SKILL_REFERENCE_CONTENTS: &str =
     "# Deploy reference\n\nUse the orchestrator deployment API.\n";
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn mcp_resource_read_returns_resource_contents() -> Result<()> {
-    let responses_server = responses::start_mock_server().await;
-    let (apps_server_url, apps_server_calls, apps_server_handle) =
-        start_resource_apps_mcp_server().await?;
-    let responses_server_uri = responses_server.uri();
-    let (_codex_home, mut mcp) = start_resource_test_app_server(
-        &apps_server_url,
-        &responses_server_uri,
-        ResourceTestEnvironment::Auto,
-    )
-    .await?;
-
-    let ThreadStartResponse { thread, .. } = mcp
-        .start_thread(ThreadStartParams {
-            model: Some("mock-model".to_string()),
-            ..Default::default()
-        })
-        .await?;
-    let metadata_value = json!({"sequence": [1, 2]});
-    let targets = [
-        None,
-        Some(McpResourceReadTarget {
-            connector_id: "calendar".to_string(),
-            link_id: Some("link_calendar".to_string()),
-        }),
-        Some(McpResourceReadTarget {
-            connector_id: "calendar".to_string(),
-            link_id: None,
-        }),
-    ];
-    for thread_id in [Some(thread.id.clone()), None] {
-        for target in &targets {
-            let read_response: McpResourceReadResponse = mcp
-                .request(|request_id| ClientRequest::McpResourceRead {
-                    request_id,
-                    params: McpResourceReadParams {
-                        environment_id: None,
-                        meta: Some(serde_json::Map::from_iter([(
-                            "example/trace".into(),
-                            metadata_value.clone(),
-                        )])),
-                        thread_id: thread_id.clone(),
-                        origin_call_id: None,
-                        server: "codex_apps".to_string(),
-                        uri: TEST_RESOURCE_URI.to_string(),
-                        connector_id: None,
-                        target: target.clone(),
-                    },
-                })
-                .await?;
-            assert_eq!(read_response, expected_resource_read_response());
-            let metadata = apps_server_calls
-                .read_metadata
-                .lock()
-                .expect("read metadata lock");
-            let metadata = metadata
-                .last()
-                .expect("resource read reached the MCP server");
-            assert_eq!(metadata.get("example/trace"), Some(&metadata_value));
-            assert_eq!(
-                (
-                    metadata.get("connector_id").cloned(),
-                    metadata.get("link_id").cloned()
-                ),
-                match target {
-                    Some(target) => (
-                        Some(json!(target.connector_id)),
-                        Some(json!(target.link_id)),
-                    ),
-                    None => (None, None),
-                },
-            );
-        }
-    }
-
-    let reads_before_invalid_requests = apps_server_calls.read_metadata.lock().unwrap().len();
-    let other_route = json!({"resource_uri": "/calendar/link_other/events"});
-    let [_, pinned, no_auth] = targets;
-    for (key, value, origin_call_id, target) in [
-        ("connector_id", json!("spoofed"), None, None),
-        ("link_id", json!("spoofed"), Some("call".into()), None),
-        ("_codex_apps", other_route.clone(), None, pinned),
-        ("_codex_apps", other_route, None, no_auth),
-    ] {
-        let request_id = mcp
-            .send_mcp_resource_read_request(McpResourceReadParams {
-                environment_id: None,
-                thread_id: Some(thread.id.clone()),
-                origin_call_id,
-                meta: Some(serde_json::Map::from_iter([(key.into(), value)])),
-                server: "codex_apps".into(),
-                uri: TEST_RESOURCE_URI.into(),
-                connector_id: None,
-                target,
-            })
-            .await?;
-        let error = timeout(
-            DEFAULT_READ_TIMEOUT,
-            mcp.read_stream_until_error_message(RequestId::Integer(request_id)),
-        )
-        .await??;
-        assert_eq!(error.error.code, -32600);
-        assert!(error.error.message.contains(key));
-    }
-
-    assert_eq!(
-        apps_server_calls.read_metadata.lock().unwrap().len(),
-        reads_before_invalid_requests
-    );
-
-    apps_server_handle.abort();
-    let _ = apps_server_handle.await;
-    Ok(())
-}
 
 #[test_case(ProtocolVersion::V_2025_06_18; "legacy")]
 #[test_case(ProtocolVersion::V_2026_07_28; "modern")]
@@ -495,90 +375,6 @@ async fn missing_cloud_provider_does_not_expose_skills_namespace(extra_config: &
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn mcp_resource_read_returns_contents_and_declines_elicitation_without_thread() -> Result<()>
-{
-    let (apps_server_url, _apps_server_calls, apps_server_handle) =
-        start_resource_apps_mcp_server().await?;
-
-    let codex_home = TempDir::new()?;
-    std::fs::write(
-        codex_home.path().join("config.toml"),
-        format!(
-            r#"
-chatgpt_base_url = "{apps_server_url}"
-mcp_oauth_credentials_store = "file"
-approval_policy = "never"
-sandbox_mode = "danger-full-access"
-
-[features]
-apps = true
-"#
-        ),
-    )?;
-    write_chatgpt_auth(
-        codex_home.path(),
-        ChatGptAuthFixture::new("chatgpt-token")
-            .account_id("account-123")
-            .chatgpt_user_id("user-123")
-            .chatgpt_account_id("account-123"),
-        AuthCredentialsStoreMode::File,
-    )?;
-
-    let mut mcp = TestAppServer::builder()
-        .with_codex_home(codex_home.path())
-        .without_auto_env()
-        .build_initialized()
-        .await?;
-    let read_response: McpResourceReadResponse = mcp
-        .request(|request_id| ClientRequest::McpResourceRead {
-            request_id,
-            params: McpResourceReadParams {
-                environment_id: None,
-                meta: None,
-                thread_id: None,
-                origin_call_id: None,
-                server: "codex_apps".to_string(),
-                uri: TEST_RESOURCE_URI.to_string(),
-                connector_id: None,
-                target: None,
-            },
-        })
-        .await?;
-    assert_eq!(read_response, expected_resource_read_response());
-    let read_response: McpResourceReadResponse = mcp
-        .request(|request_id| ClientRequest::McpResourceRead {
-            request_id,
-            params: McpResourceReadParams {
-                environment_id: None,
-                meta: None,
-                thread_id: None,
-                origin_call_id: None,
-                server: "codex_apps".to_string(),
-                uri: TEST_ELICITATION_RESOURCE_URI.to_string(),
-                connector_id: None,
-                target: None,
-            },
-        })
-        .await?;
-    assert_eq!(
-        read_response,
-        McpResourceReadResponse {
-            contents: vec![McpResourceContent::Text {
-                uri: TEST_ELICITATION_RESOURCE_URI.to_string(),
-                mime_type: Some("text/plain".to_string()),
-                text: TEST_ELICITATION_RESOURCE_TEXT.to_string(),
-                meta: None,
-            }],
-            origin_call_id: None,
-        }
-    );
-
-    apps_server_handle.abort();
-    let _ = apps_server_handle.await;
-    Ok(())
-}
-
 #[tokio::test]
 async fn mcp_resource_read_returns_error_for_unknown_thread() -> Result<()> {
     let codex_home = TempDir::new()?;
@@ -704,7 +500,6 @@ async fn metadata_and_mcp_requests_complete_while_unrelated_resume_loads_config(
                     params: ThreadMetadataUpdateParams {
                         thread_id: thread.id.clone(),
                         project_id: None,
-                        daybreak_enabled: None,
                         git_info: Some(ThreadMetadataGitInfoUpdateParams {
                             sha: None,
                             branch: Some(Some("feature/viewer".to_string())),
@@ -918,7 +713,6 @@ async fn resume_revalidates_persisted_thread_after_config_load(
                 params: ThreadMetadataUpdateParams {
                     thread_id: thread_id.clone(),
                     project_id: project_id.clone(),
-                    daybreak_enabled: None,
                     git_info: None,
                 },
             })
@@ -951,7 +745,6 @@ async fn resume_revalidates_persisted_thread_after_config_load(
             params: ThreadMetadataUpdateParams {
                 thread_id: thread_id.clone(),
                 project_id: project_id.clone(),
-                daybreak_enabled: None,
                 git_info: Some(ThreadMetadataGitInfoUpdateParams {
                     sha: None,
                     branch: Some(Some("feature/updated-during-resume".to_string())),
@@ -1331,7 +1124,6 @@ async fn start_resource_in_process_client(
         cli_overrides,
         loader_overrides,
         strict_config: false,
-        cloud_config_bundle: CloudConfigBundleLoader::default(),
         embedded_network_policy: Default::default(),
         thread_config_loader,
         feedback: CodexFeedback::new(),

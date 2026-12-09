@@ -26,7 +26,7 @@ pub struct SharedCliOptions {
     #[arg(long = "oss", default_value_t = false)]
     pub oss: bool,
 
-    /// Local endpoint id to use (from boa-config.json or [model_providers]).
+    /// Local endpoint id to use (a [model_providers] id).
     /// If not specified, uses `oss_provider` from config.toml or shows the picker.
     #[arg(long = "local-provider")]
     pub oss_provider: Option<String>,

@@ -7,12 +7,19 @@ expression: "normalize_snapshot_paths(render_overlay_lines(&view, 120))"
 
   Reason: need filesystem access
 
-  Permission rule: network; read `/tmp/readme.txt`; write `/tmp/out.txt`
+  Permissions:
+    network
+    read:
+      /tmp/readme.txt
+    write:
+      /tmp/out.txt
 
   $ cat /tmp/readme.txt
 
 
 › 1. Yes, proceed (y)
-  2. No, and tell Codex what to do differently (esc)
+  2. No, continue without running it (d)
+  3. No, and don't ask again for [cat] in this session
+  4. No, and tell Codex what to do differently (esc)
 
   Press enter to confirm or esc to cancel

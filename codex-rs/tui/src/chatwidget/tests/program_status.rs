@@ -27,6 +27,7 @@ async fn program_status_tracks_live_results_and_resolved_approvals() {
             network_approval_context: None,
             proposed_execpolicy_amendment: None,
             proposed_network_policy_amendments: None,
+            permission_origins: None,
             additional_permissions: None,
             available_decisions: None,
         },

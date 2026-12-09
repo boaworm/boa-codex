@@ -43,7 +43,9 @@ async fn spawned_agent_inherits_selected_executor_skill(
     let codex_home = TempDir::new()?;
     MockResponsesConfig::new(&server.uri())
         .with_extra_config(
-            "[features.multi_agent_v2]\nenabled = true\n\n[skills]\ninclude_instructions = true\n",
+            // boa-codex: `allow_outside_writes` lifts the launch-directory confinement, which
+            // would hide the selected capability root in the test environment's directory.
+            "[features]\nallow_outside_writes = true\n\n[features.multi_agent_v2]\nenabled = true\n\n[skills]\ninclude_instructions = true\n",
         )
         .write(codex_home.path())?;
     let mut app_server = TestAppServer::builder()

@@ -197,10 +197,7 @@ fn model_provider_from_proto(
         supports_standalone_web_search: provider.supports_standalone_web_search,
         capabilities: provider
             .capabilities
-            .map(|capabilities| ModelProviderCapabilities {
-                cyber_access_programs: capabilities.cyber_access_programs,
-                ..Default::default()
-            }),
+            .map(|_capabilities| ModelProviderCapabilities::default()),
         project_id: provider.project_id,
         location: provider.location,
         credential_file: provider.credential_file.map(Into::into),
@@ -251,9 +248,7 @@ fn model_provider_to_proto(
         env_key_instructions,
         experimental_bearer_token: experimental_bearer_token.map(RedactedString::into_inner),
         auth: auth.map(model_provider_auth_to_proto),
-        capabilities: capabilities.map(|capabilities| proto::ModelProviderCapabilities {
-            cyber_access_programs: capabilities.cyber_access_programs,
-        }),
+        capabilities: capabilities.map(|_capabilities| proto::ModelProviderCapabilities {}),
         wire_api: proto_wire_api(wire_api).into(),
         query_params: query_params.map(proto_string_map),
         http_headers: http_headers.map(proto_string_map),
@@ -468,18 +463,7 @@ mod tests {
         expected.credential_file = Some(workspace_dir().join("adc.json").into_path_buf());
         expected.auth = None;
         expected.experimental_bearer_token = Some("synthetic-provider-token".into());
-        for capabilities in [
-            None,
-            Some(ModelProviderCapabilities::default()),
-            Some(ModelProviderCapabilities {
-                cyber_access_programs: Some(false),
-                ..Default::default()
-            }),
-            Some(ModelProviderCapabilities {
-                cyber_access_programs: Some(true),
-                ..Default::default()
-            }),
-        ] {
+        for capabilities in [None, Some(ModelProviderCapabilities::default())] {
             expected.capabilities = capabilities;
             let proto = model_provider_to_proto("local", expected.clone());
             assert!(proto.supports_standalone_web_search);
@@ -517,9 +501,7 @@ mod tests {
                             model_catalog_url: Some(
                                 "http://127.0.0.1:8061/api/codex/models".to_string(),
                             ),
-                            capabilities: Some(proto::ModelProviderCapabilities {
-                                cyber_access_programs: Some(true),
-                            }),
+                            capabilities: Some(proto::ModelProviderCapabilities {}),
                             credential_file: None,
                             env_key: None,
                             env_key_instructions: None,
@@ -622,10 +604,7 @@ mod tests {
             supports_websockets: true,
             supports_standalone_web_search: true,
             gateway_oauth: None,
-            capabilities: Some(ModelProviderCapabilities {
-                cyber_access_programs: Some(true),
-                ..Default::default()
-            }),
+            capabilities: Some(ModelProviderCapabilities::default()),
             project_id: None,
             location: None,
             credential_file: None,

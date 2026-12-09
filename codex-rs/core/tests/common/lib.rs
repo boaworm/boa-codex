@@ -8,9 +8,7 @@ use ctor::ctor;
 use std::sync::OnceLock;
 use tempfile::TempDir;
 
-use codex_config::CloudConfigBundleLoader;
 use codex_config::LoaderOverrides;
-use codex_config::test_support::CloudConfigBundleFixture;
 use codex_core::CodexThread;
 use codex_core::config::Config;
 use codex_core::config::ConfigBuilder;
@@ -63,7 +61,7 @@ fn enable_deterministic_unified_exec_process_ids_for_tests() {
 
 /// Local patch: `M1.10 (6)` removed the built-in `"openai"` provider and its provider-id
 /// fallback, so a `Config` built with no `model_provider` resolves the first
-/// `boa-config.json` endpoint. Test binaries do not write that file, so register one here.
+/// configured endpoint. Test binaries have no `config.toml` entry, so register one here.
 #[ctor]
 fn register_ambient_local_endpoint_for_tests() {
     codex_model_provider_info::set_test_local_endpoints();
@@ -201,39 +199,34 @@ pub fn fetch_dotslash_file(
 /// temporary directory. Using a per-test directory keeps tests hermetic and
 /// avoids clobbering a developer’s real `~/.codex`.
 pub async fn load_default_config_for_test(codex_home: &TempDir) -> Config {
-    load_default_config_for_test_with_cloud_config_bundle(
+    load_default_config_for_test_with_loader_overrides(
         codex_home,
-        CloudConfigBundleLoader::default(),
+        LoaderOverrides::without_managed_config_for_tests(),
     )
     .await
 }
 
-/// Returns a default `Config` with test-provided cloud bundle requirements applied.
+/// Returns a default `Config` with test-provided managed inputs applied
 /// during config construction.
-pub async fn load_default_config_for_test_with_cloud_config_bundle(
+pub async fn load_default_config_for_test_with_loader_overrides(
     codex_home: &TempDir,
-    cloud_config_bundle: CloudConfigBundleLoader,
+    loader_overrides: LoaderOverrides,
 ) -> Config {
     let config = ConfigBuilder::default()
-        .loader_overrides(LoaderOverrides::without_managed_config_for_tests())
+        .loader_overrides(loader_overrides)
         .codex_home(codex_home.path().to_path_buf())
         .harness_overrides(default_test_overrides())
-        .cloud_config_bundle(cloud_config_bundle)
         .build()
         .await
         .expect("defaults for test should always succeed");
     config
 }
 
-pub fn managed_network_requirements_loader() -> CloudConfigBundleLoader {
-    CloudConfigBundleFixture::loader_with_enterprise_requirement(
-        r#"
+pub const MANAGED_NETWORK_REQUIREMENTS: &str = r#"
 [experimental_network]
 enabled = true
 allow_local_binding = true
-"#,
-    )
-}
+"#;
 
 #[cfg(target_os = "linux")]
 fn default_test_overrides() -> ConfigOverrides {

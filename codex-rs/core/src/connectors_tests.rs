@@ -1,7 +1,7 @@
 use super::*;
 use crate::config::CONFIG_TOML_FILE;
 use crate::config::ConfigBuilder;
-use codex_config::test_support::CloudConfigBundleFixture;
+use codex_config::test_support::loader_overrides_with_system_requirements;
 use codex_config::types::ApprovalsReviewer;
 use codex_mcp::CODEX_APPS_MCP_SERVER_NAME;
 use pretty_assertions::assert_eq;
@@ -187,11 +187,10 @@ approvals_reviewer = "user"
     .expect("write config");
     let config = ConfigBuilder::default()
         .codex_home(codex_home.path().to_path_buf())
-        .cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                r#"allowed_approvals_reviewers = ["auto_review"]"#,
-            ),
-        )
+        .loader_overrides(loader_overrides_with_system_requirements(
+            codex_home.path(),
+            r#"allowed_approvals_reviewers = ["auto_review"]"#,
+        ))
         .build()
         .await
         .expect("config should build");
@@ -232,11 +231,10 @@ approvals_reviewer = "user"
     .expect("write config");
     let config = ConfigBuilder::default()
         .codex_home(codex_home.path().to_path_buf())
-        .cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                r#"allowed_approvals_reviewers = ["auto_review"]"#,
-            ),
-        )
+        .loader_overrides(loader_overrides_with_system_requirements(
+            codex_home.path(),
+            r#"allowed_approvals_reviewers = ["auto_review"]"#,
+        ))
         .build()
         .await
         .expect("config should build");

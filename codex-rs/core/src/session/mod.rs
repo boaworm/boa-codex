@@ -697,9 +697,6 @@ impl Session {
     }
 
     async fn initialize(args: SessionSpawnArgs) -> CodexResult<(Arc<Self>, SessionIo)> {
-        args.config
-            .config_layer_stack
-            .ensure_config_server_applied()?;
         args.config.validate_windows_mxc_requirement()?;
         let SessionSpawnArgs {
             attached_thread,
@@ -3253,6 +3250,8 @@ impl Session {
         network_approval: Option<(NetworkApprovalContext, NetworkApprovalTurn)>,
         proposed_execpolicy_amendment: Option<ExecPolicyAmendment>,
         additional_permissions: Option<AdditionalPermissionProfile>,
+        // boa-codex: where each additional permission comes from; display only.
+        permission_origins: Option<codex_protocol::approvals::PermissionOrigins>,
         available_decisions: Option<Vec<ReviewDecision>>,
         plugin_attribution_override: Option<PluginCommandAttribution>,
     ) -> ReviewDecision {
@@ -3351,6 +3350,7 @@ impl Session {
             proposed_execpolicy_amendment,
             proposed_network_policy_amendments,
             additional_permissions,
+            permission_origins,
             available_decisions: Some(available_decisions),
             parsed_cmd,
         });
@@ -3553,6 +3553,13 @@ impl Session {
             warn!("Overwriting existing pending request_permissions for call_id: {call_id}");
         }
 
+        // boa-codex: tell the prompt what is new; display only.
+        let permission_origins = crate::tools::permission_origins::for_request(
+            turn_context,
+            &environment,
+            /*command*/ None,
+            Some(&requested_permissions.clone().into()),
+        );
         let event = EventMsg::RequestPermissions(RequestPermissionsEvent {
             call_id: call_id.clone(),
             turn_id: turn_context.sub_id.clone(),
@@ -3560,6 +3567,7 @@ impl Session {
             started_at_ms: now_unix_timestamp_ms(),
             reason: request.reason,
             permissions: requested_permissions,
+            permission_origins,
             cwd: Some(cwd.clone().into()),
         });
         let _user_wait = self.start_user_wait_timing(turn_context, user_wait_owner.as_deref());

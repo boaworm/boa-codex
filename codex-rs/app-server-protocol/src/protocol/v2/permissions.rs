@@ -6,6 +6,9 @@ use codex_protocol::approvals::NetworkApprovalContext as CoreNetworkApprovalCont
 use codex_protocol::approvals::NetworkApprovalProtocol as CoreNetworkApprovalProtocol;
 use codex_protocol::approvals::NetworkPolicyAmendment as CoreNetworkPolicyAmendment;
 use codex_protocol::approvals::NetworkPolicyRuleAction as CoreNetworkPolicyRuleAction;
+use codex_protocol::approvals::FileSystemPermissionOrigin as CoreFileSystemPermissionOrigin;
+use codex_protocol::approvals::PermissionOrigin as CorePermissionOrigin;
+use codex_protocol::approvals::PermissionOrigins as CorePermissionOrigins;
 use codex_protocol::models::ActivePermissionProfile as CoreActivePermissionProfile;
 use codex_protocol::models::AdditionalPermissionProfile as CoreAdditionalPermissionProfile;
 use codex_protocol::models::FileSystemPermissions as CoreFileSystemPermissions;
@@ -840,6 +843,73 @@ impl From<CoreNetworkPolicyAmendment> for NetworkPolicyAmendment {
     }
 }
 
+v2_enum_from_core!(
+    /// boa-codex: where one permission in an approval prompt comes from. Display only.
+    pub enum PermissionOrigin from CorePermissionOrigin {
+        New,
+        ThisCommandOnly,
+        Session,
+        Default
+    }
+);
+
+/// boa-codex: the origin of one path in the permissions an approval prompt shows.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct FileSystemPermissionOrigin {
+    pub path: LegacyAppPathString,
+    /// True for a write permission, false for a read.
+    pub write: bool,
+    pub origin: PermissionOrigin,
+}
+
+/// boa-codex: origins of the permissions an approval prompt shows. Permissions it does
+/// not name have no known origin.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct PermissionOrigins {
+    #[serde(default)]
+    pub network: Option<PermissionOrigin>,
+    #[serde(default)]
+    pub file_system: Vec<FileSystemPermissionOrigin>,
+}
+
+impl From<CorePermissionOrigins> for PermissionOrigins {
+    fn from(value: CorePermissionOrigins) -> Self {
+        Self {
+            network: value.network.map(PermissionOrigin::from),
+            file_system: value
+                .file_system
+                .into_iter()
+                .map(|entry| FileSystemPermissionOrigin {
+                    path: entry.path,
+                    write: entry.write,
+                    origin: entry.origin.into(),
+                })
+                .collect(),
+        }
+    }
+}
+
+impl From<PermissionOrigins> for CorePermissionOrigins {
+    fn from(value: PermissionOrigins) -> Self {
+        Self {
+            network: value.network.map(PermissionOrigin::to_core),
+            file_system: value
+                .file_system
+                .into_iter()
+                .map(|entry| CoreFileSystemPermissionOrigin {
+                    path: entry.path,
+                    write: entry.write,
+                    origin: entry.origin.to_core(),
+                })
+                .collect(),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
@@ -855,6 +925,10 @@ pub struct PermissionsRequestApprovalParams {
     pub cwd: LegacyAppPathString,
     pub reason: Option<String>,
     pub permissions: RequestPermissionProfile,
+    /// boa-codex: where each of `permissions` comes from, when the server knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub permission_origins: Option<PermissionOrigins>,
 }
 
 v2_enum_from_core!(

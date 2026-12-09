@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::OAuthSessionError;
-use crate::OAuthSessionStatus;
+use crate::oauth_session::OAuthSessionStatus;
 use pretty_assertions::assert_eq;
 use tokio::sync::Notify;
 
@@ -46,8 +46,12 @@ async fn status_subscriptions_survive_gateway_changes_and_are_isolated_by_home()
         auth_route_config: transport_default_auth_route_config(),
     };
     // Subscribe before any manager exists, as app-server does without gateway configuration.
-    let mut events = crate::subscribe_oauth_session_status(&runtime);
-    crate::OAuthLoginControl::for_runtime(&runtime).require_explicit_login();
+    let mut events = super::super::login::status_sender_for_host(
+        &runtime.codex_home,
+        runtime.auth_route_config.http_client_factory(),
+    )
+    .subscribe();
+    crate::oauth_session::OAuthLoginControl::for_runtime(&runtime).require_explicit_login();
     let keyring = Arc::new(MockKeyringStore::default());
     let (other_manager, _other_home) = client(config(&server), keyring.clone());
     other_manager.resolve_access_token().await.unwrap_err();

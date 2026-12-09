@@ -6,7 +6,6 @@ use crate::runtime::MemoryStartupContext;
 use crate::start_memories_startup_task;
 use crate::storage::rebuild_raw_memories_file_from_memories;
 use crate::storage::sync_rollout_summaries_from_memories;
-use codex_config::test_support::CloudConfigBundleFixture;
 use codex_config::types::MemoriesConfig;
 use codex_features::Feature;
 use codex_git_utils::diff_since_latest_init;
@@ -284,9 +283,7 @@ elif kind == "stop" and Path(json.load(sys.stdin)["cwd"]).name == "memories":
         }
         let test = test_codex()
             .with_home(home)
-            .with_cloud_config_bundle(
-                CloudConfigBundleFixture::loader_with_enterprise_requirement(requirements),
-            )
+            .with_managed_requirements(requirements)
             .with_config(move |config| {
                 config
                     .features

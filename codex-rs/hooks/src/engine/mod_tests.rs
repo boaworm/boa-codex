@@ -2865,8 +2865,6 @@ async fn memory_consolidation_stop_preserves_policy_and_executor_cleanup() {
         (HookSource::Plugin, false),
         (HookSource::System, true),
         (HookSource::Mdm, true),
-        (HookSource::CloudRequirements, true),
-        (HookSource::CloudManagedConfig, true),
         (HookSource::LegacyManagedConfigFile, true),
         (HookSource::LegacyManagedConfigMdm, true),
         (HookSource::Unknown, true),

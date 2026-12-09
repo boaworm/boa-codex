@@ -4,8 +4,6 @@ use crate::config::ConstraintError;
 use crate::config::PermissionProfileCatalogEntry;
 use crate::config::permission_profile_catalog;
 use codex_config::CONFIG_TOML_FILE;
-use codex_config::CloudConfigBundleLoadError;
-use codex_config::CloudConfigBundleLoader;
 use codex_config::ConfigError;
 use codex_config::ConfigLayerEntry;
 use codex_config::ConfigLayerSource;
@@ -31,7 +29,7 @@ use codex_config::config_toml::ProjectConfig;
 use codex_config::loader::load_config_layers_state;
 use codex_config::loader::load_requirements_toml;
 use codex_config::permissions_toml::PermissionProfileToml;
-use codex_config::test_support::CloudConfigBundleFixture;
+use codex_config::test_support::loader_overrides_with_system_requirements;
 use codex_exec_server::LOCAL_FS;
 use codex_features::Feature;
 use codex_protocol::config_types::EnvironmentVariablePattern;
@@ -62,10 +60,17 @@ fn config_error_from_io(err: &std::io::Error) -> &ConfigError {
         .expect("expected ConfigLoadError")
 }
 
-fn cloud_config_bundle_requirement_source() -> RequirementSource {
-    RequirementSource::EnterpriseManaged {
-        id: "req_1".to_string(),
-        name: "Base requirements".to_string(),
+fn mdm_requirement_source() -> RequirementSource {
+    RequirementSource::MdmManagedPreferences {
+        domain: "com.openai.codex".to_string(),
+        key: "requirements_toml_base64".to_string(),
+    }
+}
+
+fn system_requirement_source(dir: &Path) -> RequirementSource {
+    RequirementSource::SystemRequirementsToml {
+        file: AbsolutePathBuf::from_absolute_path(dir.join("requirements.toml"))
+            .expect("absolute requirements path"),
     }
 }
 
@@ -255,6 +260,9 @@ invalid = ["#,
     )
     .await?;
 
+    let system_config_path = tmp.path().join("system_config.toml");
+    tokio::fs::write(&system_config_path, r#"review_model = "from-system""#).await?;
+
     let cwd = AbsolutePathBuf::from_absolute_path(&workspace)?;
     let layers = load_config_layers_state(
         LOCAL_FS.as_ref(),
@@ -267,11 +275,9 @@ invalid = ["#,
         ConfigLoadOptions {
             loader_overrides: LoaderOverrides {
                 ignore_project_config: true,
+                system_config_path: Some(system_config_path),
                 ..LoaderOverrides::without_managed_config_for_tests()
             },
-            cloud_config_bundle: CloudConfigBundleFixture::loader_with_enterprise_config(
-                r#"review_model = "from-cloud""#,
-            ),
             ..Default::default()
         },
         &codex_config::NoopThreadConfigLoader,
@@ -289,7 +295,7 @@ invalid = ["#,
     );
     assert_eq!(
         layers.effective_config().get("review_model"),
-        Some(&TomlValue::String("from-cloud".to_string()))
+        Some(&TomlValue::String("from-system".to_string()))
     );
     Ok(())
 }
@@ -1216,14 +1222,17 @@ writable_roots = ["~/code"]
             .as_bytes(),
         ),
     );
+    let system_config_path = tmp.path().join("system_config.toml");
+    std::fs::write(
+        &system_config_path,
+        "[sandbox_workspace_write]\nexclude_tmpdir_env_var = true",
+    )?;
+    loader_overrides.system_config_path = Some(system_config_path);
 
     let config = ConfigBuilder::default()
         .codex_home(tmp.path().to_path_buf())
         .fallback_cwd(Some(tmp.path().to_path_buf()))
         .loader_overrides(loader_overrides)
-        .cloud_config_bundle(CloudConfigBundleFixture::loader_with_enterprise_config(
-            "[sandbox_workspace_write]\nexclude_tmpdir_env_var = true",
-        ))
         .build()
         .await?;
 
@@ -1533,11 +1542,14 @@ daemon_updates = false
 
 #[cfg(target_os = "macos")]
 #[tokio::test]
-async fn mdm_requirements_take_precedence_over_cloud_config_bundle() -> anyhow::Result<()> {
+async fn mdm_requirements_take_precedence_over_system_requirements() -> anyhow::Result<()> {
     use base64::Engine;
 
     let tmp = tempdir()?;
-    let mut loader_overrides = LoaderOverrides::without_managed_config_for_tests();
+    let mut loader_overrides = loader_overrides_with_system_requirements(
+        tmp.path(),
+        r#"allowed_approval_policies = ["never"]"#,
+    );
     loader_overrides.macos_managed_config_requirements_base64 = Some(
         base64::prelude::BASE64_STANDARD.encode(
             r#"
@@ -1553,9 +1565,6 @@ allowed_approval_policies = ["on-request"]
         &[] as &[(String, TomlValue)],
         ConfigLoadOptions {
             loader_overrides,
-            cloud_config_bundle: CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                r#"allowed_approval_policies = ["never"]"#,
-            ),
             ..Default::default()
         },
         &codex_config::NoopThreadConfigLoader,
@@ -1586,7 +1595,7 @@ allowed_approval_policies = ["on-request"]
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn cloud_config_bundle_are_not_overwritten_by_system_requirements() -> anyhow::Result<()> {
+async fn mdm_requirements_are_not_overwritten_by_system_requirements() -> anyhow::Result<()> {
     let tmp = tempdir()?;
     let requirements_file = tmp.path().join("requirements.toml");
     tokio::fs::write(
@@ -1606,7 +1615,7 @@ allowed_approval_policies = ["on-request"]
     let config_requirements_toml = compose_requirements(vec![
         system_layer,
         RequirementsLayerEntry::from_toml(
-            cloud_config_bundle_requirement_source(),
+            mdm_requirement_source(),
             r#"allowed_approval_policies = ["never"]"#,
         ),
     ])?
@@ -1624,14 +1633,14 @@ allowed_approval_policies = ["on-request"]
             .allowed_approval_policies
             .as_ref()
             .map(|sourced| sourced.source.clone()),
-        Some(cloud_config_bundle_requirement_source())
+        Some(mdm_requirement_source())
     );
 
     Ok(())
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn system_remote_sandbox_config_keeps_cloud_sandbox_modes() -> anyhow::Result<()> {
+async fn system_remote_sandbox_config_keeps_mdm_sandbox_modes() -> anyhow::Result<()> {
     let tmp = tempdir()?;
     let requirements_file = tmp.path().join("requirements.toml");
     tokio::fs::write(
@@ -1644,7 +1653,7 @@ allowed_sandbox_modes = ["read-only", "workspace-write"]
     )
     .await?;
 
-    let cloud_source = cloud_config_bundle_requirement_source();
+    let mdm_source = mdm_requirement_source();
     let system_layer = load_requirements_toml(
         LOCAL_FS.as_ref(),
         &AbsolutePathBuf::try_from(requirements_file)?,
@@ -1654,7 +1663,7 @@ allowed_sandbox_modes = ["read-only", "workspace-write"]
     let config_requirements_toml = compose_requirements(vec![
         system_layer,
         RequirementsLayerEntry::from_toml(
-            cloud_source.clone(),
+            mdm_source.clone(),
             r#"allowed_sandbox_modes = ["read-only"]"#,
         ),
     ])?
@@ -1669,7 +1678,7 @@ allowed_sandbox_modes = ["read-only", "workspace-write"]
             field_name: "sandbox_mode",
             candidate: "WorkspaceWrite".into(),
             allowed: "[ReadOnly]".into(),
-            requirement_source: cloud_source,
+            requirement_source: mdm_source,
         })
     );
 
@@ -1774,7 +1783,7 @@ deny_read = ["./sensitive/**/*.txt"]
 }
 
 #[tokio::test]
-async fn load_config_layers_includes_cloud_config_bundle() -> anyhow::Result<()> {
+async fn load_config_layers_includes_system_requirements() -> anyhow::Result<()> {
     let tmp = tempdir()?;
     let codex_home = tmp.path().join("home");
     tokio::fs::create_dir_all(&codex_home).await?;
@@ -1782,8 +1791,6 @@ async fn load_config_layers_includes_cloud_config_bundle() -> anyhow::Result<()>
 
     let requirements = r#"allowed_approval_policies = ["never"]"#;
     let expected: ConfigRequirementsToml = toml::from_str(requirements)?;
-    let cloud_config_bundle =
-        CloudConfigBundleFixture::loader_with_enterprise_requirement(requirements);
 
     let layers = load_config_layers_state(
         LOCAL_FS.as_ref(),
@@ -1791,8 +1798,7 @@ async fn load_config_layers_includes_cloud_config_bundle() -> anyhow::Result<()>
         Some(cwd),
         &[] as &[(String, TomlValue)],
         ConfigLoadOptions {
-            loader_overrides: LoaderOverrides::without_managed_config_for_tests(),
-            cloud_config_bundle,
+            loader_overrides: loader_overrides_with_system_requirements(&codex_home, requirements),
             ..Default::default()
         },
         &codex_config::NoopThreadConfigLoader,
@@ -1812,7 +1818,7 @@ async fn load_config_layers_includes_cloud_config_bundle() -> anyhow::Result<()>
             field_name: "approval_policy",
             candidate: "OnRequest".into(),
             allowed: "[Never]".into(),
-            requirement_source: cloud_config_bundle_requirement_source(),
+            requirement_source: system_requirement_source(&codex_home),
         })
     );
 
@@ -1978,11 +1984,10 @@ async fn network_requirements_start_proxy_for_legacy_and_permission_configs() ->
             let config = ConfigBuilder::without_managed_config_for_tests()
                 .codex_home(codex_home.path().to_path_buf())
                 .fallback_cwd(Some(codex_home.path().to_path_buf()))
-                .cloud_config_bundle(
-                    CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                        &requirements_toml,
-                    ),
-                )
+                .loader_overrides(loader_overrides_with_system_requirements(
+                    codex_home.path(),
+                    &requirements_toml,
+                ))
                 .build()
                 .await?;
 
@@ -2074,9 +2079,10 @@ auth = ["bearer"]"#,
                 }),
                 ..Default::default()
             })
-            .cloud_config_bundle(
-                CloudConfigBundleFixture::loader_with_enterprise_requirement(requirements),
-            )
+            .loader_overrides(loader_overrides_with_system_requirements(
+                home.path(),
+                requirements,
+            ))
             .build()
             .await?;
         let network = config.permissions.network.as_ref().expect("proxy settings");
@@ -2396,9 +2402,10 @@ default_permissions = "{selected}"
         let err = ConfigBuilder::without_managed_config_for_tests()
             .codex_home(home.path().to_path_buf())
             .fallback_cwd(Some(home.path().to_path_buf()))
-            .cloud_config_bundle(
-                CloudConfigBundleFixture::loader_with_enterprise_requirement(requirements),
-            )
+            .loader_overrides(loader_overrides_with_system_requirements(
+                home.path(),
+                requirements,
+            ))
             .build()
             .await
             .expect_err("an empty managed profile must not bind to the writable user profile");
@@ -2909,7 +2916,7 @@ extends = ":workspace"
 }
 
 #[tokio::test]
-async fn load_config_layers_inserts_cloud_config_between_system_and_user() -> anyhow::Result<()> {
+async fn load_config_layers_orders_system_config_below_user() -> anyhow::Result<()> {
     let tmp = tempdir()?;
     let codex_home = tmp.path().join("home");
     tokio::fs::create_dir_all(&codex_home).await?;
@@ -2941,11 +2948,6 @@ review_model = "system-review"
         &[] as &[(String, TomlValue)],
         ConfigLoadOptions {
             loader_overrides: overrides,
-            cloud_config_bundle: CloudConfigBundleFixture::loader_with_enterprise_config(
-                r#"model = "cloud"
-model_provider = "cloud-provider"
-"#,
-            ),
             ..Default::default()
         },
         &codex_config::NoopThreadConfigLoader,
@@ -2957,7 +2959,7 @@ model_provider = "cloud-provider"
     assert_eq!(table.get("model"), Some(&TomlValue::String("user".into())));
     assert_eq!(
         table.get("model_provider"),
-        Some(&TomlValue::String("cloud-provider".into()))
+        Some(&TomlValue::String("system-provider".into()))
     );
     assert_eq!(
         table.get("review_model"),
@@ -2974,10 +2976,6 @@ model_provider = "cloud-provider"
             },
             ConfigLayerSource::System {
                 file: AbsolutePathBuf::from_absolute_path(&system_config_path)?,
-            },
-            ConfigLayerSource::EnterpriseManaged {
-                id: "cfg_1".to_string(),
-                name: "Base config".to_string(),
             },
             ConfigLayerSource::User {
                 file: AbsolutePathBuf::from_absolute_path(codex_home.join(CONFIG_TOML_FILE))?,
@@ -3007,6 +3005,7 @@ async fn load_config_layers_can_ignore_managed_requirements() -> anyhow::Result<
     tokio::fs::write(
         &system_requirements_path,
         r#"allowed_sandbox_modes = ["read-only"]
+allowed_approval_policies = ["never"]
 "#,
     )
     .await?;
@@ -3015,15 +3014,10 @@ async fn load_config_layers_can_ignore_managed_requirements() -> anyhow::Result<
     overrides.system_requirements_path = Some(system_requirements_path);
     overrides.ignore_managed_requirements = true;
 
-    let cloud_config_bundle = CloudConfigBundleFixture::loader_with_enterprise_requirement(
-        r#"allowed_approval_policies = ["never"]"#,
-    );
-
     let mut config = ConfigBuilder::default()
         .codex_home(codex_home)
         .fallback_cwd(Some(cwd.to_path_buf()))
         .loader_overrides(overrides)
-        .cloud_config_bundle(cloud_config_bundle)
         .build()
         .await?;
 
@@ -3045,7 +3039,7 @@ async fn load_config_layers_can_ignore_managed_requirements() -> anyhow::Result<
 }
 
 #[tokio::test]
-async fn load_config_layers_includes_cloud_hook_requirements() -> anyhow::Result<()> {
+async fn load_config_layers_includes_system_hook_requirements() -> anyhow::Result<()> {
     let tmp = tempdir()?;
     let codex_home = tmp.path().join("home");
     tokio::fs::create_dir_all(&codex_home).await?;
@@ -3071,8 +3065,6 @@ statusMessage = "checking"
         managed_dir.display()
     );
     let expected: ConfigRequirementsToml = toml::from_str(&requirements)?;
-    let cloud_config_bundle =
-        CloudConfigBundleFixture::loader_with_enterprise_requirement(requirements);
 
     let layers = load_config_layers_state(
         LOCAL_FS.as_ref(),
@@ -3080,7 +3072,7 @@ statusMessage = "checking"
         Some(cwd),
         &[] as &[(String, TomlValue)],
         ConfigLoadOptions {
-            cloud_config_bundle,
+            loader_overrides: loader_overrides_with_system_requirements(&codex_home, requirements),
             ..Default::default()
         },
         &codex_config::NoopThreadConfigLoader,
@@ -3094,56 +3086,7 @@ statusMessage = "checking"
             .managed_hooks
             .as_ref()
             .map(|hooks| hooks.source.clone()),
-        Some(Some(cloud_config_bundle_requirement_source()))
-    );
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn load_config_layers_resolves_relative_bundle_requirements_paths_against_codex_home()
--> anyhow::Result<()> {
-    let tmp = tempdir()?;
-    let codex_home = tmp.path().join("home");
-    tokio::fs::create_dir_all(&codex_home).await?;
-    let cwd = AbsolutePathBuf::from_absolute_path(tmp.path())?;
-
-    let requirements = r#"
-[permissions.filesystem]
-deny_read = ["secrets/**"]
-"#;
-    let cloud_config_bundle =
-        CloudConfigBundleFixture::loader_with_enterprise_requirement(requirements);
-
-    let layers = load_config_layers_state(
-        LOCAL_FS.as_ref(),
-        &codex_home,
-        Some(cwd),
-        &[] as &[(String, TomlValue)],
-        ConfigLoadOptions {
-            loader_overrides: LoaderOverrides::without_managed_config_for_tests(),
-            cloud_config_bundle,
-            ..Default::default()
-        },
-        &codex_config::NoopThreadConfigLoader,
-    )
-    .await?;
-
-    let permissions = layers
-        .requirements_toml()
-        .permissions
-        .clone()
-        .expect("permissions requirements should load");
-    let filesystem = permissions
-        .filesystem
-        .expect("filesystem requirements should load");
-
-    assert_eq!(
-        filesystem.deny_read,
-        Some(vec![
-            FilesystemDenyReadPattern::from_input(&format!("{}/secrets/**", codex_home.display()))
-                .expect("bundle requirements path should resolve against codex_home")
-        ])
+        Some(Some(system_requirement_source(&codex_home)))
     );
 
     Ok(())
@@ -3155,15 +3098,13 @@ async fn load_config_rejects_nul_in_required_deny_read_glob() -> anyhow::Result<
     let err = ConfigBuilder::default()
         .codex_home(tmp.path().to_path_buf())
         .fallback_cwd(Some(tmp.path().to_path_buf()))
-        .loader_overrides(LoaderOverrides::without_managed_config_for_tests())
-        .cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                r#"
+        .loader_overrides(loader_overrides_with_system_requirements(
+            tmp.path(),
+            r#"
 [permissions.filesystem]
 deny_read = ["secrets/**\u0000"]
 "#,
-            ),
-        )
+        ))
         .build()
         .await
         .expect_err("an unsupported required denial must fail configuration loading");
@@ -3176,13 +3117,17 @@ deny_read = ["secrets/**\u0000"]
 }
 
 #[tokio::test]
-async fn strict_config_rejects_unknown_cloud_config_key() {
+async fn strict_config_rejects_unknown_system_config_key() {
     let tmp = tempdir().expect("tempdir");
     let codex_home = tmp.path().join("home");
     tokio::fs::create_dir_all(&codex_home)
         .await
         .expect("create codex home");
     let cwd = AbsolutePathBuf::from_absolute_path(tmp.path()).expect("cwd");
+    let system_config_path = tmp.path().join("system_config.toml");
+    tokio::fs::write(&system_config_path, "unknown_key = true")
+        .await
+        .expect("write system config");
 
     let err = load_config_layers_state(
         LOCAL_FS.as_ref(),
@@ -3190,16 +3135,16 @@ async fn strict_config_rejects_unknown_cloud_config_key() {
         Some(cwd),
         &[] as &[(String, TomlValue)],
         ConfigLoadOptions {
-            loader_overrides: LoaderOverrides::without_managed_config_for_tests(),
+            loader_overrides: LoaderOverrides {
+                system_config_path: Some(system_config_path),
+                ..LoaderOverrides::without_managed_config_for_tests()
+            },
             strict_config: true,
-            cloud_config_bundle: CloudConfigBundleFixture::loader_with_enterprise_config(
-                "unknown_key = true",
-            ),
         },
         &codex_config::NoopThreadConfigLoader,
     )
     .await
-    .expect_err("strict config should reject unknown cloud config keys");
+    .expect_err("strict config should reject unknown system config keys");
 
     assert!(
         err.to_string()
@@ -3222,15 +3167,13 @@ async fn load_config_layers_applies_matching_remote_sandbox_config() -> anyhow::
             hostname_patterns = ["*"]
             allowed_sandbox_modes = ["read-only", "workspace-write"]
         "#;
-    let cloud_config_bundle =
-        CloudConfigBundleFixture::loader_with_enterprise_requirement(requirements);
     let layers = load_config_layers_state(
         LOCAL_FS.as_ref(),
         &codex_home,
         Some(cwd),
         &[] as &[(String, TomlValue)],
         ConfigLoadOptions {
-            cloud_config_bundle,
+            loader_overrides: loader_overrides_with_system_requirements(&codex_home, requirements),
             ..Default::default()
         },
         &codex_config::NoopThreadConfigLoader,
@@ -3251,39 +3194,6 @@ async fn load_config_layers_applies_matching_remote_sandbox_config() -> anyhow::
             .can_set(&PermissionProfile::workspace_write())
             .is_ok()
     );
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn load_config_layers_fails_when_cloud_config_bundle_loader_fails() -> anyhow::Result<()> {
-    let tmp = tempdir()?;
-    let codex_home = tmp.path().join("home");
-    tokio::fs::create_dir_all(&codex_home).await?;
-    let cwd = AbsolutePathBuf::from_absolute_path(tmp.path())?;
-
-    let err = load_config_layers_state(
-        LOCAL_FS.as_ref(),
-        &codex_home,
-        Some(cwd),
-        &[] as &[(String, TomlValue)],
-        ConfigLoadOptions {
-            cloud_config_bundle: CloudConfigBundleLoader::new(async {
-                Err(CloudConfigBundleLoadError::new(
-                    codex_config::CloudConfigBundleLoadErrorCode::RequestFailed,
-                    /*status_code*/ None,
-                    "cloud config bundle failed",
-                ))
-            }),
-            ..Default::default()
-        },
-        &codex_config::NoopThreadConfigLoader,
-    )
-    .await
-    .expect_err("cloud config bundle failure should fail closed");
-
-    assert_eq!(err.kind(), std::io::ErrorKind::Other);
-    assert!(err.to_string().contains("cloud config bundle failed"));
 
     Ok(())
 }

@@ -1368,12 +1368,17 @@ async fn check_v2_agent_reload(route: V2ReloadRoute) {
     }
 
     let mut sender_config = harness.config.clone();
-    sender_config.model_provider_id = "ollama".to_string();
-    sender_config.model_provider = sender_config
+    // A second provider that differs from the worker's: the fork has no built-in
+    // providers besides the configured local endpoints.
+    let sender_provider = codex_model_provider_info::create_oss_provider_with_base_url(
+        "http://127.0.0.1:9/sender/v1",
+        codex_model_provider_info::WireApi::Responses,
+    );
+    sender_config
         .model_providers
-        .get("ollama")
-        .cloned()
-        .expect("ollama provider should be configured");
+        .insert("sender-endpoint".to_string(), sender_provider.clone());
+    sender_config.model_provider_id = "sender-endpoint".to_string();
+    sender_config.model_provider = sender_provider;
 
     let mut parent_turn = parent_thread.session.new_default_turn().await;
     let residency_pin = match route {
@@ -1985,7 +1990,6 @@ async fn v2_reload_preserves_shared_instructions_after_root_unloads(
             start_options: TurnStartOptions {
                 root_turn_id: sender_turn.turn_metadata_state.root_turn_id(),
                 turn_trigger: sender_turn.turn_metadata_state.current_turn_trigger(),
-                cyber_access_program: sender_turn.cyber_access_program,
                 ..Default::default()
             },
         })
@@ -2134,6 +2138,10 @@ async fn v2_spawn_resolves_reported_effort_without_changing_child_selection(
         .features
         .enable(Feature::MultiAgentV2)
         .expect("enable v2");
+    // The local test endpoint gets a one-entry catalog with fallback metadata; this test
+    // needs a model with real reasoning levels, so it supplies the bundled catalog.
+    config.model_catalog =
+        Some(codex_models_manager::bundled_models_response().expect("bundled model catalog"));
     config.model_reasoning_effort = selected_effort.clone();
     let harness = AgentControlHarness::new_with_config(home, config).await;
     let (parent_id, parent) = harness.start_thread().await;
@@ -2714,7 +2722,6 @@ async fn spawn_agent_fork_sanitizes_inherited_compaction_metadata() {
         previous_turn_settings: Some(codex_history::PreviousTurnSettings {
             model: "parent-model".into(),
             comp_hash: None,
-            cyber_access_program: None,
             realtime_active: None,
         }),
     };
@@ -3868,7 +3875,6 @@ async fn spawn_agent_full_fork_legacy_compaction_rebuilds_child_instructions_onc
                     previous_turn_settings: Some(codex_history::PreviousTurnSettings {
                         model: "parent-model".into(),
                         comp_hash: None,
-                        cyber_access_program: None,
                         realtime_active: None,
                     }),
                 }),

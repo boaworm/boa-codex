@@ -129,7 +129,6 @@ use crate::client_common::ResponseStream;
 use crate::client_common::SamplingStream;
 use crate::context::BaseInstructionsFragment;
 use crate::context::ContextualUserFragment;
-use crate::cyber_access_program;
 use crate::feedback_tags;
 use crate::responses_metadata::CodexResponsesMetadata;
 use crate::responses_metadata::CodexResponsesRequestKind;
@@ -359,9 +358,6 @@ pub struct ModelClient {
     request_contributors: Vec<Arc<dyn codex_extension_api::ModelRequestContributor>>,
     budget_policy: Option<crate::rollout_budget::ThreadBudgetPolicy>,
     executed_tool_calls: Option<ExecutedToolCalls>,
-    // Resolved once when the session is created, like other session feature flags.
-    api_key_cyber_access_programs: cyber_access_program::ApiKeyCyberAccessPrograms,
-    required_cyber_access_programs: Option<Arc<cyber_access_program::RequiredCyberAccessPrograms>>,
 }
 
 /// A turn-scoped streaming session created from a [`ModelClient`].
@@ -475,7 +471,6 @@ impl NonIncrementalReason {
 
 // This is intentionally not a `PartialEq` implementation: request equality includes `input` and
 // `client_metadata`, while websocket reuse compares input and late tool-result metadata separately.
-// Access programs are authorized per response, including continuations, without replaying input.
 // Request country is also per response and travels on every continuation.
 // Keep the destructuring exhaustive so new request fields require an explicit reuse decision.
 fn responses_request_properties_mismatch(
@@ -498,7 +493,6 @@ fn responses_request_properties_mismatch(
         prompt_cache_options: previous_prompt_cache_options,
         text: previous_text,
         client_metadata: _,
-        access_programs: _,
         request_country: _,
     } = previous;
     let ResponsesApiRequest {
@@ -517,7 +511,6 @@ fn responses_request_properties_mismatch(
         prompt_cache_options: current_prompt_cache_options,
         text: current_text,
         client_metadata: _,
-        access_programs: _,
         request_country: _,
     } = current;
 
@@ -695,9 +688,6 @@ impl ModelClient {
             request_contributors,
             budget_policy: None,
             executed_tool_calls: None,
-            api_key_cyber_access_programs:
-                cyber_access_program::ApiKeyCyberAccessPrograms::UnsupportedProvider,
-            required_cyber_access_programs: None,
         }
     }
 
@@ -731,35 +721,12 @@ impl ModelClient {
         session_id_override: Option<String>,
         event_sender: Sender<ProtocolEvent>,
         codex_responses_headers: Option<Arc<CodexResponsesHeaders>>,
-        api_key_cyber_access_programs: cyber_access_program::ApiKeyCyberAccessPrograms,
-        required_cyber_access_programs: Option<
-            Arc<cyber_access_program::RequiredCyberAccessPrograms>,
-        >,
     ) -> Self {
         self.prompt_cache_key_policy = prompt_cache_key;
         self.session_id_override = session_id_override;
         self.event_sender = Some(event_sender);
         self.codex_responses_headers = codex_responses_headers;
-        self.api_key_cyber_access_programs = api_key_cyber_access_programs;
-        self.required_cyber_access_programs = required_cyber_access_programs;
         self
-    }
-
-    pub(crate) fn validate_required_cyber_access_program(
-        &self,
-        programs: Option<codex_api::AccessPrograms>,
-    ) -> Result<()> {
-        if let Some(required) = &self.required_cyber_access_programs
-            && !required
-                .allowed
-                .iter()
-                .any(|program| programs == Some((*program).into()))
-        {
-            return Err(CodexErr::InvalidRequest(
-                "this thread requires an allowed explicit access program".into(),
-            ));
-        }
-        Ok(())
     }
 
     pub(crate) fn prompt_cache_key_policy(&self) -> PromptCacheKey {
@@ -876,7 +843,6 @@ impl ModelClient {
         if raw_memories.is_empty() {
             return Ok(Vec::new());
         }
-        self.validate_required_cyber_access_program(/*programs*/ None)?;
 
         let client_setup = self
             .current_client_setup(ClientRouting::ConfiguredProvider)
@@ -1159,7 +1125,6 @@ impl ModelClient {
                 .map(|ttl| codex_api::PromptCacheOptions { ttl }),
             text,
             client_metadata: Some(client_metadata),
-            access_programs: None,
             request_country: Default::default(),
         };
         Ok(request)
@@ -1964,13 +1929,6 @@ impl ResponsesHttpExecutor<'_> {
                     .extra_headers
                     .insert(X_CODEX_ROUTING_HINT_HEADER, header_value);
             }
-            request.access_programs = cyber_access_program::for_auth(
-                client_setup.auth.as_ref(),
-                prompt.cyber_access_program,
-                self.client.api_key_cyber_access_programs,
-            )?;
-            self.client
-                .validate_required_cyber_access_program(request.access_programs)?;
             let history_ids = inference_trace.stripped_output_ids(&request.input);
             self.client
                 .prepare_response_items_for_request(&mut request.input);
@@ -2171,13 +2129,6 @@ impl ModelClientSession {
             if is_guardian_reviewer(&responses_headers) {
                 request.service_tier = None;
             }
-            request.access_programs = cyber_access_program::for_auth(
-                client_setup.auth.as_ref(),
-                prompt.cyber_access_program,
-                self.client.api_key_cyber_access_programs,
-            )?;
-            self.client
-                .validate_required_cyber_access_program(request.access_programs)?;
             let mut websocket_metadata = responses_metadata.clone();
             websocket_metadata.routing_hint = self.client.build_routing_hint_header(
                 client_setup.auth.as_ref(),

@@ -14,6 +14,8 @@ use std::sync::RwLock;
 
 use codex_utils_absolute_path::AbsolutePathBuf;
 
+use crate::models::AdditionalPermissionProfile;
+use crate::models::FileSystemPermissions;
 use crate::models::PermissionProfile;
 use crate::permissions::FileSystemAccessMode;
 use crate::permissions::FileSystemPath;
@@ -125,6 +127,225 @@ fn existing_in_home(names: &[&str]) -> Vec<AbsolutePathBuf> {
         .collect()
 }
 
+/// Read-only entries for what git executes in the git directories that `grants` make
+/// writable: `config` and `hooks`, as inside the launch directory (see [`GIT_READ_ONLY`]).
+/// A write grant on a path outside the roots, such as the `.git` of a repository above the
+/// launch directory, would otherwise let a command plant a hook that runs unsandboxed the
+/// next time the user runs git there.
+///
+/// A grant counts when it is a git directory itself (named `.git`, or holding `HEAD` and
+/// `objects`) or a folder with a `.git` directory in it. Only what exists is protected,
+/// and an explicit write grant on exactly `config` or `hooks` wins: the user approved
+/// changing it. Repositories nested deeper than `<grant>/.git` are out of scope.
+pub fn git_read_only_entries(grants: &[FileSystemSandboxEntry]) -> Vec<FileSystemSandboxEntry> {
+    let granted_path = |entry: &FileSystemSandboxEntry| match &entry.path {
+        FileSystemPath::Path { path } if entry.access == FileSystemAccessMode::Write => {
+            path.to_abs_path().ok()
+        }
+        _ => None,
+    };
+    let write_grants: Vec<AbsolutePathBuf> = grants.iter().filter_map(granted_path).collect();
+    let mut entries = Vec::new();
+    for grant in &write_grants {
+        let git_dir = if looks_like_git_dir(grant.as_path()) {
+            grant.clone()
+        } else if grant.as_path().join(".git").is_dir() {
+            grant.join(".git")
+        } else {
+            continue;
+        };
+        for name in GIT_READ_ONLY {
+            let path = git_dir.join(name);
+            if !path.as_path().exists() || write_grants.contains(&path) {
+                continue;
+            }
+            let entry = read(path);
+            if !entries.contains(&entry) {
+                entries.push(entry);
+            }
+        }
+    }
+    entries
+}
+
+fn looks_like_git_dir(path: &Path) -> bool {
+    path.is_dir()
+        && (path.file_name().is_some_and(|name| name == ".git")
+            || (path.join("HEAD").is_file() && path.join("objects").is_dir()))
+}
+
+/// A repository whose git directory lies outside the launch directory, so that git
+/// cannot write it: Codex was started in a subfolder of the repository, or in a linked
+/// worktree or submodule, whose `.git` is a file that points elsewhere.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutsideGitDir {
+    /// What git writes: the git directory and, for a linked worktree, the common
+    /// directory it shares with the main one. One inside another is listed once.
+    pub git_dirs: Vec<AbsolutePathBuf>,
+    /// The top of the repository's files, when that is a folder above the launch
+    /// directory. `None` when the launch directory is the top, or when the top holds the
+    /// user's home, which is never offered for reading as a whole.
+    pub worktree_root: Option<AbsolutePathBuf>,
+}
+
+/// The nearest `.git` at or above `root`, if its git directory is not `<root>/.git`:
+/// a `.git` directory in a folder above, or a `.git` file (`gitdir: <path>`) in `root` or
+/// above, resolved together with its `commondir`. Reads the file system in Codex itself.
+pub fn find_outside_git_dir(root: &Path) -> Option<OutsideGitDir> {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let holds_home = |path: &Path| home.as_deref().is_some_and(|home| home.starts_with(path));
+    let (top, dot_git) = root
+        .ancestors()
+        .map(|dir| (dir, dir.join(".git")))
+        .find(|(_, dot_git)| dot_git.symlink_metadata().is_ok())?;
+    let metadata = dot_git.symlink_metadata().ok()?;
+    let mut git_dirs = Vec::new();
+    if metadata.is_dir() {
+        if top == root {
+            return None;
+        }
+        git_dirs.push(dot_git);
+    } else if metadata.is_file() {
+        let contents = std::fs::read_to_string(&dot_git).ok()?;
+        let pointer = contents.lines().next()?.strip_prefix("gitdir:")?.trim();
+        let git_dir = top.join(pointer).canonicalize().ok()?;
+        if let Ok(common) = std::fs::read_to_string(git_dir.join("commondir"))
+            && let Ok(common) = git_dir.join(common.trim()).canonicalize()
+            && common.join("objects").is_dir()
+        {
+            git_dirs.push(common);
+        }
+        git_dirs.push(git_dir);
+    } else {
+        // A symlink: where it leads is the repository's choice, not the user's.
+        return None;
+    }
+    // A git directory has a `HEAD`; anything else is not offered, whatever `.git` says.
+    if !git_dirs
+        .iter()
+        .all(|dir| dir.is_dir() && dir.join("HEAD").is_file())
+        || git_dirs.iter().any(|dir| holds_home(dir))
+    {
+        return None;
+    }
+    let git_dirs: Vec<AbsolutePathBuf> = git_dirs
+        .iter()
+        .filter(|dir| {
+            !git_dirs
+                .iter()
+                .any(|other| other != *dir && dir.starts_with(other))
+        })
+        .filter_map(|dir| AbsolutePathBuf::from_absolute_path(dir).ok())
+        .collect();
+    let worktree_root = (top != root && !holds_home(top))
+        .then(|| AbsolutePathBuf::from_absolute_path(top).ok())
+        .flatten();
+    (!git_dirs.is_empty()).then_some(OutsideGitDir {
+        git_dirs,
+        worktree_root,
+    })
+}
+
+impl OutsideGitDir {
+    /// What the user grants by saying yes: writing the git directories and, with
+    /// `read_worktree`, reading the rest of the repository. [`git_read_only_entries`]
+    /// keeps `config` and `hooks` read-only when the grant is applied.
+    pub fn grant(&self, read_worktree: bool) -> Vec<FileSystemSandboxEntry> {
+        self.git_dirs
+            .iter()
+            .map(|dir| FileSystemSandboxEntry::new(dir.clone().into(), FileSystemAccessMode::Write))
+            .chain(
+                self.worktree_root
+                    .iter()
+                    .filter(|_| read_worktree)
+                    .map(|root| read(root.clone())),
+            )
+            .collect()
+    }
+}
+
+/// boa-codex: a repository as the git remote broker sees it, found without running git.
+/// All three paths are resolved (no symlinks left in them).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitRepository {
+    /// The folder that holds `.git`: where git is run.
+    pub worktree_top: std::path::PathBuf,
+    /// The git directory: `<top>/.git`, or where a `.git` file points.
+    pub git_dir: std::path::PathBuf,
+    /// Where the configuration, refs and objects are. The same as `git_dir`, except in a
+    /// linked worktree, whose git directory names the main one in `commondir`.
+    pub common_dir: std::path::PathBuf,
+}
+
+/// The repository `start` is in: the nearest `.git` at or above it, as a directory or as
+/// a file with a `gitdir:` pointer. Like [`find_outside_git_dir`] this reads the file
+/// system in Codex itself, and a `.git` that is a symlink is not followed: where it leads
+/// is the repository's choice. The search stops at the first `.git`; one that is not a
+/// git directory gives `None` rather than a repository further up, which is not what the
+/// folder claims to be in.
+pub fn find_git_repository(start: &Path) -> Option<GitRepository> {
+    // Resolved first, so that a symlink on the way up cannot stand in for a folder.
+    let start = start.canonicalize().ok()?;
+    let (top, dot_git) = start
+        .ancestors()
+        .map(|dir| (dir, dir.join(".git")))
+        .find(|(_, dot_git)| dot_git.symlink_metadata().is_ok())?;
+    let metadata = dot_git.symlink_metadata().ok()?;
+    let git_dir = if metadata.is_dir() {
+        dot_git
+    } else if metadata.is_file() && metadata.len() <= 4096 {
+        let contents = std::fs::read_to_string(&dot_git).ok()?;
+        let pointer = contents.lines().next()?.strip_prefix("gitdir:")?.trim();
+        top.join(pointer).canonicalize().ok()?
+    } else {
+        return None;
+    };
+    let common_dir = match std::fs::read_to_string(git_dir.join("commondir")) {
+        Ok(common) => git_dir.join(common.trim()).canonicalize().ok()?,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => git_dir.clone(),
+        Err(_) => return None,
+    };
+    let is_git_dir = git_dir.is_dir()
+        && git_dir.join("HEAD").is_file()
+        && common_dir.is_dir()
+        && common_dir.join("objects").is_dir();
+    is_git_dir.then(|| GitRepository {
+        worktree_top: top.to_path_buf(),
+        git_dir,
+        common_dir,
+    })
+}
+
+/// What the user approved at startup, before there was a session to record it in: see
+/// [`OutsideGitDir`]. Process-wide like [`APPROVED_PARENT_ITEMS`]; every session reads it
+/// together with its own grants, so it is a session grant in all but storage.
+static STARTUP_GRANTS: RwLock<Vec<FileSystemSandboxEntry>> = RwLock::new(Vec::new());
+
+/// Replaces the startup grants. Only the interactive startup question calls this;
+/// `codex exec` never asks and so never grants.
+pub fn set_startup_grants(entries: Vec<FileSystemSandboxEntry>) {
+    *STARTUP_GRANTS
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = entries;
+}
+
+/// The startup grants as permissions to merge with a session's own, or `None` when
+/// there are none or nothing is confined.
+pub fn startup_grants() -> Option<AdditionalPermissionProfile> {
+    active()?;
+    let entries = STARTUP_GRANTS
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    (!entries.is_empty()).then(|| AdditionalPermissionProfile {
+        file_system: Some(FileSystemPermissions {
+            entries,
+            glob_scan_max_depth: None,
+        }),
+        ..Default::default()
+    })
+}
+
 static ACTIVE: OnceLock<CwdConfinement> = OnceLock::new();
 
 /// `Some` once parent folders are gated; holds what the user agreed to load.
@@ -195,6 +416,8 @@ pub struct CwdConfinement {
     roots: Vec<AbsolutePathBuf>,
     /// Codex's own files that sandboxed commands must be able to read.
     runtime_read_roots: Vec<AbsolutePathBuf>,
+    /// Git's own configuration files that hold no secret, see `git_config_scan`.
+    git_config_read_roots: Vec<AbsolutePathBuf>,
     allow_outside_reads: bool,
 }
 
@@ -210,8 +433,21 @@ impl CwdConfinement {
         (!allow_outside_writes).then_some(Self {
             roots,
             runtime_read_roots,
+            git_config_read_roots: Vec::new(),
             allow_outside_reads,
         })
+    }
+
+    /// Makes git's configuration files readable. `files` come from
+    /// [`crate::git_config_scan::git_config_read_roots`], computed once at startup.
+    pub fn with_git_config_read_roots(mut self, files: Vec<AbsolutePathBuf>) -> Self {
+        self.git_config_read_roots = files;
+        self
+    }
+
+    /// The directories the session was launched with: the cwd and any `--add-dir`.
+    pub fn roots(&self) -> &[AbsolutePathBuf] {
+        &self.roots
     }
 
     /// A temporary directory commands can write to: `tmp` in the launch directory. The
@@ -279,6 +515,7 @@ impl CwdConfinement {
                             .and_then(|path| AbsolutePathBuf::from_absolute_path(path).ok()),
                     )
                     .chain(self.runtime_read_roots.iter().cloned())
+                    .chain(self.git_config_read_roots.iter().cloned())
                     .chain(approved_parent_items().unwrap_or_default())
                     .map(|path| read(path)),
             );

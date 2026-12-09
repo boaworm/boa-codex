@@ -132,77 +132,6 @@ fn startup_removes_legacy_tui_log_file() -> std::io::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
-async fn startup_services_use_final_cloud_managed_http_policy() -> color_eyre::Result<()> {
-    for (configured_respect_system_proxy, managed_respect_system_proxy) in
-        [(true, false), (false, true)]
-    {
-        let codex_home = TempDir::new()?;
-        std::fs::write(
-            codex_home.path().join("config.toml"),
-            format!("[features]\nrespect_system_proxy = {configured_respect_system_proxy}\n"),
-        )?;
-        let prepared_environment_manager =
-            EnvironmentManager::prepare_from_codex_home(codex_home.path()).await?;
-        let loader_overrides = LoaderOverrides::without_managed_config_for_tests();
-        let bootstrap_config = load_config_toml_with_layer_stack(
-            codex_home.path(),
-            /*cwd*/ None,
-            Vec::new(),
-            codex_config::ConfigLoadOptions {
-                loader_overrides: loader_overrides.clone(),
-                ..Default::default()
-            },
-        )
-        .await?;
-        let bootstrap_http_client_factory = resolve_bootstrap_http_client_factory(
-            &bootstrap_config.config_toml,
-            bootstrap_config
-                .config_layer_stack
-                .requirements()
-                .feature_requirements
-                .as_ref(),
-        )?;
-        let cloud_config_bundle =
-                codex_config::test_support::CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                    format!("[features]\nrespect_system_proxy = {managed_respect_system_proxy}\n"),
-                );
-        let config = ConfigBuilder::default()
-            .codex_home(codex_home.path().to_path_buf())
-            .loader_overrides(loader_overrides)
-            .cloud_config_bundle(cloud_config_bundle)
-            .build()
-            .await?;
-        let runtime_paths = ExecServerRuntimeOptions::new(
-            std::env::current_exe()?,
-            /*codex_linux_sandbox_exe*/ None,
-        )?;
-        let environment_manager = prepared_environment_manager
-            .build(Some(runtime_paths), config.http_client_factory())?;
-
-        assert_ne!(
-            bootstrap_http_client_factory.outbound_proxy_policy(),
-            config.http_client_factory().outbound_proxy_policy()
-        );
-        assert_eq!(
-            environment_manager
-                .http_client_factory()
-                .outbound_proxy_policy(),
-            config.http_client_factory().outbound_proxy_policy()
-        );
-        assert_eq!(
-            config
-                .auth_route_config()
-                .http_client_factory()
-                .outbound_proxy_policy(),
-            config.http_client_factory().outbound_proxy_policy()
-        );
-        assert_eq!(config.respect_system_proxy, managed_respect_system_proxy);
-    }
-
-    Ok(())
-}
-
 pub(crate) async fn start_test_embedded_app_server(
     config: Config,
 ) -> color_eyre::Result<InProcessAppServerClient> {
@@ -213,7 +142,6 @@ pub(crate) async fn start_test_embedded_app_server(
         Vec::new(),
         LoaderOverrides::default(),
         /*strict_config*/ false,
-        CloudConfigBundleLoader::default(),
         codex_feedback::CodexFeedback::new(),
         /*log_db*/ None,
         state_db,
@@ -505,21 +433,18 @@ async fn startup_session_cwd_without_metadata_is_rejected() -> color_eyre::Resul
 }
 
 #[test]
-fn alternate_screen_respects_terminal_compatibility_and_overrides() {
+fn alternate_screen_is_never_used_whatever_the_config_says() {
     for terminal_app_over_ssh in [false, true] {
-        for (mode, expected) in [
-            (AltScreenMode::Auto, !terminal_app_over_ssh),
-            (AltScreenMode::Always, true),
-            (AltScreenMode::Never, false),
+        for mode in [
+            AltScreenMode::Auto,
+            AltScreenMode::Always,
+            AltScreenMode::Never,
         ] {
-            assert_eq!(
-                determine_alt_screen_mode(
-                    /*no_alt_screen*/ false,
-                    mode,
-                    terminal_app_over_ssh
-                ),
-                expected,
-            );
+            assert!(!determine_alt_screen_mode(
+                /*no_alt_screen*/ false,
+                mode,
+                terminal_app_over_ssh
+            ));
             assert!(!determine_alt_screen_mode(
                 /*no_alt_screen*/ true,
                 mode,
@@ -1034,7 +959,6 @@ async fn embedded_app_server_start_failure_is_returned() -> color_eyre::Result<(
         Vec::new(),
         LoaderOverrides::default(),
         /*strict_config*/ false,
-        CloudConfigBundleLoader::default(),
         codex_feedback::CodexFeedback::new(),
         /*log_db*/ None,
         /*state_db*/ None,

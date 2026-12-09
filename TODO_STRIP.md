@@ -13,6 +13,180 @@ selection/copy machinery, so native terminal selection and copy-paste work. No s
 paid services, no telemetry, no traffic to OpenAI; only the local vLLM endpoints (gh200-1,
 spark). Removal must be surgical: every step keeps the TUI working (build + run it).
 
+## STATE AT BUILD 20 (2026-12-08, commit `fb4a67a`)
+
+Build 20 applied one review patch (1,173 files, about 178k lines removed). This section is
+the current state; everything below it is older history and may name code that is gone.
+
+**Removed in build 20**
+
+- Crates: `chatgpt`, `aws-auth`, `backend-client` (+ `codex-backend-openapi-models`),
+  `exec-server-cli`, `guardian-v3`, `app-server-test-client`, `ext/connectors`, `ext/agent`,
+  `ext/agent-message-board`, `message-board*`, `agent-message-board*`, `code-mode-host`,
+  `code-mode-runtime`, `v8-poc`, `plugin-host`, `otel-trace-websocket`, `bwrap` (+
+  `vendor/bubblewrap`), `core-api`, `thread-manager-sample`, `utils/readiness`.
+- Build and packaging: all Bazel files, `sdk/`, `codex-cli/` (npm wrapper), `tools/`,
+  `patches/`, `third_party/v8`, npm/pnpm/prettier files, installers and packaging scripts.
+- Commands and flags: `codex exec-server`, `codex debug app-server`, `/logout`, `/apps`,
+  `/app`, `/usage`, `/setup-default-sandbox`, `--no-daemon`, `--analytics-default-enabled`.
+- 17 dead feature flags moved to `Stage::Removed` (old configs still load).
+- The startup `git ls-remote` of configured marketplaces.
+
+**Security changes in build 20**
+
+- Cargo: confined commands in a Rust project get `CARGO_HOME=<launch dir>/.cargo-home`;
+  a `CARGO_HOME` set when Codex starts is used instead, with cache writes only for approved
+  `cargo` network commands. `~/.cargo` stays readable, never writable by default.
+- Git: `.git/config` and `.git/hooks` are read-only; `git push` / `pull` / `send-pack`,
+  `git lfs push`, `git submodule foreach` ask every time, also inside `if …; then …; fi`.
+- Network is never granted for a whole session, only per command.
+- Approval memory: `curl`, `ssh`, `npx`, `docker run`, `npm run`, `cargo run` and similar
+  are remembered with exact arguments (`shell-command/src/exact_scope.rs`).
+- Secrets: `auth.json`, `.env`, `.credentials.json`, history and sessions in the Codex home
+  are denied to commands; credential-shaped environment variables and the endpoint token are
+  not inherited; rollout files are created 0600.
+- Config: a project `.codex/config.toml` cannot add writable roots; `base_url` is required
+  (no `api.openai.com` fallback); a token over plain http outside the local network is refused.
+- The three env- or flag-gated calls to `auth.openai.com` / `api.openai.com` are disabled.
+
+**Verified for build 20** (macOS only): release build; unit tests of the changed areas;
+`codex sandbox` smoke test of the confinement. **Not verified:** Linux build and behaviour.
+
+## AFTER BUILD 20: second patch (2026-12-08, on top of `fb4a67a`, no build number yet)
+
+Reason for most of it: the fork is for self-hosted models only, so code that exists to reach
+a first-party or cloud service is removed, not just disabled.
+
+**Removed**
+
+- Daybreak / cyber access programs: `/daybreak`, `exec --cyber-access-program`, the helper
+  agent, the `cyber_access_programs` capability, the `gpt-daybreak-*` catalog models. Three
+  flags moved to `Stage::Removed`. State migration `0054_threads_daybreak_enabled.sql` is
+  untouched; the column stays NULL.
+- Remote plugins: `core-plugins/src/remote*`, plugin sharing, plugin measurement, RPCs
+  `plugin/share/*`, `plugin/skill/read`, `plugin/reconcile`, the TUI Workspace and Shared tabs,
+  `codex-mcp/src/trusted_access.rs`. Flags `remote_plugin`, `plugin_sharing` removed.
+- Cloud config: `config/src/cloud_config_bundle*`, `cloud_config_layers*`, `ConfigServer`, the
+  `EnterpriseManaged` layer and requirement sources, the cloud hook sources.
+- Crates `user-verification` and `workload-identity`, with the five `userVerification/*` RPCs.
+- TUI backend banners and the Luna Reserve return notice.
+- `network-proxy`: the AWS SigV4 signer. The config key `aws_sigv4` is now a load error.
+- `otel`: all OTLP exporters (`otlp.rs`, `headers_helper.rs`, `network_policy.rs`).
+  `core/src/otel_init.rs` builds no provider.
+- Dependencies gone from `Cargo.lock`: `spiffe`, `aws-sigv4`, `aws-credential-types`,
+  `aws-smithy*`, `opentelemetry-otlp`, `opentelemetry-http`, `opentelemetry-proto`,
+  `tonic-types`.
+- An endpoint with id `openai` in `boa-config.json` is refused: several first-party code paths
+  switch on the provider id.
+
+**Added**
+
+- Approval prompts show a `Permissions:` block grouped as network / read / write, and tag each
+  entry `NEW`, `this command only`, `allowed earlier this session` or `allowed by default`
+  (`core/src/tools/permission_origins.rs`, `protocol/src/permission_display.rs`).
+- `~/.gitconfig` and the files it includes are readable by confined commands, unless the
+  secret scan finds a credential in them (`protocol/src/git_config_scan.rs`); a blocked file
+  gives a startup warning.
+- A `.git` above the launch directory: the TUI asks once at startup. When granted, `config`
+  and `hooks` inside it stay read-only. `codex exec` and the app-server never ask or grant.
+- `git_remote` tool (`core/src/tools/git_remote.rs`): fetch and push run by Codex itself,
+  outside the sandbox, with the user's credential helper. The model picks operation, remote
+  and branch only. Push asks every time. The repository's `.git/config` is read strictly and
+  the tool refuses on any key that can run a program or redirect the connection.
+
+**Tests.** Run with the stack size the `justfile` uses, or the core test binary aborts with a
+stack overflow: `RUST_MIN_STACK=8388608 cargo test -p codex-core --lib --no-fail-fast`.
+Results on macOS, 2026-12-08, this tree (passed / failed):
+
+| Target | Result | Failures |
+|---|---|---|
+| `codex-core --lib` | 2970 / 0 | |
+| `codex-protocol` | 422 / 0 | |
+| `codex-config` | 413 / 0 | |
+| `codex-core-plugins` | 324 / 0 | |
+| `codex-sandboxing` | 128 / 0 | |
+| `codex-login` | 187 / 0 | |
+| `codex-model-provider-info` | 25 / 0 | |
+| `codex-models-manager` | 60 / 0 | |
+| `codex-mcp` | 244 / 0 | |
+| `codex-otel` | 60 / 0 | |
+| `codex-network-proxy` | 356 / 0 | |
+| `codex-app-server-protocol` | 303 / 0 | |
+| `codex-cli` | 250 / 2 | open findings 1 and 2 |
+| `codex-exec-server` | 551 / 4 | timing-dependent unit tests (`remote::*` reconnect, one capability watcher) |
+| `codex-app-server --lib` | 321 / 1 | `thread_start_unloads_after_requesting_connection_closes_during_mcp_startup`; passes alone |
+| `codex-tui --lib` | 5313 / 4 | open finding 5; three more pass alone and fail under the parallel run |
+| `codex-tui` `tests/all` | 10 / 10 | open finding 9 |
+| `codex-app-server` `tests/all` | 1093 / 16 | open findings 3, 4, 14, 16, 17; one test with a stale provider id (`provider_requirements_are_effective_and_read_only`); two that fail only because the scratch directory is inside a git repository |
+| `codex-core` `tests/all` | 2563 / 1 | open finding 18 |
+
+Every test target in the workspace compiles (`cargo check --workspace --tests`).
+
+Tests of removed features were deleted, not ported. Known losses of coverage of live code:
+4 tests in `exec-server/src/server/process_otel_tests.rs`, 84 `exec-server` integration tests
+(they drove the removed `--listen` binary; an in-process harness could bring them back),
+`account_enterprise_tests.rs` (MCP enterprise login), two `model_list` tests, one
+`mcp_refresh` test. In `core/tests` and `app-server/tests`, tests that reached live behaviour only
+through a removed feature (code-mode host, hosted Apps server, `exec-server --listen`,
+analytics, account login) were deleted too: guardian reviewer compaction (5 cases) and
+elastic budgeting, tool search (3), direct-only tool routing and MCP reconciliation (5),
+executor cleanup hooks (5), mid-turn environment switch, executor discovery V2 grants,
+multi-environment MCP inventory, GIF edit, hook refresh after a marketplace upgrade, required
+provider switch in a running server. Guardian tests no longer assert metric buckets.
+
+**Not verified:** any real model session with this tree; the new prompt layout and the
+startup question on a real terminal; `git_remote` against a real HTTPS remote (Azure DevOps,
+credential helper without a terminal, LFS transfer); Linux. `rustfmt` was not run.
+
+**Open findings (not fixed)**
+
+| # | Where | What |
+|---|---|---|
+| 1 | `cli/src/debug_sandbox.rs:395` | Shared sandbox launcher installs the confinement per helper, but `cwd_confinement::install` is process-wide and first wins, so a second helper is refused its own root. Fails closed. Test `shared_sandbox_launcher::helpers_cannot_write_to_each_others_roots` fails. |
+| 2 | `cli/tests/worktree.rs` | `interactive_worktree_start_and_fork_bind_owner_before_turn` needs a rewrite. |
+| 3 | sandboxed `sh -lc` | Prints `sh: ~/.profile: Operation not permitted` on stderr; the model sees it. The confined profile does not grant shell startup files (`protocol/src/cwd_confinement.rs:504-553`) and the shell tool uses a login shell (`core/src/shell.rs:27`, `allow_login_shell` default true). Six app-server `command_exec` tests fail on it; they pass with an empty `HOME`. Fix options: no login shell for confined commands, or grant startup files after a secret scan. |
+| 4 | `command/exec` | A request cwd outside the launch directory is accepted but unreadable, so `apply_patch` fails with `Failed to determine current directory` (`apply-patch/src/standalone_executable.rs:51`). Should be refused with a clear error, or the cwd treated as a root. |
+| 5 | `tui/src/app/tests.rs:4160` | `handle_start_side_seeds_navigation_before_thread_started` fails: "New activity" label missing. Owned-transcript mode, which the fork does not start in. Not known whether it is a product bug. |
+| 6 | granted `.git` | Only existing `config` and `hooks` are made read-only; a missing one can be created. `config.worktree` is not protected. |
+| 7 | `git_config_scan.rs` | The secret scan has four rules only. |
+| 8 | `git_remote` | Refuses reftable repositories on push. A global URL rewrite in the user's own git config can change the real destination. Config sections that are not allow-listed are checked against a deny list only. |
+| 9 | `tui/tests/all` | 10 pty tests stop at the endpoint picker; they need a harness that serves `/v1/models`. |
+| 10 | `runtime-agent-instance` tests | 18 fail and one hangs. Not analysed. |
+| 11 | `terminal_size_telemetry.rs:9` | Still treats `otlp-http` / `otlp-grpc` as enabled exporters; those config values still parse although nothing exports. |
+| 12 | terminal title | The endpoint host in the status line pushes the title past its 32-character cut. |
+| 13 | housekeeping | Dev-dependencies not pruned; `deny.toml` `allow-git` leftovers; orphaned `.snap` files of deleted app-server and core tests; about 25 TUI snapshots hard-code `v0.173.0`; the fixture generator's last step fails because `sdk/python` is gone (the JSON and TS schemas are written before it). |
+| 14 | `core/src/config/resolved_permission_profile.rs:15` | `confine_profile(…, None)` binds `:workspace_roots` to the launch directory, not the command cwd, so a root granted relative to the cwd is not writable. Test `command_exec_permission_profile_project_roots_use_command_cwd::local_core`. |
+| 15 | `protocol/src/cwd_confinement.rs:561-572` | When the launch directory is the Codex home, a full-access profile becomes read-only there: the read entry for the Codex home counts as "root already has an entry". |
+| 16 | `protocol/src/cwd_confinement.rs:522-535` | Deny entries for `sessions`, `history.jsonl` and similar are added only if the path exists, so the profile changes after the first rollout is written. Resume then writes a new settings checkpoint and daemon recovery refuses to continue (`app-server/src/request_processors/daemon_continuation.rs:83`). Four app-server tests. Fix: add the entries regardless of existence. |
+| 17 | `model-provider/src/capabilities.rs:21-31` | `ProviderCapabilities::default()` reports `image_generation` and `web_search` as true for a local endpoint; test `read_local_endpoint_provider_capabilities` expects false. One of the two is wrong. |
+| 18 | `core/tests` `wake_reservation` | `guardian_policy_refresh_blocks_turns_and_resumes_queued_work`: after a rejected policy refresh an empty settings update fails validation (`core/src/session/step_settings.rs:329-359`). Not known whether fork regression or already failing upstream. |
+| 19 | session file approval | Seen in one test, not investigated: a file outside the launch directory approved for the session in turn 1 cannot be updated in turn 2 (`apply_patch verification failed … Operation not permitted`, no prompt). |
+| 20 | tests write to `~/.codex` | The app-server test binary writes `tmp/arg0-macos/` and `mcp-oauth-locks/` under `$CODEX_HOME`, which defaults to `~/.codex`. Run tests with `CODEX_HOME` and `TMPDIR` set to scratch directories. |
+
+**Deferred to a later run (decided 2026-12-08)**
+
+Line counts are all `.rs` lines in the crate directory, tests included, measured after this
+patch. Reachability was reasoned from the source, not tested by running. Most of it is dead
+because every ChatGPT-backed credential is refused when loaded
+(`login/src/auth/manager.rs`, `ignore_stored_chatgpt_auth`), so the only credential left is an
+API key.
+
+| Area | Lines | State | What holds it in place |
+|---|---|---|---|
+| `login` | 18.0k | Live: API-key auth, `default_client` headers, credential export, gateway OAuth config. Dead: ChatGPT OAuth, device code, PAT, agent identity. | `CodexAuth` and `AuthManager` are in most core, `model-provider` and app-server signatures. |
+| `otel` | 8.5k | No exporter left. | `SessionTelemetry` is called from about 44 files outside the crate. |
+| `network-proxy` | 32.9k | Flag `network_proxy` is off; the fork's own network gate does not use it. | Its types and environment keys are in core, protocol, config and sandboxing. |
+| `runtime-agent-instance` | 2.7k | Flag off; `register` returns an error. | `RuntimeAuthSlot` / `RuntimeAuthManager` run through core, `model-provider`, `codex-mcp`, `core-plugins`, app-server. |
+| `agent-identity` | 1.0k | Needs an auth mode that is refused, or flag `use_agent_identity` (off). | `login`, `model-provider`, `runtime-agent-instance`, `ext/guardian-v2`. Goes with `login`. |
+| `connectors` | 3.4k | No network code. Tool policy for `[apps]`, a tool cache, plugin app config. | `ConnectorRuntimeManager` is part of `codex-mcp`'s connection manager types. |
+| Rate-limit state | not measured | Fed only by `x-codex-*` response headers, which a self-hosted server does not send. | `ChatWidget` and `App` state, the `/status` card, protocol types. |
+| Remote plugin leftovers | small | Inert: `PluginIdentity::Remote`, `PluginSource::Remote`, remote-only fields on `PluginSummary` / `PluginDetail`, their rendering in `tui/src/chatwidget/plugin_catalog.rs`. | Wire types and saved data. |
+| Luna Reserve model code | not measured | Kept. | Model catalog. |
+| MCP user-verification elicitation | small | Kept in `rmcp-client`, `codex-mcp`, `protocol/src/approvals.rs`. | MCP protocol side, not the removed crate. |
+
+Also: `DEFAULT_CHATGPT_BASE_URL` is still `https://chatgpt.com/backend-api/`
+(`model-provider/src/chatgpt_base_url.rs`); comments that still say "cloud" were not swept.
+
 ## MILESTONES (decided 2026-12-04)
 
 ### M1 — usable, private TUI
@@ -192,18 +366,11 @@ agent-identity, workload-identity, backend-client, connectors) and `login`.
 
 ## Remaining crates to remove
 
-| Crate | Lines | Used by | Notes |
-|---|---|---|---|
-| `chatgpt` | 1.4k | app-server | ChatGPT backend helpers |
-| `aws-auth` | 1.3k | app-server, exec-server-cli, model-provider | Bedrock auth |
-| `agent-identity` | 1.0k | runtime-agent-instance, login, model-provider, ext/guardian-v2 | ChatGPT agent identity |
-| `workload-identity` | 1.7k | login | |
-| `backend-client` | 6.1k | app-server-client, app-server, core, ext/git-attribution, tui, memories/write | ChatGPT backend client (rate limits, memories, git attribution) |
-| `connectors` | 5.7k | app-server, core-plugins, chatgpt, tools, codex-mcp, core, tui, ext/mcp, ext/connectors | ChatGPT apps; its MCP server registration is already disabled |
+See "Deferred to a later run" near the top for the current list. `workload-identity` and
+`user-verification` were removed after build 20.
 
 Also still in the tree:
 - Bedrock / GCP model providers (`model-provider-info` built-ins, config validation)
-- `login` crate: `AuthManager`, token storage/refresh, gateway OAuth sessions (~22k lines incl. tests)
 - Realtime voice (OpenAI Realtime API) deleted from `76efb05ba7` through `446094ee29`: TUI state
   machine and keymap, Core engine and session plumbing, app-server RPCs and wire types, `codex-api`
   websocket/WebRTC transports, thread-store frame history, config keys, feature flags. Kept on

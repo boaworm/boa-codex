@@ -487,13 +487,13 @@ async fn query_credentials_are_not_exposed_by_echoed_errors_or_truncated_request
             let message =
                 "Gateway sign-in failed; check the gateway configuration and credential store.";
             assert_eq!(error.to_string(), message);
-            let failed = crate::OAuthSessionStatus::Failed {
+            let failed = crate::oauth_session::OAuthSessionStatus::Failed {
                 message: message.into(),
             };
             assert_eq!(manager.status().await.unwrap(), failed);
             assert_eq!(
                 events.try_recv().unwrap().status,
-                crate::OAuthSessionStatus::Started
+                crate::oauth_session::OAuthSessionStatus::Started
             );
             let event = events.try_recv().unwrap();
             assert_eq!(event.status, failed);
@@ -832,7 +832,7 @@ async fn cancelled_refresh_still_records_rotated_or_rejected_credentials() {
             drop(cached);
             assert_eq!(
                 manager.status().await.unwrap(),
-                crate::OAuthSessionStatus::NotReady
+                crate::oauth_session::OAuthSessionStatus::NotReady
             );
             assert_eq!(
                 manager.resolve_access_token().await.unwrap_err().kind(),
@@ -851,7 +851,7 @@ async fn cancelled_refresh_still_records_rotated_or_rejected_credentials() {
             );
             assert_eq!(
                 manager.status().await.unwrap(),
-                crate::OAuthSessionStatus::Succeeded
+                crate::oauth_session::OAuthSessionStatus::Succeeded
             );
         }
     }

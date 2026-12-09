@@ -81,7 +81,6 @@ impl EmaAuth {
             bail!(EmaAuthFailure::ReauthenticationRequired);
         }
         let cancellation = config.mcp_ema_cancellation.clone();
-        let policy = config.config_layer_stack.cloud_config_binding().cloned();
         let authority = EmaRequestAuthority::new(cancellation.token(), {
             let cancellation = cancellation.clone();
             let changes = changes.clone();
@@ -89,19 +88,12 @@ impl EmaAuth {
                 !cancellation.is_cancelled()
                     && changes.borrow().login_generation == login_generation
             }
-        })
-        .with_policy(policy.clone());
-        authority.check_new_request()?;
+        });
+        authority.check()?;
         let revocation = tokio::spawn(async move {
             tokio::select! {
                 biased;
                 () = cancellation.cancelled() => {}
-                () = async {
-                    match policy {
-                        Some(policy) => policy.invalidated().await,
-                        None => std::future::pending().await,
-                    }
-                } => {}
                 () = async {
                     while changes.changed().await.is_ok() {
                         if changes.borrow().login_generation != login_generation {
@@ -247,7 +239,7 @@ impl HttpClient for EnterpriseExchangeHttpClient {
         params: HttpRequestParams,
     ) -> BoxFuture<'_, Result<HttpRequestResponse, ExecServerError>> {
         Box::pin(async move {
-            self.authority.check_new_request()?;
+            self.authority.check()?;
             tokio::select! {
                 biased;
                 () = self.cancellation.cancelled() => Err(ExecServerError::HttpRequest("enterprise MCP authorization was revoked".into())),
@@ -264,7 +256,7 @@ impl HttpClient for EnterpriseExchangeHttpClient {
         params: HttpRequestParams,
     ) -> BoxFuture<'_, Result<(HttpRequestResponse, HttpResponseBodyStream), ExecServerError>> {
         Box::pin(async move {
-            self.authority.check_new_request()?;
+            self.authority.check()?;
             tokio::select! {
                 biased;
                 () = self.cancellation.cancelled() => Err(ExecServerError::HttpRequest("enterprise MCP authorization was revoked".into())),

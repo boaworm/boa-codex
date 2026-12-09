@@ -312,7 +312,6 @@ pub enum McpRefreshReason {
     PluginOAuthLoginCompleted,
     PluginUninstalled,
     PreviousRefreshUnpublished,
-    RemotePluginUninstalled,
     RuntimeAuthChanged,
     SelectedCapabilityRootsChanged,
     SessionMcpInputsChanged,
@@ -322,8 +321,6 @@ pub enum McpRefreshReason {
     TurnStartContributorPreparedMcp,
     UserConfigFilesReloaded,
     UserConfigReloaded,
-    /// Links to the field-level diff logged when the installed plugin cache changed.
-    InstalledPluginMetadata(uuid::Uuid),
 }
 
 /// [`ThreadManager`] is responsible for creating threads and maintaining
@@ -359,8 +356,6 @@ pub enum PromptCacheKey {
 
 pub struct StartThreadOptions {
     pub config: Config,
-    /// Opt out of root enrollment unless managed policy requires propagation.
-    pub prevent_daybreak_program_propagation_enrollment: bool,
     /// Trusted host country for the initial thread settings.
     pub request_country: codex_protocol::RequestCountry,
     /// Request-body cache key policy for this thread and its children. Hosts must reapply it on cold resume.
@@ -460,7 +455,6 @@ impl StartThreadOptions {
     pub fn new(config: Config) -> Self {
         Self {
             config,
-            prevent_daybreak_program_propagation_enrollment: false,
             request_country: codex_protocol::RequestCountry::default(),
             prompt_cache_key: PromptCacheKey::default(),
             thread_instructions_provider: None,
@@ -2649,7 +2643,6 @@ impl ThreadManagerState {
         };
         let StartThreadOptions {
             mut config,
-            prevent_daybreak_program_propagation_enrollment,
             request_country,
             prompt_cache_key,
             thread_instructions_provider,
@@ -2673,9 +2666,6 @@ impl ThreadManagerState {
             mut reserved_thread_id,
             disabled_plugin_ids,
         } = options;
-        if prevent_daybreak_program_propagation_enrollment {
-            thread_extension_init.insert(crate::agent::helper_daybreak::PreventRootEnrollment);
-        }
         if resume_preparation.is_some()
             && (config.ephemeral || !matches!(&initial_history, InitialHistory::Resumed(_)))
         {
@@ -3271,16 +3261,6 @@ impl ThreadManagerState {
                 if check_guardian && refresh_crossed_load {
                     reload_policy = true;
                     continue;
-                }
-                // Source validity is held through insertion, after the last await.
-                let binding = (check_guardian && revision != 0)
-                    .then(|| startup_config.config_layer_stack.guardian_policy_binding())
-                    .flatten()
-                    .map(codex_config::CloudConfigBundleBinding::read);
-                if binding.as_ref().is_some_and(|binding| {
-                    binding.status != codex_config::CloudConfigBundleBindingStatus::Current
-                }) {
-                    break policy_changed.to_owned();
                 }
                 mcp_ema_cancellation.publish();
                 let thread = Arc::new(CodexThread::new(

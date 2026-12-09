@@ -613,10 +613,6 @@ async fn handle_approved_mcp_tool_call(
                             "x-codex-root-turn-id".into(),
                             serde_json::json!(turn_context.turn_metadata_state.root_turn_id()),
                         );
-                        meta.insert(
-                            "x-codex-cyber-access-program".into(),
-                            serde_json::json!(turn_context.cyber_access_program),
-                        );
                     }
                     let request_meta = with_mcp_tool_call_ids_meta(
                         request_meta,

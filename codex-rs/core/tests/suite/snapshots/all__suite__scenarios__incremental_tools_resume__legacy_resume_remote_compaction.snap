@@ -16,13 +16,15 @@ Settings:
   text: {"verbosity":"low"}
   tool_choice: "auto"
 -- request 1 (turn) --
-00:additional_tools/developer (2; hash=b3f9de88bb863770):
-        - namespace/functions; hash=ee349513b63bdca2
+00:additional_tools/developer (2; hash=f3618a4d8d775868):
+        - namespace/functions; hash=15e4bc2665379a6c
           - custom/exec
           - function/wait
           - function/exec_command
           - function/write_stdin
+          - function/terminate_process
           - function/request_user_input
+          - function/request_permissions
           - custom/apply_patch
           - function/view_image
         - tool_search: # Tool discovery  Searches over deferred tool metadata with BM25 and exposes matching tools for t...; args=[limit, query]; hash=b573ed69c0b0e6c7
@@ -49,13 +51,15 @@ Settings:
 ## Window 2 (after request 3: input diverged at item 02)
 Settings: same as window 1
 -- request 4 (turn) --
-00:additional_tools/developer (2; hash=b3f9de88bb863770):
-        - namespace/functions; hash=ee349513b63bdca2
+00:additional_tools/developer (2; hash=f3618a4d8d775868):
+        - namespace/functions; hash=15e4bc2665379a6c
           - custom/exec
           - function/wait
           - function/exec_command
           - function/write_stdin
+          - function/terminate_process
           - function/request_user_input
+          - function/request_permissions
           - custom/apply_patch
           - function/view_image
         - tool_search: # Tool discovery  Searches over deferred tool metadata with BM25 and exposes matching tools for t...; args=[limit, query]; hash=b573ed69c0b0e6c7
@@ -90,6 +94,7 @@ Settings: same as window 1
 12:message/developer:
     The following tools are no longer available. Do not call them:
     - functions.exec_command
+    - functions.terminate_process
     - functions.write_stdin
 13:message/user:
     <ENVIRONMENT_CONTEXT>

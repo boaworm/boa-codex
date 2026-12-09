@@ -20,8 +20,7 @@ pub(crate) fn should_retry_with_current_model(
                 | CodexErrorDetails::WorkspaceAccessDenied(_)
                 | CodexErrorDetails::ContentPolicyViolation { .. }
         )
-        || (previous.model_info().slug == current.model_info().slug
-            && previous.cyber_access_program == current.cyber_access_program)
+        || previous.model_info().slug == current.model_info().slug
     {
         return false;
     }

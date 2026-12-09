@@ -329,6 +329,7 @@ impl ChatWidget {
             reason: ev.reason,
             available_decisions,
             network_approval_context: ev.network_approval_context,
+            permission_origins: ev.permission_origins,
             additional_permissions: ev.additional_permissions,
             cwd: Some(ev.cwd.as_path().display().to_string()),
         });
@@ -400,21 +401,6 @@ impl ChatWidget {
                     self.bottom_pane
                         .push_approval_request(request, &self.config.features);
                 }
-                McpServerElicitationRequest::UserVerification {
-                    title, description, ..
-                } => {
-                    self.bottom_pane.push_user_verification_request(
-                        thread_id,
-                        crate::bottom_pane::user_verification::UserVerificationRequest {
-                            thread_label: None,
-                            server_name: params.server_name,
-                            environment_id: params.environment_id,
-                            request_id,
-                            title,
-                            description,
-                        },
-                    );
-                }
                 McpServerElicitationRequest::OpenAiForm { .. }
                 | McpServerElicitationRequest::OpenAiElicitationForm { .. }
                 | McpServerElicitationRequest::Url { .. } => {
@@ -435,17 +421,6 @@ impl ChatWidget {
     pub(crate) fn push_approval_request(&mut self, request: ApprovalRequest) {
         self.bottom_pane
             .push_approval_request(request, &self.config.features);
-        self.request_redraw();
-    }
-
-    pub(crate) fn push_user_verification_request(
-        &mut self,
-        thread_id: ThreadId,
-        request: crate::bottom_pane::user_verification::UserVerificationRequest,
-    ) {
-        // Inactive-thread prompts must leave the foreground stream and command activity intact.
-        self.bottom_pane
-            .push_user_verification_request(thread_id, request);
         self.request_redraw();
     }
 
@@ -480,6 +455,7 @@ impl ChatWidget {
             call_id: ev.call_id,
             environment_id: ev.environment_id,
             reason: ev.reason,
+            permission_origins: ev.permission_origins.map(Into::into),
             permissions: ev.permissions,
         });
         self.bottom_pane
@@ -504,6 +480,35 @@ impl ChatWidget {
                 thread_id,
                 subject: crate::approval_ledger::Subject::Path(format!(
                     "read {} (loaded at startup)",
+                    path.as_path().display()
+                )),
+                verdict: crate::approval_ledger::Verdict::Approved,
+            };
+            if !entries.contains(&entry) {
+                entries.push(entry);
+            }
+        }
+        // What was approved at startup for a git directory outside the launch directory.
+        let startup_entries = codex_protocol::cwd_confinement::startup_grants()
+            .and_then(|grants| grants.file_system)
+            .map(|file_system| file_system.entries)
+            .unwrap_or_default();
+        for grant in startup_entries {
+            let codex_protocol::permissions::FileSystemPath::Path { path } = &grant.path else {
+                continue;
+            };
+            let Ok(path) = path.to_abs_path() else {
+                continue;
+            };
+            let entry = crate::approval_ledger::Entry {
+                thread_id,
+                subject: crate::approval_ledger::Subject::Path(format!(
+                    "{} {} (approved at startup)",
+                    if grant.access.can_write() {
+                        "write"
+                    } else {
+                        "read"
+                    },
                     path.as_path().display()
                 )),
                 verdict: crate::approval_ledger::Verdict::Approved,

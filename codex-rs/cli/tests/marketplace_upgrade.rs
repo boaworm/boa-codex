@@ -1,3 +1,5 @@
+mod common;
+
 use anyhow::Result;
 use codex_core_plugins::installed_marketplaces::marketplace_install_root;
 use codex_utils_absolute_path::AbsolutePathBuf;
@@ -8,6 +10,7 @@ use std::path::Path;
 use tempfile::TempDir;
 
 fn codex_command(codex_home: &Path) -> Result<assert_cmd::Command> {
+    common::write_boa_config(codex_home)?;
     let mut cmd = assert_cmd::Command::new(codex_utils_cargo_bin::cargo_bin("codex")?);
     cmd.env("CODEX_HOME", codex_home);
     Ok(cmd)
@@ -112,7 +115,9 @@ async fn marketplace_upgrade_no_longer_runs_at_top_level() -> Result<()> {
         .args(["marketplace", "upgrade"])
         .assert()
         .failure()
-        .stderr(contains("unrecognized subcommand 'upgrade'"));
+        // boa-codex: without a top-level `update` command clap has no near match to
+        // suggest, so `marketplace` is read as the prompt and `upgrade` is left over.
+        .stderr(contains("unexpected argument 'upgrade' found"));
 
     Ok(())
 }

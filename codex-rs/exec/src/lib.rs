@@ -11,7 +11,6 @@
 use codex_test_provider_support as _;
 
 mod cli;
-mod daybreak;
 mod event_processor;
 mod event_processor_with_human_output;
 pub(crate) mod event_processor_with_jsonl_output;
@@ -68,7 +67,6 @@ use codex_app_server_protocol::TurnStartParams;
 use codex_app_server_protocol::TurnStartResponse;
 use codex_app_server_protocol::TurnStartedNotification;
 use codex_arg0::Arg0DispatchPaths;
-use codex_config::CloudConfigBundleLoader;
 use codex_config::ConfigLayerSource;
 use codex_config::ConfigLoadError;
 use codex_config::ConfigLoadOptions;
@@ -89,7 +87,6 @@ use codex_core::find_thread_meta_by_name_str;
 use codex_core::format_exec_policy_error_with_source;
 use codex_core::path_utils;
 use codex_core::read_session_meta_line;
-use codex_features::Feature;
 use codex_feedback::CodexFeedback;
 use codex_git_utils::get_git_repo_root;
 use codex_history::RolloutItem;
@@ -97,7 +94,6 @@ use codex_history::RolloutLine;
 use codex_login::default_client::set_default_client_residency_requirement;
 use codex_login::default_client::set_default_originator;
 use codex_login::enforce_login_restrictions;
-use codex_login::is_workload_identity_selected;
 use codex_otel::set_parent_from_context;
 use codex_otel::traceparent_context_from_env;
 use codex_protocol::SessionId;
@@ -232,20 +228,17 @@ struct ExecRunArgs {
     config: Config,
     overrides: ConfigOverrides,
     resume_approvals_reviewer_override: Option<codex_app_server_protocol::ApprovalsReviewer>,
-    daybreak_override: Option<bool>,
     dangerously_bypass_approvals_and_sandbox: bool,
     exec_span: tracing::Span,
     images: Vec<PathBuf>,
     json_mode: bool,
     last_message_file: Option<PathBuf>,
     managed_worktree: Option<ManagedExecWorktree>,
-    oss: bool,
     output_schema_path: Option<PathBuf>,
     prompt: Option<String>,
     skip_git_repo_check: bool,
     stderr_with_ansi: bool,
     thread_source: ThreadSource,
-    cyber_access_program: Option<codex_app_server_protocol::CyberAccessProgram>,
 }
 
 struct ManagedExecWorktree {
@@ -286,7 +279,6 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
         strict_config,
         shared,
         thread_source,
-        cyber_access_program,
         skip_git_repo_check,
         trust,
         ephemeral,
@@ -299,17 +291,6 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
         output_schema: output_schema_path,
         mut config_overrides,
     } = cli;
-    if cyber_access_program.is_some() {
-        match command.as_ref() {
-            Some(ExecCommand::Review(_)) => {
-                anyhow::bail!("--cyber-access-program is not supported with `codex exec review`");
-            }
-            Some(ExecCommand::Fork(args)) if args.prompt.is_none() && prompt.is_none() => {
-                anyhow::bail!("Forking with --cyber-access-program requires a prompt");
-            }
-            Some(ExecCommand::Resume(_) | ExecCommand::Fork(_)) | None => {}
-        }
-    }
     let mut shared = shared.into_inner();
     shared.take_auto_review_config_overrides(&mut config_overrides);
     let SharedCliOptions {
@@ -418,10 +399,8 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
             cli_kv_overrides.clone(),
             loader_overrides.clone(),
             strict_config,
-            CloudConfigBundleLoader::default(),
         )
         .await;
-        let gate_cloud_config = CloudConfigBundleLoader::default();
         let gate_config = ConfigBuilder::default()
             .codex_home(codex_home.to_path_buf())
             .cli_overrides(cli_kv_overrides.clone())
@@ -431,7 +410,6 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
             })
             .fallback_cwd(Some(config_cwd.to_path_buf()))
             .strict_config(strict_config)
-            .cloud_config_bundle(gate_cloud_config.clone())
             .build()
             .await?;
         if let Some(ExecCommand::Fork(args)) = command.as_mut() {
@@ -442,7 +420,6 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
                 &cli_kv_overrides,
                 &loader_overrides,
                 worktree::ForkNetwork {
-                    cloud_config_bundle: gate_cloud_config.clone(),
                     policy: embedded_network_policy.clone(),
                 },
                 strict_config,
@@ -461,7 +438,6 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
             })
             .fallback_cwd(Some(config_cwd.to_path_buf()))
             .strict_config(strict_config)
-            .cloud_config_bundle(gate_cloud_config)
             .build()
             .await?;
         if source_config.active_project.is_untrusted() {
@@ -479,7 +455,6 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
             Vec::new(),
             LoaderOverrides::default(),
             strict_config,
-            CloudConfigBundleLoader::default(),
         )
         .await;
         let settings =
@@ -507,16 +482,10 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
         cli_kv_overrides.clone(),
         loader_overrides.clone(),
         strict_config,
-        CloudConfigBundleLoader::default(),
     )
     .await;
     let bootstrap_config_toml = &bootstrap_config.config_toml;
-    let _bootstrap_auth_config = embedded_network_policy
-        .bind_bootstrap_auth(bootstrap_auth_config(&codex_home, &bootstrap_config)?);
-    // API keys cannot fetch workspace-managed configuration. Preserve the
-    // existing ChatGPT bootstrap identity even when model requests allow
-    // CODEX_API_KEY.
-    let cloud_config_bundle = CloudConfigBundleLoader::default();
+    bootstrap_auth_config(&codex_home, &bootstrap_config)?;
     if let Some(worktree) = managed_worktree.as_ref() {
         // Destination auth can fetch source policy that the host bootstrap could not.
         let source_config = ConfigBuilder::default()
@@ -528,7 +497,6 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
             })
             .fallback_cwd(Some(worktree.source_cwd.clone()))
             .strict_config(strict_config)
-            .cloud_config_bundle(cloud_config_bundle.clone())
             .build()
             .await?;
         if source_config.active_project.is_untrusted() {
@@ -548,7 +516,6 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
             discovery_overrides,
             loader_overrides.clone(),
             strict_config,
-            cloud_config_bundle.clone(),
         )
         .await;
         if let Some(project) = saved_config.config_layer_stack.project_trust {
@@ -572,9 +539,6 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
     // Local patch: headless runs use the first local endpoint that serves a model,
     // or the endpoint named by `--local-provider` / `oss_provider` in config.toml.
     let local_selection = {
-        if let Some(err) = codex_model_provider_info::local_endpoints_error() {
-            return Err(anyhow::anyhow!("invalid endpoint config: {err}"));
-        }
         let fixed: Option<Vec<String>> = oss_provider
             .clone()
             .or_else(|| bootstrap_config_toml.oss_provider.clone())
@@ -587,15 +551,15 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
         );
         if !unknown.is_empty() {
             return Err(anyhow::anyhow!(
-                "unknown local endpoint(s): {} (add them to {} or under [model_providers.<id>] with a base_url)",
+                "unknown local endpoint(s): {} (add them to {} under [model_providers.<id>] with a base_url)",
                 unknown.join(", "),
-                codex_model_provider_info::boa_config_path_display()
+                codex_model_provider_info::config_toml_path_display()
             ));
         }
         if targets.is_empty() {
             return Err(anyhow::anyhow!(
-                "no local endpoints configured: create {} (see boa-config.example.json in the source tree)",
-                codex_model_provider_info::boa_config_path_display()
+                "{}",
+                codex_model_provider_info::no_provider_message()
             ));
         }
         let probes = codex_utils_oss::probe_local_endpoints(&targets).await;
@@ -659,7 +623,6 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
             .harness_overrides(overrides)
             .loader_overrides(loader_overrides.clone())
             .strict_config(strict_config)
-            .cloud_config_bundle(cloud_config_bundle.clone())
             .build()
     };
     let mut config = build_exec_config(
@@ -692,10 +655,6 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
             "warning: Untrusted project-local configuration is disabled. Run `codex exec --trust` to allow project configuration and MCP servers for this and future chats in the project, including MCP commands outside the sandbox. Explicitly untrusted projects must have their trust setting updated first."
         );
     }
-    let daybreak_override = cli_kv_overrides
-        .iter()
-        .any(|(key, _)| key == "daybreak")
-        .then_some(config.daybreak_enabled);
     let resume_approvals_reviewer_override = cli_kv_overrides
         .iter()
         .any(|(key, _)| key == "approvals_reviewer")
@@ -715,9 +674,7 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
 
     set_default_client_residency_requirement(config.enforce_residency.value());
 
-    if !is_workload_identity_selected()
-        && let Err(err) = enforce_login_restrictions(&config.auth_config()).await
-    {
+    if let Err(err) = enforce_login_restrictions(&config.auth_config()).await {
         eprintln!("{err}");
         std::process::exit(1);
     }
@@ -807,7 +764,6 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
             ..loader_overrides
         },
         strict_config,
-        cloud_config_bundle,
         embedded_network_policy,
         feedback: CodexFeedback::new(),
         log_db: None,
@@ -830,20 +786,17 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
         config,
         overrides,
         resume_approvals_reviewer_override,
-        daybreak_override,
         dangerously_bypass_approvals_and_sandbox,
         exec_span: exec_span.clone(),
         images,
         json_mode,
         last_message_file,
         managed_worktree,
-        oss,
         output_schema_path,
         prompt,
         skip_git_repo_check,
         stderr_with_ansi,
         thread_source: thread_source.map(Into::into).unwrap_or(ThreadSource::User),
-        cyber_access_program: cyber_access_program.map(Into::into),
     })
     .instrument(exec_span)
     .await
@@ -891,7 +844,6 @@ async fn load_bootstrap_config_or_exit(
     cli_kv_overrides: Vec<(String, codex_config::TomlValue)>,
     loader_overrides: LoaderOverrides,
     strict_config: bool,
-    cloud_config_bundle: CloudConfigBundleLoader,
 ) -> ConfigTomlLoadResult {
     match load_config_toml_with_layer_stack(
         codex_home,
@@ -900,7 +852,6 @@ async fn load_bootstrap_config_or_exit(
         ConfigLoadOptions {
             loader_overrides,
             strict_config,
-            cloud_config_bundle,
         },
     )
     .await
@@ -932,34 +883,18 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
         config,
         overrides,
         resume_approvals_reviewer_override,
-        daybreak_override,
         dangerously_bypass_approvals_and_sandbox,
         exec_span,
         images,
         json_mode,
         last_message_file,
         managed_worktree,
-        oss,
         output_schema_path,
         prompt,
         skip_git_repo_check,
         stderr_with_ansi,
         thread_source,
-        cyber_access_program,
     } = args;
-
-    if config.features.enabled(Feature::CliDaybreak)
-        && config.daybreak_enabled
-        && !matches!(&command, Some(ExecCommand::Review(_)))
-    {
-        anyhow::ensure!(
-            !oss || matches!(
-                &command,
-                Some(ExecCommand::Resume(_) | ExecCommand::Fork(_))
-            ),
-            "Daybreak requires the OpenAI model provider"
-        );
-    }
 
     let mut event_processor: Box<dyn EventProcessor> = match json_mode {
         true => Box::new(EventProcessorWithJsonOutput::new(last_message_file.clone())),
@@ -1093,7 +1028,6 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
             })?,
     );
 
-    let mut daybreak_enabled = config.daybreak_enabled;
     let mut resumed_workspace_roots = None;
     let mut first_turn_cwd = Some(default_cwd);
     let mut first_turn_workspace_roots = None;
@@ -1140,9 +1074,6 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
                 }));
                 first_turn_workspace_roots = Some(roots);
             }
-            daybreak_enabled = daybreak_override
-                .or(response.thread.daybreak_enabled)
-                .unwrap_or(false);
             (response.thread.history_mode, session_configured)
         } else {
             let response = start_thread(&client, &mut request_ids, &config, &thread_source)
@@ -1165,24 +1096,6 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
             resolve_resume_thread_id(&client, &config, state_db.as_ref(), &source_args)
                 .await?
                 .ok_or_else(|| anyhow::anyhow!("Session not found: {}", args.session_id))?;
-        let source_daybreak = if config.ephemeral && daybreak_override.is_none() {
-            let response: ThreadReadResponse = send_request_with_response(
-                &client,
-                ClientRequest::ThreadRead {
-                    request_id: request_ids.next(),
-                    params: ThreadReadParams {
-                        thread_id: source_thread_id.clone(),
-                        include_turns: false,
-                    },
-                },
-                "thread/read",
-            )
-            .await
-            .map_err(anyhow::Error::msg)?;
-            response.thread.daybreak_enabled
-        } else {
-            None
-        };
         let permissions = permissions_selection_from_config(&config);
         let sandbox = permissions.is_none().then(|| {
             sandbox_mode_from_permission_profile(
@@ -1237,10 +1150,6 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
             response.reasoning_effort,
         )
         .map_err(anyhow::Error::msg)?;
-        daybreak_enabled = daybreak_override
-            .or(response.thread.daybreak_enabled)
-            .or(source_daybreak)
-            .unwrap_or(false);
         (response.thread.history_mode, session_configured)
     } else {
         let response = start_thread(&client, &mut request_ids, &config, &thread_source)
@@ -1315,24 +1224,6 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
             items,
             output_schema,
         } => {
-            let cyber_access_program = match cyber_access_program {
-                Some(program) => Some(program),
-                None if config.features.enabled(Feature::CliDaybreak) => {
-                    daybreak::program_for_turn(
-                        &config.features,
-                        &client,
-                        &mut request_ids,
-                        &session_configured.model,
-                        &session_configured.model_provider_id,
-                        config
-                            .model_providers
-                            .get(&session_configured.model_provider_id),
-                        daybreak_enabled,
-                    )
-                    .await?
-                }
-                None => None,
-            };
             let response: TurnStartResponse = send_request_with_response(
                 &client,
                 ClientRequest::TurnStart {
@@ -1365,7 +1256,6 @@ async fn run_exec_session(args: ExecRunArgs) -> anyhow::Result<()> {
                         output_schema,
                         collaboration_mode: None,
                         multi_agent_mode: None,
-                        cyber_access_program,
                     },
                 },
                 "turn/start",
@@ -1624,7 +1514,6 @@ fn thread_start_params_from_config(
         permissions,
         config: thread_config_overrides_from_config(config),
         ephemeral: Some(config.ephemeral),
-        daybreak_enabled: (config.daybreak_enabled && !config.ephemeral).then_some(true),
         history_mode: (!config.ephemeral).then_some(ThreadHistoryMode::Paginated),
         thread_source: Some(thread_source.clone()),
         ..ThreadStartParams::default()

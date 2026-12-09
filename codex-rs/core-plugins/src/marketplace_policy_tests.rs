@@ -400,12 +400,12 @@ url = "https://github.com/openai/plugins.git"
             OPENAI_BUNDLED_MARKETPLACE_NAME,
             OPENAI_BUNDLED_ALPHA_MARKETPLACE_NAME,
             OPENAI_PRIMARY_RUNTIME_MARKETPLACE_NAME,
-            crate::remote::REMOTE_GLOBAL_MARKETPLACE_NAME,
-            crate::remote::REMOTE_CREATED_BY_ME_MARKETPLACE_NAME,
-            crate::remote::REMOTE_WORKSPACE_MARKETPLACE_NAME,
-            crate::remote::REMOTE_WORKSPACE_SHARED_WITH_ME_MARKETPLACE_NAME,
-            crate::remote::REMOTE_WORKSPACE_SHARED_WITH_ME_PRIVATE_MARKETPLACE_NAME,
-            crate::remote::REMOTE_WORKSPACE_SHARED_WITH_ME_UNLISTED_MARKETPLACE_NAME,
+            "openai-curated-remote",
+            "created-by-me-remote",
+            "workspace-directory",
+            "workspace-shared-with-me",
+            "workspace-shared-with-me-private",
+            "workspace-shared-with-me-unlisted",
         ] {
             assert!(
                 MarketplacePolicy::from_requirements(config.requirements())

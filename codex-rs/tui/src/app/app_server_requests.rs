@@ -78,7 +78,6 @@ pub(super) struct PendingAppServerRequests {
     permissions_approvals: HashMap<(String, String), PendingServerRequest>,
     user_inputs: HashMap<(String, String), VecDeque<PendingUserInputRequest>>,
     mcp_requests: HashMap<McpRequestKey, PendingServerRequest>,
-    pub(super) user_verification: super::user_verification_requests::UserVerificationRequests,
 }
 
 impl PendingAppServerRequests {
@@ -94,17 +93,6 @@ impl PendingAppServerRequests {
         self.permissions_approvals.clear();
         self.user_inputs.clear();
         self.mcp_requests.clear();
-        self.user_verification.clear();
-    }
-
-    pub(super) fn cancel_thread_verification(&mut self, thread_id: &str) {
-        for (server_name, request_id) in self.user_verification.cancel_thread(thread_id) {
-            self.mcp_requests.remove(&McpRequestKey {
-                thread_id: Self::canonical_thread_id(thread_id),
-                server_name,
-                request_id,
-            });
-        }
     }
 
     #[cfg(test)]
@@ -183,8 +171,6 @@ impl PendingAppServerRequests {
             }
             ServerRequest::McpServerElicitationRequest { request_id, params } => {
                 let thread_id = Self::canonical_thread_id(&params.thread_id);
-                self.user_verification
-                    .note_request(&thread_id, request_id, params);
                 self.mcp_requests.insert(
                     McpRequestKey {
                         thread_id,
@@ -253,58 +239,7 @@ impl PendingAppServerRequests {
         T: Into<AppCommand>,
     {
         let thread_id = Self::canonical_thread_id(thread_id);
-        let op: AppCommand = match op.into() {
-            AppCommand::ResolveUserVerification {
-                server_name,
-                request_id,
-                response,
-            } => {
-                let (decision, content, meta) = match response {
-                    crate::app_command::UserVerificationResponse::Accept { proof } => (
-                        codex_app_server_protocol::McpServerElicitationAction::Accept,
-                        Some(
-                            serde_json::to_value(proof)
-                                .map_err(|_| "Invalid verification proof".to_string())?,
-                        ),
-                        None,
-                    ),
-                    crate::app_command::UserVerificationResponse::Cancel => (
-                        codex_app_server_protocol::McpServerElicitationAction::Cancel,
-                        None,
-                        Some(serde_json::json!({"openai/userVerificationReason": "userCancelled"})),
-                    ),
-                    crate::app_command::UserVerificationResponse::Failed { error } => {
-                        // Serialize only the closed protocol reason, never the display message.
-                        let error = serde_json::to_value(error)
-                            .map_err(|_| "Invalid verification error".to_string())?;
-                        (
-                            codex_app_server_protocol::McpServerElicitationAction::Cancel,
-                            None,
-                            Some(
-                                serde_json::json!({"openai/userVerificationReason": error["reason"]}),
-                            ),
-                        )
-                    }
-                };
-                AppCommand::ResolveElicitation {
-                    server_name,
-                    request_id,
-                    decision,
-                    content,
-                    meta,
-                }
-            }
-            op => op,
-        };
-        if let AppCommand::ResolveElicitation {
-            server_name,
-            request_id,
-            ..
-        } = &op
-        {
-            self.user_verification
-                .remove(&thread_id, server_name, request_id);
-        }
+        let op: AppCommand = op.into();
         let resolution = match &op {
             AppCommand::ExecApproval { id, decision, .. } => self
                 .exec_approvals
@@ -458,8 +393,6 @@ impl PendingAppServerRequests {
             (key.thread_id == thread_id && &value.request_id == request_id).then(|| key.clone())
         }) {
             self.mcp_requests.remove(&key);
-            self.user_verification
-                .remove(&key.thread_id, &key.server_name, &key.request_id);
             return Some(ResolvedThreadAppServerRequest {
                 thread_id: key.thread_id,
                 request: ResolvedAppServerRequest::McpElicitation {
@@ -651,6 +584,7 @@ mod tests {
                 command: Some("ls".to_string()),
                 cwd: None,
                 command_actions: None,
+                permission_origins: None,
                 additional_permissions: None,
                 proposed_execpolicy_amendment: None,
                 proposed_network_policy_amendments: None,
@@ -789,6 +723,7 @@ mod tests {
                     started_at_ms: 0,
                     cwd: cwd.into(),
                     reason: None,
+                    permission_origins: None,
                     permissions,
                 },
             }),
@@ -829,6 +764,7 @@ mod tests {
                     started_at_ms: 0,
                     cwd: absolute_path(if false { r"C:\tmp" } else { "/tmp" }).into(),
                     reason: None,
+                    permission_origins: None,
                     permissions: serde_json::from_value(json!({
                         "network": { "enabled": null }
                     }))
@@ -1063,6 +999,7 @@ mod tests {
                     command: Some("ls".to_string()),
                     cwd: None,
                     command_actions: None,
+                    permission_origins: None,
                     additional_permissions: None,
                     proposed_execpolicy_amendment: None,
                     proposed_network_policy_amendments: None,

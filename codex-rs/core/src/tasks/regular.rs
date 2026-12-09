@@ -1,4 +1,3 @@
-use crate::agent::helper_daybreak::turn::SavedProgramResolution;
 use std::sync::Arc;
 
 use codex_async_utils::OrCancelExt;
@@ -109,20 +108,6 @@ impl SessionTask for RegularTask {
                 Some(*prewarmed_client_session)
             }
         };
-        if let Some(resolution) = ctx.extension_data.get::<SavedProgramResolution>()
-            && let Err(error) = resolution.validate()
-        {
-            let _ = run_hooks_and_record_input_entries(
-                &sess,
-                &ctx,
-                &ctx.capture_current_model_info(),
-                Some(&input),
-                /*pending_input*/ &[],
-                PersistContext::Standard,
-            )
-            .await;
-            return Err(error);
-        }
         Self::run_turns(
             sess,
             ctx,

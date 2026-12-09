@@ -280,6 +280,43 @@ pub enum ExecApprovalKind {
     WriteStdin,
 }
 
+/// boa-codex: where one permission in an approval prompt comes from. Display only:
+/// what is granted, remembered or run does not depend on it.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionOrigin {
+    /// Asked for now, and not allowed yet.
+    New,
+    /// Goes with this one network command and is never remembered: the network itself,
+    /// the ssh login files, cargo's download caches.
+    ThisCommandOnly,
+    /// Approved earlier in this session or turn.
+    Session,
+    /// Allowed without asking: the launch directory, the toolchain folders.
+    Default,
+}
+
+/// boa-codex: the origin of one path in the permissions shown by an approval prompt.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, JsonSchema, TS)]
+pub struct FileSystemPermissionOrigin {
+    pub path: LegacyAppPathString,
+    /// True for a write permission, false for a read.
+    pub write: bool,
+    pub origin: PermissionOrigin,
+}
+
+/// boa-codex: origins of the permissions an approval prompt shows, so that it can set
+/// what is new apart from what is already allowed. Entries it does not name are shown
+/// without a tag.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq, JsonSchema, TS)]
+pub struct PermissionOrigins {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub network: Option<PermissionOrigin>,
+    #[serde(default)]
+    pub file_system: Vec<FileSystemPermissionOrigin>,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, TS)]
 pub struct ExecApprovalRequestEvent {
     #[serde(skip)]
@@ -345,6 +382,11 @@ pub struct ExecApprovalRequestEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub additional_permissions: Option<AdditionalPermissionProfile>,
+    /// boa-codex: where each of `additional_permissions` comes from. Absent from other
+    /// senders; clients then show the permissions without origins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub permission_origins: Option<PermissionOrigins>,
     /// Ordered list of decisions the client may present for this prompt.
     ///
     /// When absent, clients should derive the legacy default set from the

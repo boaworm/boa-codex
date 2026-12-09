@@ -59,7 +59,6 @@ use codex_app_server_protocol::TurnStartResponse;
 use codex_app_server_protocol::TurnStatus;
 use codex_app_server_protocol::UserInput;
 use codex_arg0::Arg0DispatchPaths;
-use codex_config::CloudConfigBundleLoader;
 use codex_config::LoaderOverrides;
 use codex_core::ARCHIVED_SESSIONS_SUBDIR;
 use codex_core::config::ConfigBuilder;
@@ -957,7 +956,6 @@ async fn thread_turns_list_reads_store_history_without_rollout_path() -> Result<
         cli_overrides: Vec::new(),
         loader_overrides,
         strict_config: false,
-        cloud_config_bundle: CloudConfigBundleLoader::default(),
         embedded_network_policy: Default::default(),
         thread_config_loader: Arc::new(codex_config::NoopThreadConfigLoader),
         feedback: CodexFeedback::new(),
@@ -1029,7 +1027,6 @@ async fn thread_read_loaded_reads_stored_title_and_requested_history_without_rol
         cli_overrides: Vec::new(),
         loader_overrides,
         strict_config: false,
-        cloud_config_bundle: CloudConfigBundleLoader::default(),
         embedded_network_policy: Default::default(),
         thread_config_loader: Arc::new(codex_config::NoopThreadConfigLoader),
         feedback: CodexFeedback::new(),
@@ -1078,7 +1075,6 @@ async fn thread_read_loaded_reads_stored_title_and_requested_history_without_rol
         .update_thread_metadata(UpdateThreadMetadataParams {
             thread_id,
             patch: ThreadMetadataPatch {
-                daybreak_enabled: Some(false),
                 name: Some(Some("  Stored title  ".to_string())),
                 ..Default::default()
             },
@@ -1113,7 +1109,6 @@ async fn thread_read_loaded_reads_stored_title_and_requested_history_without_rol
         .expect("thread/read should succeed");
     let ThreadReadResponse { thread, .. } = serde_json::from_value(result)?;
 
-    assert_eq!(thread.daybreak_enabled, Some(false));
     assert_eq!(thread.status, ThreadStatus::Idle);
     assert_eq!(turn_user_texts(&thread.turns), vec!["history from store"]);
     let [
@@ -1174,7 +1169,6 @@ async fn thread_list_includes_store_thread_without_rollout_path() -> Result<()> 
         cli_overrides: Vec::new(),
         loader_overrides,
         strict_config: false,
-        cloud_config_bundle: CloudConfigBundleLoader::default(),
         embedded_network_policy: Default::default(),
         thread_config_loader: Arc::new(codex_config::NoopThreadConfigLoader),
         feedback: CodexFeedback::new(),

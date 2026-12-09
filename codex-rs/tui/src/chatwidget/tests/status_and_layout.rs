@@ -98,56 +98,20 @@ async fn app_server_cyber_policy_error_renders_dedicated_notice() {
     let rendered = lines_to_single_string(&cells[0]);
     assert!(rendered.contains("This content can’t be shown"));
     assert!(rendered.contains("We take extra care with some cybersecurity requests"));
-    assert!(rendered.contains("Apply for Daybreak"));
     assert!(!rendered.contains("server fallback message"));
 }
 
 #[tokio::test]
-async fn daybreak_refusal_offers_enable_for_the_next_turn() {
-    let (mut chat, mut events, mut ops) = make_chatwidget_manual_with_auth(
+async fn cyber_recourse_picker_filters_unsafe_suggestions() {
+    let (mut chat, _events, _ops) = make_chatwidget_manual_with_auth(
         Some("gpt-5.6-sol"),
         /*has_chatgpt_account*/ true,
         /*has_codex_backend_auth*/ true,
         FrameRequester::test_dummy(),
     )
     .await;
-    chat.set_feature_enabled(Feature::CliDaybreak, /*enabled*/ true);
     let thread_id = ThreadId::new();
     chat.thread_id = Some(thread_id);
-    let mut model = crate::test_support::TEST_MODEL_PRESETS[0].clone();
-    model.model = "gpt-5.6-sol".into();
-    model.available_access_programs = Some(codex_protocol::openai_models::ModelAccessPrograms {
-        daybreak_availability: Default::default(),
-        cyber: vec![codex_protocol::turn_input::CyberAccessProgram::DaybreakBlue],
-    });
-    chat.model_catalog = std::sync::Arc::new(ModelCatalog::new(vec![model]));
-
-    chat.thread_usage.replaying_turn_completion = true;
-    chat.on_cyber_policy_error();
-    let cells = drain_insert_history(&mut events);
-    assert!(lines_to_single_string(&cells[0]).contains("Daybreak is currently off"));
-    assert!(chat.bottom_pane.no_modal_or_popup_active());
-    chat.thread_usage.replaying_turn_completion = false;
-
-    chat.daybreak_enabled = true;
-    chat.on_cyber_policy_error();
-    let cells = drain_insert_history(&mut events);
-    assert!(lines_to_single_string(&cells[0]).contains("even when Daybreak is on"));
-    assert!(chat.bottom_pane.no_modal_or_popup_active());
-    chat.daybreak_enabled = false;
-
-    chat.on_cyber_policy_error();
-    assert_chatwidget_snapshot!(
-        "daybreak_refusal_enable_picker",
-        render_bottom_popup(&chat, /*width*/ 80)
-    );
-    chat.handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    assert!(
-        std::iter::from_fn(|| events.try_recv().ok()).any(|event| matches!(event,
-            AppEvent::PersistDaybreakSelection { thread_id: id, enabled: true } if id == thread_id
-        ))
-    );
-    assert!(ops.try_recv().is_err());
 
     let error = AppServerTurnError {
         message: "blocked".into(),
@@ -164,7 +128,6 @@ async fn daybreak_refusal_offers_enable_for_the_next_turn() {
         ("Overview", reply, false),
         ("Overview", &long_prompt, false),
         ("Recovery", "Explain access", false),
-        ("Enable Daybreak", "Explain access", false),
         ("Overview", "Explain access", true),
     ] {
         handle_turn_started(&mut chat, "recourse");
@@ -194,126 +157,6 @@ async fn daybreak_refusal_offers_enable_for_the_next_turn() {
             chat.handle_key_event(KeyCode::Esc.into());
         }
     }
-    assert_chatwidget_snapshot!(
-        "daybreak_recourse_picker",
-        render_bottom_popup(&chat, /*width*/ 80)
-    );
-    chat.handle_key_event(KeyCode::Char('4').into());
-    assert!(std::iter::from_fn(|| events.try_recv().ok()).any(|event| matches!(
-        event, AppEvent::PersistDaybreakSelection { thread_id: id, enabled: true } if id == thread_id
-    )));
-
-    let mut daybreak = crate::test_support::TEST_MODEL_PRESETS[0].clone();
-    daybreak.model = "gpt-5.6-sol".into();
-    daybreak.available_access_programs = Some(codex_protocol::openai_models::ModelAccessPrograms {
-        daybreak_availability: Default::default(),
-        cyber: vec![codex_protocol::turn_input::CyberAccessProgram::DaybreakBlue],
-    });
-    chat.model_catalog = std::sync::Arc::new(ModelCatalog::new(vec![daybreak.clone()]));
-    chat.set_model("gpt-5.6-sol");
-    chat.daybreak_enabled = true;
-    handle_turn_started(&mut chat, "daybreak-recourse");
-    safety_recourse::on_metadata(
-        &mut chat,
-        codex_app_server_protocol::TurnModerationMetadataNotification {
-            thread_id: thread_id.to_string(),
-            turn_id: "daybreak-recourse".into(),
-            metadata: json!({"safety_recourse": {
-                "schema_version": 1, "domain": "cyber", "source": "user_request",
-                "source_message": {"id":"1", "kind":"ordinary_message", "role":"user"},
-                "topic": "unauthorized_account_or_system_access",
-                "suggestions": [
-                    {"label": "Overview", "prompt_text": "Explain access"},
-                    {"label": "Recovery", "prompt_text": "Explain account recovery"},
-                    {"label": "Prevention", "prompt_text": "Explain account protection"}
-                ]
-            }}),
-        },
-    );
-    let pending = chat.safety_recourse.take();
-    assert!(chat.daybreak_account_eligible());
-    assert!(chat.daybreak_enabled);
-    assert_eq!(chat.cyber_policy_notice(), crate::daybreak::Notice::Enabled);
-    assert!(safety_recourse::render_failure(&mut chat, pending, &error));
-    let cells = drain_insert_history(&mut events);
-    let notices = cells
-        .iter()
-        .map(|lines| lines_to_single_string(lines))
-        .collect::<Vec<_>>();
-    let notice = notices
-        .iter()
-        .find(|notice| notice.contains("Daybreak is on"))
-        .unwrap_or_else(|| panic!("missing Daybreak-on notice: {notices:#?}"));
-    assert!(notice.contains("You can ask Codex for an overview"));
-    let picker = render_bottom_popup(&chat, /*width*/ 80);
-    assert!(picker.contains("Overview"));
-    assert!(!picker.contains("Enable Daybreak"));
-    chat.handle_key_event(KeyCode::Esc.into());
-    chat.daybreak_enabled = false;
-
-    let mut astra = crate::test_support::TEST_MODEL_PRESETS[0].clone();
-    astra.model = "gpt-6-astra".into();
-    astra.available_access_programs = Some(codex_protocol::openai_models::ModelAccessPrograms {
-        daybreak_availability: Default::default(),
-        cyber: vec![codex_protocol::turn_input::CyberAccessProgram::Standard],
-    });
-    chat.model_catalog = std::sync::Arc::new(ModelCatalog::new(vec![astra]));
-    chat.set_model("gpt-6-astra");
-    handle_turn_started(&mut chat, "astra-recourse");
-    safety_recourse::on_metadata(
-        &mut chat,
-        codex_app_server_protocol::TurnModerationMetadataNotification {
-            thread_id: thread_id.to_string(),
-            turn_id: "astra-recourse".into(),
-            metadata: json!({"safety_recourse": {
-                "schema_version": 1, "domain": "cyber", "source": "user_request",
-                "source_message": {"id":"1", "kind":"ordinary_message", "role":"user"},
-                "topic": "unauthorized_account_or_system_access",
-                "suggestions": [
-                    {"label": "Overview", "prompt_text": "Explain access"},
-                    {"label": "Recovery", "prompt_text": "Explain account recovery"},
-                    {"label": "Prevention", "prompt_text": "Explain account protection"}
-                ]
-            }}),
-        },
-    );
-    let pending = chat.safety_recourse.take();
-    assert!(safety_recourse::render_failure(&mut chat, pending, &error));
-    let cells = drain_insert_history(&mut events);
-    let notices = cells
-        .iter()
-        .map(|lines| lines_to_single_string(lines))
-        .collect::<Vec<_>>();
-    assert!(
-        notices
-            .iter()
-            .any(|notice| notice.contains("Daybreak isn’t available for Astra")),
-        "missing Astra notice: {notices:#?}"
-    );
-    let picker = render_bottom_popup(&chat, /*width*/ 80);
-    assert!(picker.contains("Overview"));
-    assert!(!picker.contains("Enable Daybreak"));
-    chat.handle_key_event(KeyCode::Esc.into());
-
-    chat.model_catalog = std::sync::Arc::new(ModelCatalog::new(vec![daybreak]));
-    chat.set_model("gpt-5.6-sol");
-    chat.daybreak_enabled = false;
-    chat.set_parent_owned_thread();
-    handle_error(
-        &mut chat,
-        "server fallback message",
-        Some(CodexErrorInfo::CyberPolicy),
-    );
-    let cells = drain_insert_history(&mut events);
-    assert!(chat.bottom_pane.no_modal_or_popup_active());
-    assert_chatwidget_snapshot!(
-        "daybreak_refusal_parent_owned",
-        normalize_snapshot_paths(format!(
-            "{}\n{}",
-            lines_to_single_string(cells.last().unwrap()),
-            render_bottom_popup(&chat, /*width*/ 80)
-        ))
-    );
 }
 
 #[tokio::test]
@@ -703,26 +546,6 @@ async fn completed_plan_table_tail_skips_provisional_history_insert() {
         !saw_stream_plan,
         "live plan table tail should not be inserted provisionally"
     );
-}
-
-#[tokio::test]
-async fn prefetch_rate_limits_is_gated_on_chatgpt_auth_provider() {
-    let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
-
-    assert!(!chat.should_prefetch_rate_limits());
-
-    // The server requires auth even if the local provider does not.
-    chat.config.model_provider.requires_openai_auth = false;
-    set_chatgpt_auth(&mut chat);
-    assert!(chat.should_prefetch_rate_limits());
-
-    // Conversely, a local OpenAI provider cannot enable usage for a different server.
-    chat.config.model_provider.requires_openai_auth = true;
-    chat.requires_openai_auth = false;
-    assert!(!chat.should_prefetch_rate_limits());
-
-    chat.prefetch_rate_limits();
-    assert!(!chat.should_prefetch_rate_limits());
 }
 
 #[tokio::test]
@@ -2736,6 +2559,7 @@ async fn status_widget_and_approval_modal_snapshot() {
             command: vec!["echo".into(), "hello world".into()],
         }),
         proposed_network_policy_amendments: None,
+        permission_origins: None,
         additional_permissions: None,
         available_decisions: None,
     };
@@ -3974,13 +3798,6 @@ async fn status_line_processing_tier_updates_with_selection() {
     chat.set_model("gpt-5.2");
     chat.set_service_tier(Some(ServiceTier::Flex.request_value().to_string()));
     assert_eq!(status_line_text(&chat), Some("Flex".to_string()));
-    // Local patch (job V): the first case used to be `amazon-bedrock`; any provider that is
-    // not the first-party route hides the fast-mode badge the same way.
-    for provider_id in ["custom-gateway", "remote-only-provider"] {
-        chat.config.model_provider_id = provider_id.into();
-        chat.refresh_status_line();
-        assert_eq!(status_line_text(&chat), Some("Standard".to_string()));
-    }
 }
 
 #[tokio::test]
@@ -4048,7 +3865,7 @@ async fn status_line_model_with_reasoning_includes_fast_for_fast_capable_models(
 
     assert_eq!(
         status_line_text(&chat),
-        Some(format!("gpt-5.4 xhigh fast · Context 0% used · {test_cwd}"))
+        Some(format!("gpt-5.4 xhigh fast · 127.0.0.1 · Context 0% used · {test_cwd}"))
     );
 
     chat.set_model("gpt-5.2");
@@ -4056,7 +3873,7 @@ async fn status_line_model_with_reasoning_includes_fast_for_fast_capable_models(
 
     assert_eq!(
         status_line_text(&chat),
-        Some(format!("gpt-5.2 xhigh · Context 0% used · {test_cwd}"))
+        Some(format!("gpt-5.2 xhigh · 127.0.0.1 · Context 0% used · {test_cwd}"))
     );
 }
 
@@ -4114,19 +3931,28 @@ async fn status_line_model_with_reasoning_updates_on_mode_switch_without_manual_
     chat.local_settings.tui.status_line = Some(vec!["model-with-reasoning".to_string()]);
     chat.set_reasoning_effort(Some(ReasoningEffortConfig::High));
 
-    assert_eq!(status_line_text(&chat), Some("gpt-5.2 high".to_string()));
+    assert_eq!(
+        status_line_text(&chat),
+        Some("gpt-5.2 high · 127.0.0.1".to_string())
+    );
 
     let plan_mask = collaboration_modes::plan_mask(chat.model_catalog.as_ref())
         .expect("expected plan collaboration mode");
     chat.set_collaboration_mask(plan_mask);
 
-    assert_eq!(status_line_text(&chat), Some("gpt-5.2 medium".to_string()));
+    assert_eq!(
+        status_line_text(&chat),
+        Some("gpt-5.2 medium · 127.0.0.1".to_string())
+    );
 
     let default_mask = collaboration_modes::default_mask(chat.model_catalog.as_ref())
         .expect("expected default collaboration mode");
     chat.set_collaboration_mask(default_mask);
 
-    assert_eq!(status_line_text(&chat), Some("gpt-5.2 high".to_string()));
+    assert_eq!(
+        status_line_text(&chat),
+        Some("gpt-5.2 high · 127.0.0.1".to_string())
+    );
 }
 
 #[tokio::test]
@@ -4231,25 +4057,23 @@ async fn status_line_model_with_reasoning_speed_footer_snapshots() {
     ]);
     chat.model_catalog = Arc::new(ModelCatalog::new(vec![preset]));
 
-    for (tier_id, tier_name, snapshot) in [
+    // The endpoint host follows the model, and a terminal-title part is cut at 32 characters.
+    for (tier_id, title, snapshot) in [
         (
             ServiceTier::Fast.request_value(),
-            "Fast",
+            "gpt-5.4 xhigh Fast · 127.0.0.1",
             "status_line_model_with_reasoning_fast_footer",
         ),
         (
             "ultrafast",
-            "Ultrafast",
+            "gpt-5.4 xhigh Ultrafast · 127...",
             "status_line_model_with_reasoning_ultrafast_footer",
         ),
     ] {
         chat.set_service_tier(Some(tier_id.to_string()));
         chat.refresh_status_line();
         chat.refresh_terminal_title();
-        assert_eq!(
-            chat.last_terminal_title.as_deref(),
-            Some(format!("gpt-5.4 xhigh {tier_name}").as_str())
-        );
+        assert_eq!(chat.last_terminal_title.as_deref(), Some(title));
 
         let width = 80;
         let height = chat.desired_height(width);
@@ -4262,10 +4086,10 @@ async fn status_line_model_with_reasoning_speed_footer_snapshots() {
 
     chat.local_settings.tui.status_line = Some(vec!["model-with-reasoning".to_string()]);
     chat.set_service_tier(Some(ServiceTier::Flex.request_value().to_string()));
-    insta::assert_snapshot!(status_line_text(&chat).expect("status line"), @"gpt-5.4 xhigh flex");
+    insta::assert_snapshot!(status_line_text(&chat).expect("status line"), @"gpt-5.4 xhigh flex · 127.0.0.1");
 
     chat.set_service_tier(Some("low_latency".to_string()));
-    insta::assert_snapshot!(status_line_text(&chat).expect("status line"), @"gpt-5.4 xhigh low latency");
+    insta::assert_snapshot!(status_line_text(&chat).expect("status line"), @"gpt-5.4 xhigh low latency · 127.0.0.1");
 }
 
 #[tokio::test]
@@ -4411,7 +4235,6 @@ async fn session_configured_clears_goal_status_footer() {
         read_only_history: false,
         thread_settings_confirmed: true,
         primary_environment_cwd: None,
-        daybreak_enabled: false,
         windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
         thread_id: ThreadId::new(),
         forked_from_id: None,

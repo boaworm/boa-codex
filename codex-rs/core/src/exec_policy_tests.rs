@@ -2205,14 +2205,17 @@ async fn forced_rm_requires_approval_or_specific_rejection_on_all_platforms() {
     let policy = ExecPolicyManager::new(Arc::new(Policy::empty()));
     let permissions = SandboxPermissions::UseDefault;
     let dangerous_command = vec_str(&["rm", "-rf", "/important/data"]);
+    let amendment = Some(ExecPolicyAmendment::new(vec_str(&[
+        "rm",
+        "-rf",
+        "/important/data",
+    ])));
+    // Inside the restricted sandbox the forced `rm` is confined to the writable roots by
+    // the sandbox itself, so it runs there without a prompt.
     assert_eq!(
-        ExecApprovalRequirement::NeedsApproval {
-            reason: None,
-            proposed_execpolicy_amendment: Some(ExecPolicyAmendment::new(vec_str(&[
-                "rm",
-                "-rf",
-                "/important/data",
-            ]))),
+        ExecApprovalRequirement::Skip {
+            bypass_sandbox: false,
+            proposed_execpolicy_amendment: amendment.clone(),
         },
         policy
             .create_exec_approval_requirement_for_command(ExecApprovalRequest {
@@ -2226,9 +2229,38 @@ async fn forced_rm_requires_approval_or_specific_rejection_on_all_platforms() {
                 allow_prefix_rules: AllowPrefixRules::Honor,
             })
             .await,
-        r#"On all platforms, a forbidden command should require approval
-            (unless AskForApproval::Never is specified)."#
+        "a forced rm that stays inside the restricted sandbox needs no approval"
     );
+
+    // Asking to leave the sandbox, or having no sandbox at all, still requires approval.
+    for (permission_profile, sandbox_permissions) in [
+        (
+            PermissionProfile::read_only(),
+            SandboxPermissions::RequireEscalated,
+        ),
+        (PermissionProfile::Disabled, SandboxPermissions::UseDefault),
+    ] {
+        assert_eq!(
+            ExecApprovalRequirement::NeedsApproval {
+                reason: None,
+                proposed_execpolicy_amendment: amendment.clone(),
+            },
+            policy
+                .create_exec_approval_requirement_for_command(ExecApprovalRequest {
+                    command: &dangerous_command,
+                    approval_policy: AskForApproval::OnRequest,
+                    permission_profile,
+                    environment_policy: None,
+                    windows_sandbox_level: WindowsSandboxLevel::Disabled,
+                    sandbox_permissions,
+                    prefix_rule: None,
+                    allow_prefix_rules: AllowPrefixRules::Honor,
+                })
+                .await,
+            r#"On all platforms, a forbidden command should require approval
+            (unless AskForApproval::Never is specified)."#
+        );
+    }
 
     // A dangerous command should be forbidden if the user has specified
     // AskForApproval::Never.

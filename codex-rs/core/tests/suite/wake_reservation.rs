@@ -5,10 +5,9 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
-use codex_config::CloudConfigBundleLoader;
 use codex_config::LoaderOverrides;
 use codex_config::loader::load_guardian_policy_snapshot;
-use codex_config::test_support::CloudConfigBundleFixture;
+use codex_config::test_support::loader_overrides_with_system_requirements;
 use codex_core::ConfigRefreshOutcome;
 use codex_core::TurnInputRequest;
 use codex_core::config::Config;
@@ -286,13 +285,15 @@ async fn guardian_policy_refresh_blocks_turns_and_resumes_queued_work() -> anyho
     let test = test_codex().build_with_auto_env(&server).await?;
     let codex = &test.codex;
     let model = &test.session_configured.model;
-    let conflict = CloudConfigBundleFixture::loader_with_enterprise_requirement(format!(
-        "allowed_approvals_reviewers = ['user']\n[auto_review]\nrequired_on_models = [{model:?}]"
-    ));
+    let conflict = loader_overrides_with_system_requirements(
+        test.config.codex_home.as_path(),
+        format!(
+            "allowed_approvals_reviewers = ['user']\n[auto_review]\nrequired_on_models = [{model:?}]"
+        ),
+    );
     let blocked = load_guardian_policy_snapshot(
         LOCAL_FS.as_ref(),
         test.config.codex_home.as_path(),
-        &LoaderOverrides::without_managed_config_for_tests(),
         &conflict,
         /*revision*/ 1,
     )
@@ -342,7 +343,6 @@ async fn guardian_policy_refresh_blocks_turns_and_resumes_queued_work() -> anyho
         LOCAL_FS.as_ref(),
         test.config.codex_home.as_path(),
         &LoaderOverrides::without_managed_config_for_tests(),
-        &CloudConfigBundleLoader::default(),
         blocked.revision + 1,
     )
     .await?;

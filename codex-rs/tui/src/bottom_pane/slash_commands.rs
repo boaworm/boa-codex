@@ -58,7 +58,6 @@ pub(crate) struct BuiltinCommandFlags {
     pub(crate) collaboration_modes_enabled: bool,
     pub(crate) plugins_command_enabled: bool,
     pub(crate) service_tier_commands_enabled: bool,
-    pub(crate) daybreak_command_description: Option<&'static str>,
     pub(crate) goal_command_enabled: bool,
     pub(crate) worktrees_enabled: bool,
     pub(crate) side_conversation_active: bool,
@@ -72,9 +71,6 @@ pub(crate) fn builtins_for_input(flags: BuiltinCommandFlags) -> Vec<(&'static st
         .filter(|(_, cmd)| flags.plugins_command_enabled || *cmd != SlashCommand::Plugins)
         .filter(|(_, cmd)| flags.goal_command_enabled || *cmd != SlashCommand::Goal)
         .filter(|(_, cmd)| flags.worktrees_enabled || *cmd != SlashCommand::Worktree)
-        .filter(|(_, cmd)| {
-            flags.daybreak_command_description.is_some() || *cmd != SlashCommand::Daybreak
-        })
         .filter(|(_, cmd)| !flags.side_conversation_active || cmd.available_in_side_conversation())
         .collect()
 }
@@ -114,7 +110,6 @@ pub(crate) fn find_builtin_command(name: &str, flags: BuiltinCommandFlags) -> Op
             .then_some(SlashCommand::Goal)
     })?;
     builtins_for_input(BuiltinCommandFlags {
-        daybreak_command_description: Some(""),
         side_conversation_active: false,
         ..flags
     })
@@ -173,7 +168,6 @@ mod tests {
             collaboration_modes_enabled: true,
             plugins_command_enabled: true,
             service_tier_commands_enabled: true,
-            daybreak_command_description: Some(""),
             goal_command_enabled: true,
             worktrees_enabled: true,
             side_conversation_active: false,

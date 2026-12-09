@@ -375,8 +375,6 @@ pub(crate) fn hook_source_label(source: codex_protocol::protocol::HookSource) ->
         codex_protocol::protocol::HookSource::Mdm => "mdm",
         codex_protocol::protocol::HookSource::SessionFlags => "session_flags",
         codex_protocol::protocol::HookSource::Plugin => "plugin",
-        codex_protocol::protocol::HookSource::CloudRequirements => "cloud_requirements",
-        codex_protocol::protocol::HookSource::CloudManagedConfig => "cloud_managed_config",
         codex_protocol::protocol::HookSource::LegacyManagedConfigFile => {
             "legacy_managed_config_file"
         }

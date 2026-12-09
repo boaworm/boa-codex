@@ -170,12 +170,15 @@ async fn approval_keys_include_environment_id() {
         .expect("build approval action")
         .cache_keys();
 
+    // The remembered scope is the directory that holds the file, so one "don't ask again
+    // for this session" answer covers that whole subtree.
+    let scope_uri = PathUri::from_abs_path(&path.parent().expect("patch file has a parent"));
     assert_eq!(
         serde_json::to_value(&keys).expect("serialize approval keys"),
         serde_json::json!([
             {
                 "environment_id": "remote",
-                "path": path_uri,
+                "path": scope_uri,
             }
         ])
     );

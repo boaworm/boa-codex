@@ -463,51 +463,6 @@
       },
       "type": "object"
     },
-    "AwsSigV4Config": {
-      "additionalProperties": false,
-      "description": "AWS SigV4 action selected by an exact-host, method, and path MITM hook.",
-      "properties": {
-        "access_key_id": {
-          "$ref": "#/definitions/ProxySecretSource"
-        },
-        "max_body_bytes": {
-          "default": 8388608,
-          "format": "uint",
-          "minimum": 0.0,
-          "type": "integer"
-        },
-        "placeholder_access_key_id": {
-          "description": "Nonsecret access key ID installed in the guest AWS profile.",
-          "type": "string"
-        },
-        "port": {
-          "default": 443,
-          "format": "uint16",
-          "minimum": 0.0,
-          "type": "integer"
-        },
-        "region": {
-          "type": "string"
-        },
-        "secret_access_key": {
-          "$ref": "#/definitions/ProxySecretSource"
-        },
-        "service": {
-          "type": "string"
-        },
-        "session_token": {
-          "$ref": "#/definitions/ProxySecretSource"
-        }
-      },
-      "required": [
-        "access_key_id",
-        "placeholder_access_key_id",
-        "region",
-        "secret_access_key",
-        "service"
-      ],
-      "type": "object"
-    },
     "BodySecretReplacement": {
       "additionalProperties": false,
       "properties": {
@@ -3217,10 +3172,6 @@
       "additionalProperties": false,
       "description": "Overrides for the optional API features supported by a custom provider.",
       "properties": {
-        "cyber_access_programs": {
-          "description": "Whether the provider accepts explicit `access_programs.cyber` selections. Defaults to enabled for the built-in OpenAI provider and disabled otherwise. This does not grant program access or change authentication.",
-          "type": "boolean"
-        },
         "external_web_access": {
           "description": "Whether hosted web search may access the live web.",
           "type": "boolean"
@@ -3486,14 +3437,6 @@
     "NetworkMitmActionToml": {
       "additionalProperties": false,
       "properties": {
-        "aws_sigv4": {
-          "allOf": [
-            {
-              "$ref": "#/definitions/AwsSigV4Config"
-            }
-          ],
-          "default": null
-        },
         "body_secret_substitution": {
           "allOf": [
             {
@@ -7802,10 +7745,6 @@
     },
     "computer_use": {
       "$ref": "#/definitions/ComputerUseConfigToml"
-    },
-    "daybreak": {
-      "description": "Default Daybreak preference for new threads and non-interactive turns.",
-      "type": "boolean"
     },
     "default_permissions": {
       "description": "Default permissions profile to apply. Names starting with `:` refer to built-in profiles; other names are resolved from the `[permissions]` table.",

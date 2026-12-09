@@ -3,8 +3,6 @@ use super::*;
 use base64::Engine;
 use codex_config::types::AuthKeyringBackendKind;
 use codex_exec_server::EnvironmentManager;
-use codex_exec_server::HttpRedirectPolicy;
-use codex_exec_server::HttpRequestParams;
 use codex_features::RuntimeAuthMode;
 use codex_http_client::DestinationPolicy;
 use codex_http_client::HttpClientFactory;
@@ -40,8 +38,7 @@ impl codex_login::ExternalAuth for RotatingAuth {
 }
 
 #[tokio::test]
-async fn deferred_connection_keeps_runtime_source_and_captured_account_policy() -> anyhow::Result<()>
-{
+async fn deferred_connection_rejects_openai_destinations_and_never_registers() -> anyhow::Result<()> {
     for mode in [RuntimeAuthMode::DualHeader, RuntimeAuthMode::AssertionOnly] {
         let server = MockServer::start().await;
         Mock::given(path("/agent/register"))
@@ -49,10 +46,6 @@ async fn deferred_connection_keeps_runtime_source_and_captured_account_policy() 
                 "runtime_agent_instance_id": "runtime-mcp", "agent_host_id": "host-a",
                 "actor": {"kind": "chatgpt", "user_id": "user-a", "account_id": "workspace-a"},
             })))
-            .mount(&server)
-            .await;
-        Mock::given(path("/mcp"))
-            .respond_with(ResponseTemplate::new(200))
             .mount(&server)
             .await;
         let home = tempfile::tempdir()?;
@@ -71,7 +64,6 @@ async fn deferred_connection_keeps_runtime_source_and_captured_account_policy() 
             .unwrap()
         };
         let initial = oauth("session-a", "initial");
-        let refreshed = oauth("session-a", "refreshed");
         let source = Arc::new(RotatingAuth(std::sync::RwLock::new(initial.clone())));
         let controller = NetworkPolicyController::default();
         let policy = controller.policy();
@@ -89,7 +81,7 @@ async fn deferred_connection_keeps_runtime_source_and_captured_account_policy() 
             )
             .await,
         );
-        credentials.set_external_auth(source.clone()).await?;
+        credentials.set_external_auth(source).await?;
         assert!(controller.publish(policy.revision(), DestinationPolicy::Unrestricted));
         let runtime = (
             Arc::new(std::sync::OnceLock::from(Arc::new(
@@ -112,7 +104,7 @@ async fn deferred_connection_keeps_runtime_source_and_captured_account_policy() 
             Arc::new(EnvironmentManager::without_environments(factory)),
             home.path().to_path_buf(),
         );
-        let deferred = McpAuthProvider::runtime(runtime.clone(), initial.clone());
+        let deferred = McpAuthProvider::runtime(runtime, initial);
         assert!(server.received_requests().await.unwrap().is_empty());
         let error = deferred
             .resolve(context.clone(), "https://future.openai.com/mcp")
@@ -128,76 +120,15 @@ async fn deferred_connection_keeps_runtime_source_and_captured_account_policy() 
                 ))
         );
         assert!(server.received_requests().await.unwrap().is_empty());
-        let (provider, selected_context) = deferred.resolve(context.clone(), &server.uri()).await?;
-        let first = provider
-            .resolve(&Default::default())
-            .await?
-            .apply_auth_headers(Default::default())
-            .await?;
-        *source.0.write().unwrap() = refreshed.clone();
-        let second = provider
-            .resolve(&Default::default())
-            .await?
-            .apply_auth_headers(Default::default())
-            .await?;
-        let assertion_header = match mode {
-            RuntimeAuthMode::DualHeader => "x-openai-agent-assertion",
-            RuntimeAuthMode::AssertionOnly => "authorization",
-        };
-        assert_ne!(first[assertion_header], second[assertion_header]);
-        if mode == RuntimeAuthMode::DualHeader {
-            assert_eq!(
-                first["authorization"],
-                format!("Bearer {}", initial.get_token()?)
-            );
-            assert_eq!(
-                second["authorization"],
-                format!("Bearer {}", refreshed.get_token()?)
-            );
-        }
-        let request = || HttpRequestParams {
-            method: "GET".into(),
-            url: format!("{}/mcp", server.uri()),
-            headers: Vec::new(),
-            body: None,
-            timeout_ms: Some(1000),
-            redirect_policy: HttpRedirectPolicy::Stop,
-            request_id: "mcp-policy-test".into(),
-            stream_response: false,
-        };
-        let client = selected_context.local_http_client();
-        assert_eq!(client.http_request(request()).await?.status, 200);
-        policy.invalidate();
-        assert!(controller.publish(policy.revision(), DestinationPolicy::Unrestricted));
-        assert!(client.http_request(request()).await.is_err());
-        // A new connection captures the new policy and reuses the same registered runtime.
-        let current = McpAuthProvider::runtime(runtime, refreshed);
-        let (_, current_context) = current.resolve(context, &server.uri()).await?;
-        assert_eq!(
-            current_context
-                .local_http_client()
-                .http_request(request())
-                .await?
-                .status,
-            200
-        );
-        let requests = server.received_requests().await.unwrap();
-        assert_eq!(
-            requests
-                .iter()
-                .filter(|request| request.url.path() == "/agent/register")
-                .count(),
-            1
-        );
-        *source.0.write().unwrap() = oauth("another-session", "replacement");
-        assert!(provider.resolve(&Default::default()).await.is_err());
-        assert_eq!(
-            requests
-                .iter()
-                .filter(|request| request.url.path() == "/mcp")
-                .count(),
-            2
-        );
+        // boa-codex: runtime registration never posts a credential, so a deferred
+        // connection to an otherwise acceptable destination fails without any request.
+        let error = deferred
+            .resolve(context, &server.uri())
+            .await
+            .err()
+            .expect("runtime registration is disabled in this build");
+        assert_eq!(error.to_string(), "runtime registration transport failed");
+        assert!(server.received_requests().await.unwrap().is_empty());
     }
     Ok(())
 }

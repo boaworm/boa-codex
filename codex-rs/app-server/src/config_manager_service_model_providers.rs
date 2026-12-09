@@ -116,10 +116,11 @@ impl ConfigManager {
         let configured = effective
             .get("model_providers")
             .and_then(TomlValue::as_table);
+        let fallback_id = default_local_provider_id();
         let default_id = layers
             .required_model_provider()
             .or_else(|| effective.get("model_provider").and_then(TomlValue::as_str))
-            .or_else(|| default_local_provider_id())
+            .or(fallback_id.as_deref())
             // Local patch (M1.10 item 6): no built-in default. `""` tells the client that
             // nothing is selected yet; the protocol field stays a required string.
             .unwrap_or_default();
@@ -134,8 +135,7 @@ impl ConfigManager {
         let ids: BTreeSet<_> = configured
             .into_iter()
             .flat_map(|table| table.keys().map(String::as_str))
-            // Local patch (M1.10 item 6): the always-listed rows are the boa-config.json
-            // endpoints, not a hard-coded first-party provider.
+            // Local patch (M1.10 item 6): the always-listed rows are the built-in providers (none outside tests), not a hard-coded first-party provider.
             .chain(builtins.keys().map(String::as_str))
             .collect();
         let data = ids
@@ -218,7 +218,7 @@ pub(super) fn writable_user_layer<'a>(
 }
 
 pub(super) fn supported_fields(builtin: Option<&ModelProviderInfo>) -> &'static [&'static str] {
-    // Local patch (M1.10 item 6): a listed built-in is a boa-config.json endpoint, which this
+    // Local patch (M1.10 item 6): a listed built-in is a configured endpoint, which this
     // RPC cannot write; only user-defined blocks are editable.
     if builtin.is_some() {
         &[]

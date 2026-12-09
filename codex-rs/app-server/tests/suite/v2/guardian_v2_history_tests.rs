@@ -258,7 +258,9 @@ async fn guardians_retain_evidence_after_compaction_and_resume(
     let codex_home = TempDir::new()?;
     let mock_config = MockResponsesConfig::new(&responses_url)
         .with_provider_name("OpenAI (test)")
-        .with_provider_config("requires_openai_auth = true\nsupports_websockets = false")
+        // boa-codex: remote compaction no longer follows from a first-party provider name; it
+        // is declared as a provider capability (`model-provider/src/capabilities.rs`).
+        .with_provider_config("supports_websockets = false\ncapabilities = { remote_compaction = \"v2\" }")
         .with_root_config("approvals_reviewer = \"auto_review\"\nmodel_auto_compact_token_limit = 1000000")
         .enable_feature(Feature::DefaultModeRequestUserInput)
         .enable_feature(Feature::GuardianApproval)

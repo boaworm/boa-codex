@@ -667,7 +667,6 @@ async fn recover_turn_if_idle_preserves_id_and_resumes_plan_mode() {
             },
             trace: None,
             prompt_cache_ttl: None,
-            cyber_access_program: None,
         })
         .await
         .expect("recovered turn should start");
@@ -925,7 +924,6 @@ async fn recovery_preserves_durable_turn_attribution(
                     },
                     trace: None,
                     prompt_cache_ttl: None,
-                    cyber_access_program: None,
                 })
                 .await?,
             StartIfIdleSubmission::Started {
@@ -1564,31 +1562,17 @@ async fn start_or_steer_turn_requires_matching_active_output_schema() {
     server.shutdown().await;
 }
 
-#[test_case(Vec::new(), "local"; "automatic")]
-#[test_case(vec![UserInput::Text { text: "Do the work".into(), text_elements: Vec::new() }], "local"; "user")]
-#[cfg_attr(unix, test_case(Vec::new(), "remote"; "remote_stays_idle"))]
+#[test_case(Vec::new(); "automatic")]
+#[test_case(vec![UserInput::Text { text: "Do the work".into(), text_elements: Vec::new() }]; "user")]
 #[tokio::test]
-async fn sampling_is_ready_for_daemon_recovery(
-    input: Vec<UserInput>,
-    executor: &str,
-) -> anyhow::Result<()> {
+async fn sampling_is_ready_for_daemon_recovery(input: Vec<UserInput>) -> anyhow::Result<()> {
     let (release, gate) = oneshot::channel();
     let (server, _completions) = start_streaming_sse_server(vec![vec![StreamingSseChunk {
         gate: Some(gate),
         body: responses::sse_completed("automatic"),
     }]])
     .await;
-    #[cfg(unix)]
-    let remote = if executor == "remote" {
-        Some(core_test_support::exec_server::ExecServerProcess::start().await?)
-    } else {
-        None
-    };
     let mut builder = test_codex();
-    #[cfg(unix)]
-    if let Some(remote) = &remote {
-        builder = builder.with_exec_server_url(&remote.websocket_url);
-    }
     let test = builder.build_with_streaming_server(&server).await?;
     let StartIfIdleSubmission::Started { turn_id, .. } = test
         .codex
@@ -1603,10 +1587,7 @@ async fn sampling_is_ready_for_daemon_recovery(
     )
     .await?;
     let active = test.codex.interrupted_turn().await;
-    assert_eq!(
-        active.map(|(id, _, _)| id),
-        (executor == "local").then_some(turn_id)
-    );
+    assert_eq!(active.map(|(id, _, _)| id), Some(turn_id));
     release.send(()).expect("sampling is waiting");
     wait_for_event(&test.codex, |event| {
         matches!(event, EventMsg::TurnComplete(_))

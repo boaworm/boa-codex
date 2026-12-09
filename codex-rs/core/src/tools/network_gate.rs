@@ -26,7 +26,21 @@ pub(crate) struct NetworkGate {
 
 impl NetworkGate {
     pub(crate) fn reason(&self) -> String {
+        // boa-codex: point at the broker, which needs neither the network nor credentials
+        // in the sandbox. The shell path keeps working as before.
+        if self.has_git_remote_equivalent() {
+            return format!(
+                "Needs network access: {}. The git_remote tool does this without extra permissions.",
+                self.label
+            );
+        }
         format!("Needs network access: {}", self.label)
+    }
+
+    /// Whether the `git_remote` tool can do what the command is for: fetch, pull (a
+    /// fetch and a local merge) or push.
+    pub(crate) fn has_git_remote_equivalent(&self) -> bool {
+        matches!(self.label.as_str(), "git fetch" | "git pull" | "git push")
     }
 
     /// Whether the command may log in over ssh.

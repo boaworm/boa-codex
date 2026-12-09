@@ -135,7 +135,6 @@ impl AttachedApproval {
             )
             .map_err(|err| GuardianReviewSessionOutcome::PromptBuildFailed(err.into()))?;
             let request = review_turn(
-                parent,
                 &approval.context,
                 &config.spawn_config,
                 &config.review_model,

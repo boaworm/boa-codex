@@ -273,8 +273,6 @@ pub(in crate::app) fn overview_thread(
         id: thread_id.to_string(),
         extra: None,
         project_id: None,
-        daybreak_enabled: None,
-        daybreak_program_propagation_enrolled: None,
         session_id: parent_thread_id.unwrap_or(thread_id).to_string(),
         forked_from_id: None,
         attached_to_thread_id: None,
@@ -3352,21 +3350,6 @@ async fn overview_fork_keeps_idle_source_input_queued() -> Result<()> {
                 ready = Some(event);
             }
         }
-        // Failed reattachment can leave the source displayed as a saved replay.
-        app.ensure_thread_channel(source).mark_replay_only();
-        let RequestId::Integer(request) = server.next_request_id() else {
-            panic!("integer request ID")
-        };
-        Box::pin(app.handle_event(
-            &mut tui,
-            &mut server,
-            AppEvent::ForkAgentsOverviewThreadReady { thread_id: source },
-        ))
-        .await?;
-        assert_eq!(app.current_displayed_thread_id(), Some(source));
-        assert_eq!(server.next_request_id(), RequestId::Integer(request + 1));
-        assert!(!app.chat_widget.fork_in_progress);
-        app.app_server_target = AppServerTarget::Embedded;
         Box::pin(app.handle_event(&mut tui, &mut server, ready.expect("fork continuation")))
             .await?;
         assert_ne!(app.current_displayed_thread_id(), Some(source));

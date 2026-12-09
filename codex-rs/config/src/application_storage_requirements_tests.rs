@@ -1,4 +1,4 @@
-//! Exercises managed storage projection, validation, and cloud layer precedence.
+//! Exercises managed storage projection, validation, and layer precedence.
 
 use crate::ConfigRequirementsToml;
 use crate::config_toml::ConfigToml;
@@ -75,13 +75,10 @@ fn storage_requirements_reject_unknown_keys() {
     }
 }
 
-/// Cloud fragments merge per setting without losing independent fields from lower-priority layers.
+/// Managed layers merge per setting without losing independent fields from lower-priority layers.
 #[test]
-fn cloud_storage_layers_preserve_independent_fields_and_precedence() {
+fn storage_layers_preserve_independent_fields_and_precedence() {
     use crate::AbsolutePathBuf;
-    use crate::CloudConfigBundle;
-    use crate::CloudConfigBundleLayers;
-    use crate::CloudRequirementsFragment;
     use crate::RequirementSource;
     use crate::RequirementsLayerEntry;
     use crate::compose_requirements;
@@ -90,29 +87,31 @@ fn cloud_storage_layers_preserve_independent_fields_and_precedence() {
     let projects = home.path().join("projects");
     let chats = home.path().join("chats");
     let local = home.path().join("local");
-    let mut bundle = CloudConfigBundle::default();
-    bundle.requirements_toml.enterprise_managed = vec![
-        CloudRequirementsFragment {
-            id: "high".into(),
-            name: "Projects".into(),
-            contents: format!(
-                "[application.network]\nenabled = false\n[application.storage]\ndefault_project_parent = '{}'",
-                projects.display()
-            ),
-        },
-        CloudRequirementsFragment {
-            id: "low".into(),
-            name: "Storage".into(),
-            contents: format!(
+    // Layers are listed lowest priority first.
+    let mut layers = vec![
+        RequirementsLayerEntry::from_toml(
+            RequirementSource::SystemRequirementsToml {
+                file: base.join("requirements.toml"),
+            },
+            format!(
                 "[application.storage]\ndefault_project_parent = '{}'\nprojectless_workspace_root = '{}'",
                 home.path().display(),
                 chats.display()
             ),
-        },
+        )
+        .with_base_dir(base.clone()),
+        RequirementsLayerEntry::from_toml(
+            RequirementSource::MdmManagedPreferences {
+                domain: "com.openai.codex".into(),
+                key: "requirements".into(),
+            },
+            format!(
+                "[application.network]\nenabled = false\n[application.storage]\ndefault_project_parent = '{}'",
+                projects.display()
+            ),
+        )
+        .with_base_dir(base),
     ];
-    let mut layers = CloudConfigBundleLayers::from_bundle(bundle, &base)
-        .unwrap()
-        .enterprise_managed_requirements;
     let requirements = compose_requirements(layers.clone())
         .unwrap()
         .unwrap()

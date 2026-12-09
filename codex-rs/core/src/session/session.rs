@@ -945,8 +945,6 @@ impl Session {
                 ));
             }
         };
-        let required_cyber_access_programs =
-            thread_extension_init.get::<crate::cyber_access_program::RequiredCyberAccessPrograms>();
         let inherited_session_id = thread_extension_init
             .remove::<InheritedSessionId>()
             .map(|inherited| inherited.0);
@@ -1069,9 +1067,6 @@ impl Session {
                     Arc::default()
                 }
             });
-        let prevent_root_enrollment = thread_extension_init
-            .remove::<crate::agent::helper_daybreak::PreventRootEnrollment>()
-            .is_some();
         let mcp_thread_init = thread_extension_init.clone();
         let thread_extension_data = codex_extension_api::ExtensionData::new_with_init(
             thread_id.to_string(),
@@ -1082,28 +1077,6 @@ impl Session {
             &session_source,
             &initial_history,
         );
-        if let Some(required) = &required_cyber_access_programs {
-            thread_extension_data.insert(
-                crate::cyber_access_program::RequiredCyberAccessProgramsSnapshot(Arc::clone(
-                    required,
-                )),
-            );
-        }
-        // Native children receive their enrollment at spawn. A cold resume or durable fork
-        // has no live attachment, even when the rollout is enabled at startup.
-        if matches!(
-            &initial_history,
-            InitialHistory::New | InitialHistory::Cleared
-        ) && !session_source.is_non_root_agent()
-            && config.features.enabled(Feature::DaybreakProgramPropagation)
-            && (!prevent_root_enrollment
-                || config
-                    .features
-                    .required_value(Feature::DaybreakProgramPropagation)
-                    == Some(true))
-        {
-            thread_extension_data.insert(crate::agent::helper_daybreak::Enrollment::Root);
-        }
         thread_extension_data.insert(crate::context::GuardianReviewEvidence::default());
         // Kick off independent async setup tasks in parallel to reduce startup latency.
         //
@@ -1906,8 +1879,6 @@ impl Session {
                 .or(fork_cache_key),
                 tx_event.clone(),
                 codex_responses_headers,
-                crate::cyber_access_program::ApiKeyCyberAccessPrograms::from_config(&config),
-                required_cyber_access_programs,
             );
             // Once tracing starts, startup cleanup must own the session before the next await.
             let rollout_thread_trace = if matches!(

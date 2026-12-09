@@ -234,9 +234,15 @@ async fn cyber_model_user_approval_never_offers_a_reusable_prefix() -> Result<()
         panic!("expected a one-time command approval request");
     };
     assert_eq!(approval.proposed_execpolicy_amendment, None);
+    // boa-codex offers a session-scoped approval for every plain command
+    // (protocol/src/approvals.rs, "Local patch (M1.7)"); no persistent prefix is proposed.
     assert_eq!(
         approval.effective_available_decisions(),
-        vec![ReviewDecision::Approved, ReviewDecision::Abort],
+        vec![
+            ReviewDecision::Approved,
+            ReviewDecision::ApprovedForSession,
+            ReviewDecision::Abort,
+        ],
     );
     test.codex
         .submit(Op::ExecApproval {

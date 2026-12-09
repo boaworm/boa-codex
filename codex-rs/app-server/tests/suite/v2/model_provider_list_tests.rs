@@ -17,18 +17,15 @@ const CLEARED_AUTH_ENV: &[(&str, Option<&str>)] = &[
 ];
 
 #[tokio::test]
-async fn list_without_provider_definitions_has_no_rows() -> Result<()> {
-    // Local patch (M1.10 item 6): the list always carried a built-in "openai" row and used
-    // `openai_base_url` as its endpoint. There is no built-in provider now, so an empty
-    // `CODEX_HOME` lists nothing and `openai_base_url` no longer reaches the provider rows.
-    for (config, default_id) in [
-        ("", ""),
-        ("model_provider = 'ollama'", "ollama"),
-        ("openai_base_url = 'https://proxy.example.test/v1'", ""),
-        (
-            "openai_base_url = 'https://proxy.example.test/v1?token=test-only'",
-            "",
-        ),
+async fn list_without_provider_definitions_has_only_the_endpoint_row() -> Result<()> {
+    // boa-codex: the server does not start without a provider (`core/src/config/mod.rs`,
+    // "no model provider is configured"), so `TestAppServer` writes one config.toml
+    // endpoint. With no `[model_providers]` block that endpoint is the only row and the
+    // default, and the retired `openai_base_url` key does not reach the provider rows.
+    for config in [
+        "",
+        "openai_base_url = 'https://proxy.example.test/v1'",
+        "openai_base_url = 'https://proxy.example.test/v1?token=test-only'",
     ] {
         let home = TempDir::new()?;
         std::fs::write(home.path().join("config.toml"), config)?;
@@ -44,8 +41,15 @@ async fn list_without_provider_definitions_has_no_rows() -> Result<()> {
         assert_eq!(
             list,
             json!({
-                "data": [],
-                "defaultProviderId":default_id, "canChangeDefault":true,
+                "data": [{
+                    "id": "local-test",
+                    "name": "Local test endpoint",
+                    "baseUrl": null,
+                    "canEdit": false,
+                    "settings": {"type": "customGateway", "auth": {"mode": "none"}},
+                }],
+                "defaultProviderId": "local-test",
+                "canChangeDefault": true,
             })
         );
     }
@@ -55,16 +59,14 @@ async fn list_without_provider_definitions_has_no_rows() -> Result<()> {
 #[tokio::test]
 async fn list_local_endpoint_and_custom_providers_with_editable_settings() -> Result<()> {
     let home = TempDir::new()?;
-    // Local patch (M1.10 item 6): a `boa-config.json` endpoint is the row that is always
-    // present; the retired `openai` / `amazon-bedrock` / `gcp` blocks are rejected by config
+    // Local patch (M1.10 item 6): the retired `openai` / `amazon-bedrock` / `gcp` blocks are rejected by config
     // loading, so they cannot appear here.
-    std::fs::write(
-        home.path().join("boa-config.json"),
-        r#"{"endpoints":[{"id":"office","name":"Office gateway","base_url":"http://127.0.0.1:9/v1"}]}"#,
-    )?;
     std::fs::write(
         home.path().join("config.toml"),
         r#"
+[model_providers.office]
+name = "Office gateway"
+base_url = "http://127.0.0.1:9/v1"
 [model_providers.basic]
 name = "Basic auth gateway"
 base_url = "https://user:password@basic.example.test/v1"

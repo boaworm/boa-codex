@@ -1,4 +1,3 @@
-use codex_config::test_support::CloudConfigBundleFixture;
 use codex_core::EnvironmentConfig;
 use codex_core::TurnInputRequest;
 use codex_core::windows_sandbox::WindowsSandboxLevelExt;
@@ -38,7 +37,7 @@ use codex_utils_output_truncation::approx_tokens_from_byte_count;
 use codex_utils_path_uri::PathUri;
 use core_test_support::TempDirExt;
 use core_test_support::assert_regex_match;
-use core_test_support::managed_network_requirements_loader;
+use core_test_support::MANAGED_NETWORK_REQUIREMENTS;
 use core_test_support::process::process_is_alive;
 use core_test_support::process::wait_for_pid_file;
 use core_test_support::process::wait_for_process_exit;
@@ -302,11 +301,7 @@ async fn exec_command_rejects_login_when_disabled() -> Result<()> {
 async fn exec_command_hides_and_rejects_tty_when_disabled() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
-    let builder = test_codex().with_model("gpt-5.4").with_cloud_config_bundle(
-        CloudConfigBundleFixture::loader_with_enterprise_requirement(
-            "[features]\nunified_exec_tty = false\n",
-        ),
-    );
+    let builder = test_codex().with_model("gpt-5.4").with_managed_requirements("[features]\nunified_exec_tty = false\n");
     let harness = TestCodexHarness::with_auto_env_builder(builder).await?;
     let call_id = "tty-denied";
     let arguments = json!({"cmd": "echo should-not-run > tty-disabled-rejected", "tty": true});
@@ -353,11 +348,7 @@ async fn exec_command_runs_without_tty_when_tty_disabled() -> Result<()> {
         "basic PowerShell execution through Wine is unavailable"
     );
 
-    let builder = test_codex().with_model("gpt-5.4").with_cloud_config_bundle(
-        CloudConfigBundleFixture::loader_with_enterprise_requirement(
-            "[features]\nunified_exec_tty = false\n",
-        ),
-    );
+    let builder = test_codex().with_model("gpt-5.4").with_managed_requirements("[features]\nunified_exec_tty = false\n");
     let harness = TestCodexHarness::with_auto_env_builder(builder).await?;
     let mut responses = Vec::new();
     for (call_id, arguments) in [
@@ -1393,7 +1384,7 @@ allow_local_binding = true
     let permission_profile = permission_profile_for_config.clone();
     let mut builder = test_codex()
         .with_home(home)
-        .with_cloud_config_bundle(managed_network_requirements_loader())
+        .with_managed_requirements(MANAGED_NETWORK_REQUIREMENTS)
         .with_config(move |config| {
             config.permissions.approval_policy = Constrained::allow_any(AskForApproval::Never);
             config
@@ -3352,15 +3343,11 @@ async fn managed_unified_exec_disable_runs_commands_without_retained_authority()
     skip_if_sandbox!(Ok(()));
 
     let server = start_mock_server().await;
-    let mut builder = test_codex().with_cloud_config_bundle(
-        CloudConfigBundleFixture::loader_with_enterprise_requirement(
-            r#"
+    let mut builder = test_codex().with_managed_requirements(r#"
 [features]
 unified_exec = false
 shell_tool = true
-"#,
-        ),
-    );
+"#);
     let test = builder.build_with_auto_env(&server).await?;
     let late_marker = test.config.cwd.join("one-shot-late-marker");
     let call_id = "managed-one-shot";
@@ -3417,15 +3404,11 @@ async fn managed_one_shot_command_is_terminated_when_the_turn_is_interrupted() -
     skip_if_target_windows!(Ok(()), "uses a POSIX command and process checks");
 
     let server = start_mock_server().await;
-    let mut builder = test_codex().with_cloud_config_bundle(
-        CloudConfigBundleFixture::loader_with_enterprise_requirement(
-            r#"
+    let mut builder = test_codex().with_managed_requirements(r#"
 [features]
 unified_exec = false
 shell_tool = true
-"#,
-        ),
-    );
+"#);
     let test = builder.build_with_auto_env(&server).await?;
     let temp_dir = tempfile::tempdir()?;
     let pid_path = temp_dir.path().join("managed_one_shot_pid");

@@ -13,67 +13,6 @@ use crossterm::event::KeyEvent;
 use crossterm::event::KeyModifiers;
 use pretty_assertions::assert_eq;
 
-#[tokio::test]
-async fn switching_to_a_cached_side_chat_clears_the_previous_providers_quota() -> Result<()> {
-    let mut app = make_test_app().await;
-    let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
-    let mut tui = crate::tui::test_support::make_test_tui()?;
-    let started = server.start_thread(&app.config).await?;
-    let parent = started.session.thread_id;
-    app.enqueue_primary_thread_session(started.session, started.turns)
-        .await?;
-    app.drain_active_thread_events(&mut tui).await?;
-    set_chatgpt_auth(&mut app.chat_widget);
-    assert!(app.chat_widget.rate_limit_refresh_interval().is_some());
-    let quota = super::rate_limits::rate_limit_snapshot(
-        /*used_percent*/ 73, /*rate_limit_reached_type*/ None,
-        /*spend_control_reached*/ None,
-    );
-    app.chat_widget.on_rate_limit_snapshot(Some(quota.clone()));
-    let state = serde_json::to_value(app.chat_widget.statusline_state())?;
-    assert_eq!(
-        state["account"]["rate_limits"][0]["primary_limit"]["used_percent"],
-        73.0
-    );
-    let (request_id, hard_stop_generation) = app
-        .rate_limit_refresh_state
-        .start(
-            RateLimitRefreshOrigin::Periodic,
-            &mut app.rate_limit_hard_stop_generation,
-        )
-        .expect("start quota refresh");
-
-    let child = ThreadId::new();
-    let mut session = test_thread_session(child, app.config.cwd.to_path_buf());
-    session.model_provider_id = "task-gateway".into();
-    app.side_threads.insert(child, SideThreadState::new(parent));
-    app.ensure_thread_channel(child)
-        .store
-        .lock()
-        .await
-        .set_session(session, Vec::new());
-    app.select_agent_thread(&mut tui, &mut server, child)
-        .await?;
-
-    Box::pin(app.handle_event(
-        &mut tui,
-        &mut server,
-        AppEvent::RateLimitsLoaded {
-            request_id,
-            hard_stop_generation,
-            origin: RateLimitRefreshOrigin::Periodic,
-            result: Ok(super::rate_limits::account_rate_limits_response(quota)),
-        },
-    ))
-    .await?;
-    let state = serde_json::to_value(app.chat_widget.statusline_state())?;
-    assert_eq!(state["thread"]["model"]["provider"], "task-gateway");
-    assert_eq!(state["account"]["rate_limits"], serde_json::json!([]));
-    assert!(app.chat_widget.rate_limit_refresh_interval().is_none());
-    server.shutdown().await?;
-    Ok(())
-}
-
 
 #[tokio::test]
 async fn widget_replacement_preserves_mention_usage_with_history_disabled() -> Result<()> {

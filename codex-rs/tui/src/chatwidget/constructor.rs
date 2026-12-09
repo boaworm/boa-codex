@@ -96,7 +96,6 @@ impl ChatWidget {
         let config_panel_tui = local_settings.tui.clone();
         let mut widget = Self {
             empty_state_animation: std::cell::RefCell::new(empty_state_animation),
-            daybreak_enabled: false,
             app_event_tx: app_event_tx.clone(),
             frame_requester: frame_requester.clone(),
             codex_op_target,
@@ -167,10 +166,6 @@ impl ChatWidget {
             rate_limit_warnings: RateLimitWarningState::default(),
             clock_format: crate::clock_format::ClockFormat::system(),
             usage_notice_state: usage_notice::UsageNoticeState::default(),
-            backend_banner_state: backend_banners::BackendBannerState::default(),
-            automatic_model_switch_state: backend_banners::AutomaticModelSwitchState::default(),
-            backend_banner_notice_model: None,
-            luna_reserve_notice_account_id: None,
             warning_display_state: WarningDisplayState::default(),
             composer_images: None,
             rendered_selection: Default::default(),
@@ -199,9 +194,6 @@ impl ChatWidget {
             ide_context: IdeContextState::default(),
             plugins_cache: PluginsCacheState::default(),
             plugins_fetch_state: PluginListFetchState::default(),
-            plugin_remote_sections_loading: false,
-            plugin_remote_sections_loaded: false,
-            plugin_remote_section_errors: Vec::new(),
             plugins_active_tab_id: None,
             newly_installed_marketplace_tab_id: None,
             interrupts: InterruptManager::new(),

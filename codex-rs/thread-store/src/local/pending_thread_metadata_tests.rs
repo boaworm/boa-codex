@@ -233,63 +233,6 @@ async fn naming_empty_paginated_thread_propagates_rollout_persistence_failure() 
 }
 
 #[tokio::test]
-async fn saved_daybreak_preference_survives_materialization_and_prefers_the_stored_choice() {
-    let (_home, store, _runtime) = store_with_runtime().await;
-    for (staged, persisted) in [
-        (Some(false), Some(true)),
-        (Some(true), Some(false)),
-        (None, None),
-    ] {
-        let thread_id = ThreadId::new();
-        if staged.is_some() {
-            store
-                .stage_pending_thread_metadata(
-                    thread_id,
-                    ThreadMetadataPatch {
-                        daybreak_enabled: staged,
-                        ..Default::default()
-                    },
-                )
-                .await
-                .expect("stage Daybreak preference");
-        }
-        let pending = crate::PendingDaybreakPreference::read(store.as_ref(), thread_id)
-            .await
-            .expect("read staged preference");
-        let live = LiveThread::create(store.clone(), create_thread_params(thread_id))
-            .await
-            .expect("create thread");
-        live.append_items(&[user_message_item("materialize the saved preference")])
-            .await
-            .expect("materialize thread");
-        assert_pending_metadata_consumed(&store, thread_id).await;
-        assert_eq!(pending.resolve(/*stored*/ None), staged);
-
-        if persisted.is_some() {
-            store
-                .update_thread_metadata(UpdateThreadMetadataParams {
-                    thread_id,
-                    patch: ThreadMetadataPatch {
-                        daybreak_enabled: persisted,
-                        ..Default::default()
-                    },
-                    include_archived: false,
-                })
-                .await
-                .expect("save new preference");
-        }
-        let row = live
-            .read_thread(
-                /*include_archived*/ false, /*include_history*/ false,
-            )
-            .await
-            .expect("read stored preference");
-        assert_eq!(row.daybreak_enabled, persisted);
-        assert_eq!(pending.resolve(row.daybreak_enabled), persisted);
-    }
-}
-
-#[tokio::test]
 async fn pending_thread_metadata_is_consumed_by_first_metadata_update() {
     let (_home, store, runtime) = store_with_runtime().await;
     let thread_id = ThreadId::new();
@@ -448,10 +391,22 @@ async fn deferred_reads_preserve_creation_metadata_and_updates() {
             None
         );
 
+        let project_id = store
+            .create_project(crate::CreateProjectParams {
+                name: "Deferred project".to_string(),
+                roots: Vec::new(),
+                metadata: Default::default(),
+                thread_ids: Vec::new(),
+                idempotency_key: "deferred-project".to_string(),
+            })
+            .await
+            .expect("create project")
+            .project
+            .id;
         let updated = live_thread
             .update_metadata(
                 ThreadMetadataPatch {
-                    daybreak_enabled: Some(true),
+                    project_id: Some(Some(project_id.clone())),
                     ..Default::default()
                 },
                 /*include_archived*/ false,
@@ -474,14 +429,14 @@ async fn deferred_reads_preserve_creation_metadata_and_updates() {
                 updated.parent_thread_id,
                 updated.originator.clone(),
                 updated.history_mode,
-                updated.daybreak_enabled,
+                updated.project_id.clone(),
             ),
             (
                 params.forked_from_id,
                 params.parent_thread_id,
                 Some(params.originator),
                 history_mode,
-                Some(true),
+                Some(project_id),
             )
         );
         assert!(!rollout_path.exists());

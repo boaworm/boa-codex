@@ -12,7 +12,6 @@ use crate::app_event::ExitMode;
 use crate::app_event::HistoryLookupResponse;
 use crate::app_event::PermissionProfileSelection;
 use crate::app_event::PluginLocation;
-use crate::app_event::PluginRemoteSectionError;
 use crate::app_event::RateLimitRefreshOrigin;
 use crate::app_event::ThreadTitleDestination;
 use crate::app_event_sender::AppEventSender;
@@ -107,10 +106,8 @@ use codex_app_server_protocol::McpServerStatusDetail;
 use codex_app_server_protocol::MergeStrategy;
 use codex_app_server_protocol::PluginInstallParams;
 use codex_app_server_protocol::PluginInstallResponse;
-use codex_app_server_protocol::PluginListMarketplaceKind;
 use codex_app_server_protocol::PluginListParams;
 use codex_app_server_protocol::PluginListResponse;
-use codex_app_server_protocol::PluginMarketplaceEntry;
 use codex_app_server_protocol::PluginReadParams;
 use codex_app_server_protocol::PluginReadResponse;
 use codex_app_server_protocol::PluginUninstallParams;
@@ -130,7 +127,6 @@ use codex_app_server_protocol::ThreadStartSource;
 use codex_app_server_protocol::Turn;
 use codex_app_server_protocol::TurnStatus;
 use codex_app_server_protocol::WriteStatus;
-use codex_config::CloudConfigBundleLoader;
 use codex_config::LoaderOverrides;
 use codex_config::types::ApprovalsReviewer;
 use codex_config::types::MemoriesToml;
@@ -205,7 +201,6 @@ mod app_server_event_targets;
 mod app_server_events;
 pub(crate) mod app_server_requests;
 mod app_server_thread_ownership;
-mod backend_banner_fallback;
 mod backend_events;
 mod backend_registry;
 pub(crate) mod backend_selection;
@@ -217,7 +212,6 @@ pub(crate) use cloud_switch_wait::wait_for_cloud_switch;
 mod composer_hints;
 mod config_panel;
 mod config_persistence;
-mod daybreak;
 mod empty_state_policy;
 mod event_dispatch;
 mod exit_summary;
@@ -288,9 +282,6 @@ mod thread_title;
 mod transcript_export;
 mod tui_mode_picker;
 mod user_turn_submission;
-mod user_verification;
-mod user_verification_errors;
-mod user_verification_requests;
 #[cfg(test)]
 #[path = "app/warnings_tests.rs"]
 mod warnings_tests;
@@ -318,10 +309,6 @@ enum ThreadInteractiveRequest {
     AppLink(AppLinkViewParams),
     Approval(ApprovalRequest),
     McpServerElicitation(McpServerElicitationFormRequest),
-    UserVerification {
-        thread_id: ThreadId,
-        request: crate::bottom_pane::user_verification::UserVerificationRequest,
-    },
 }
 
 /// Extracts `receiver_thread_ids` from collab agent tool-call notifications.
@@ -559,7 +546,6 @@ pub(crate) struct App {
     cli_kv_overrides: Vec<(String, TomlValue)>,
     harness_overrides: ConfigOverrides,
     loader_overrides: LoaderOverrides,
-    cloud_config_bundle: CloudConfigBundleLoader,
     runtime_approval_policy_override: Option<RuntimeApprovalPolicyOverride>,
     runtime_approvals_reviewer_override: Option<ApprovalsReviewer>,
     runtime_permission_profile_override: Option<RuntimePermissionProfileOverride>,

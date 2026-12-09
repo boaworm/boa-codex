@@ -152,7 +152,6 @@ async fn connector_results_reach_websocket_without_payload_logs() -> Result<()> 
         text: None,
         generate: None,
         client_metadata: None,
-        access_programs: None,
         request_country: &Default::default(),
     });
     let canonical = serde_json::to_value(&request)?;

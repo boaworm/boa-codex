@@ -16,14 +16,16 @@ Settings:
   text: {"verbosity":"low"}
   tool_choice: "auto"
 -- request 1 (turn) --
-00:additional_tools/developer (3; hash=9af04ba87a0a3228):
-        - namespace/functions; hash=8f4955ac0f6263ad
+00:additional_tools/developer (3; hash=3d99bb042a721f0d):
+        - namespace/functions; hash=f8e10d362caa1f7c
           - function/exec_command
           - function/write_stdin
+          - function/terminate_process
           - function/list_mcp_resources
           - function/list_mcp_resource_templates
           - function/read_mcp_resource
           - function/request_user_input
+          - function/request_permissions
           - custom/apply_patch
           - function/view_image
         - namespace/multi_agent_v1: Tools for spawning and managing sub-agents.; hash=c041c3bd4f63167c

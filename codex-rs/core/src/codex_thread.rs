@@ -701,11 +701,9 @@ impl CodexThread {
             thread_settings,
             trace,
             prompt_cache_ttl,
-            cyber_access_program,
         } = request;
         let start_options = TurnStartOptions {
             prompt_cache_ttl,
-            cyber_access_program,
             ..self.session.recovered_turn_start_options(&turn_id).await
         };
         match self
@@ -1334,13 +1332,6 @@ impl CodexThread {
     /// Returns startup metadata without the one-time initial message replay.
     pub fn startup_metadata(&self) -> &ThreadStartupMetadata {
         &self.startup_metadata
-    }
-
-    /// Whether this live thread joined the Daybreak propagation experiment at startup.
-    pub fn daybreak_program_propagation_enrolled(&self) -> bool {
-        self.thread_extension_data()
-            .get::<crate::agent::helper_daybreak::Enrollment>()
-            .is_some()
     }
 
     pub(crate) fn is_running(&self) -> bool {

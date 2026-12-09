@@ -1,12 +1,9 @@
 use anyhow::Context;
 use anyhow::Result;
-use app_test_support::CLEARED_OPENAI_AUTH_ENV;
-use app_test_support::ChatGptAuthFixture;
 use app_test_support::PathBufExt;
 use app_test_support::TestAppServer;
 use app_test_support::create_mock_responses_server_repeating_assistant;
 use app_test_support::to_response;
-use app_test_support::write_chatgpt_auth;
 use codex_app_server_protocol::AskForApproval;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::ConfigWarningNotification;
@@ -25,32 +22,20 @@ use codex_app_server_protocol::SandboxPolicy;
 use codex_app_server_protocol::ServerNotification;
 use codex_app_server_protocol::TextPosition;
 use codex_app_server_protocol::TextRange;
-use codex_app_server_protocol::ThreadClosedNotification;
 use codex_app_server_protocol::ThreadHistoryMode;
-use codex_app_server_protocol::ThreadListResponse;
-use codex_app_server_protocol::ThreadMetadataUpdateParams;
-use codex_app_server_protocol::ThreadMetadataUpdateResponse;
-use codex_app_server_protocol::ThreadReadParams;
-use codex_app_server_protocol::ThreadReadResponse;
-use codex_app_server_protocol::ThreadResumeParams;
-use codex_app_server_protocol::ThreadResumeResponse;
 use codex_app_server_protocol::ThreadSource;
 use codex_app_server_protocol::ThreadStartParams;
 use codex_app_server_protocol::ThreadStartResponse;
 use codex_app_server_protocol::ThreadStartedNotification;
 use codex_app_server_protocol::ThreadStatus;
 use codex_app_server_protocol::ThreadStatusChangedNotification;
-use codex_app_server_protocol::ThreadUnsubscribeParams;
-use codex_app_server_protocol::ThreadUnsubscribeResponse;
 use codex_app_server_protocol::TurnEnvironmentParams;
 use codex_app_server_protocol::TurnStartParams;
 use codex_app_server_protocol::UserInput as V2UserInput;
 use codex_config::loader::project_trust_key;
-use codex_config::types::AuthCredentialsStoreMode;
 use codex_core::config::set_project_trust_level;
 use codex_exec_server::LOCAL_FS;
 use codex_git_utils::resolve_root_git_project_for_trust;
-use codex_login::REFRESH_TOKEN_URL_OVERRIDE_ENV_VAR;
 use codex_protocol::config_types::SERVICE_TIER_DEFAULT_REQUEST_VALUE;
 use codex_protocol::config_types::TrustLevel;
 use codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_WORKSPACE;
@@ -62,20 +47,10 @@ use serde_json::json;
 use std::path::Path;
 use std::path::PathBuf;
 use tempfile::TempDir;
-use test_case::test_case;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio::time::timeout;
-use wiremock::Mock;
-use wiremock::MockServer;
-use wiremock::ResponseTemplate;
-use wiremock::matchers::method;
-use wiremock::matchers::path;
 
-use super::analytics::assert_basic_thread_initialized_event;
-use super::analytics::mount_analytics_capture;
-use super::analytics::thread_initialized_event;
-use super::analytics::wait_for_analytics_payload;
 
 const DEFAULT_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const INVALID_REQUEST_ERROR_CODE: i64 = -32600;
@@ -102,148 +77,6 @@ async fn start_thread_with_model(
         ..Default::default()
     })
     .await
-}
-
-#[tokio::test]
-async fn thread_start_reports_actual_daybreak_enrollment() -> Result<()> {
-    #[derive(Debug)]
-    enum Policy {
-        Enabled,
-        Required,
-        Disabled,
-    }
-
-    let responses = create_mock_responses_server_repeating_assistant("Done").await;
-    for policy in [Policy::Enabled, Policy::Required, Policy::Disabled] {
-        let codex_home = TempDir::new()?;
-        let enabled = !matches!(policy, Policy::Disabled);
-        create_config_toml(
-            codex_home.path(),
-            &responses.uri(),
-            "thread_unload_delay_secs = 0",
-            &format!("[features]\ndaybreak_program_propagation = {enabled}"),
-        )?;
-        if matches!(policy, Policy::Required) {
-            std::fs::write(
-                codex_home.path().join("requirements.toml"),
-                "[features]\ndaybreak_program_propagation = true\n",
-            )?;
-        }
-        let mut server = TestAppServer::builder()
-            .with_codex_home(codex_home.path())
-            .with_env_overrides(CLEARED_OPENAI_AUTH_ENV)
-            .with_env_overrides(&[("CODEX_SQLITE_HOME", None)])
-            .build_initialized()
-            .await?;
-        let cases: &[(Option<bool>, bool)] = match policy {
-            Policy::Enabled => &[(None, true), (Some(false), false), (Some(true), true)],
-            Policy::Required => &[(Some(false), true)],
-            Policy::Disabled => &[(Some(true), false)],
-        };
-        for &(requested, expected) in cases {
-            let started = server
-                .start_thread(ThreadStartParams {
-                    thread_source: Some(ThreadSource::User),
-                    daybreak_program_propagation_enrolled: requested,
-                    ..Default::default()
-                })
-                .await?;
-            assert_eq!(
-                started.thread.daybreak_program_propagation_enrolled,
-                Some(expected),
-                "policy {policy:?}, requested {requested:?}"
-            );
-            if !matches!(policy, Policy::Enabled) || requested.is_none() {
-                continue;
-            }
-            let thread_id = started.thread.id;
-            timeout(
-                DEFAULT_READ_TIMEOUT,
-                server.start_turn_and_wait_for_completion(TurnStartParams {
-                    thread_id: thread_id.clone(),
-                    input: vec![V2UserInput::Text {
-                        text: "hello".into(),
-                        text_elements: vec![],
-                    }],
-                    ..Default::default()
-                }),
-            )
-            .await??;
-
-            let read = |request_id| ClientRequest::ThreadRead {
-                request_id,
-                params: ThreadReadParams {
-                    thread_id: thread_id.clone(),
-                    include_turns: false,
-                },
-            };
-            let resume = |request_id| ClientRequest::ThreadResume {
-                request_id,
-                params: ThreadResumeParams {
-                    thread_id: thread_id.clone(),
-                    ..Default::default()
-                },
-            };
-            let live: ThreadReadResponse = server.request(read).await?;
-            assert_eq!(
-                live.thread.daybreak_program_propagation_enrolled,
-                Some(expected)
-            );
-            let updated: ThreadMetadataUpdateResponse = server
-                .request(|request_id| ClientRequest::ThreadMetadataUpdate {
-                    request_id,
-                    params: ThreadMetadataUpdateParams {
-                        thread_id: thread_id.clone(),
-                        project_id: None,
-                        git_info: None,
-                        daybreak_enabled: Some(true),
-                    },
-                })
-                .await?;
-            assert_eq!(
-                updated.thread.daybreak_program_propagation_enrolled,
-                Some(expected)
-            );
-            let resumed: ThreadResumeResponse = server.request(resume).await?;
-            assert_eq!(
-                resumed.thread.daybreak_program_propagation_enrolled,
-                Some(expected)
-            );
-            let list_id = server
-                .send_raw_request("thread/list", Some(json!({})))
-                .await?;
-            let list: ThreadListResponse =
-                timeout(DEFAULT_READ_TIMEOUT, server.read_response(list_id)).await??;
-            let listed = list
-                .data
-                .iter()
-                .find(|thread| thread.id == thread_id)
-                .context("started thread absent from list")?;
-            assert_eq!(listed.daybreak_program_propagation_enrolled, Some(expected));
-
-            let _: ThreadUnsubscribeResponse = server
-                .request(|request_id| ClientRequest::ThreadUnsubscribe {
-                    request_id,
-                    params: ThreadUnsubscribeParams {
-                        thread_id: thread_id.clone(),
-                    },
-                })
-                .await?;
-            let _: ThreadClosedNotification = timeout(
-                DEFAULT_READ_TIMEOUT,
-                server.read_notification("thread/closed"),
-            )
-            .await??;
-            let stored: ThreadReadResponse = server.request(read).await?;
-            assert_eq!(stored.thread.daybreak_program_propagation_enrolled, None);
-            let cold: ThreadResumeResponse = server.request(resume).await?;
-            assert_eq!(
-                cold.thread.daybreak_program_propagation_enrolled,
-                Some(false)
-            );
-        }
-    }
-    Ok(())
 }
 
 #[tokio::test]
@@ -571,7 +404,7 @@ async fn thread_start_history_mode_accepts_legacy_and_paginated() -> Result<()> 
 async fn thread_start_accepts_absolute_runtime_workspace_roots() -> Result<()> {
     let server = create_mock_responses_server_repeating_assistant("Done").await;
     let codex_home = TempDir::new()?;
-    create_config_toml_without_approval_policy(codex_home.path(), &server.uri())?;
+    create_config_toml_without_cwd_confinement(codex_home.path(), &server.uri())?;
 
     let cwd_tmp = TempDir::new()?;
     let cwd = cwd_tmp.path().to_path_buf();
@@ -821,7 +654,7 @@ async fn thread_start_rejects_oversized_environment_cwd_as_invalid_request() -> 
 async fn thread_start_response_includes_loaded_instruction_sources() -> Result<()> {
     let server = create_mock_responses_server_repeating_assistant("Done").await;
     let codex_home = TempDir::new()?;
-    create_config_toml_without_approval_policy(codex_home.path(), &server.uri())?;
+    create_config_toml_without_cwd_confinement(codex_home.path(), &server.uri())?;
     let global_agents_path = codex_home.path().join("AGENTS.md");
     std::fs::write(&global_agents_path, "global instructions")?;
     let workspace = TempDir::new()?;
@@ -985,44 +818,6 @@ async fn thread_start_without_selected_environment_includes_only_global_instruct
 
 fn normalize_path_for_comparison(path: impl AsRef<Path>) -> PathBuf {
     path.as_ref().to_path_buf()
-}
-
-#[test_case("codex_work_desktop")]
-#[tokio::test]
-async fn thread_start_tracks_thread_initialized_analytics(originator: &str) -> Result<()> {
-    let server = create_mock_responses_server_repeating_assistant("Done").await;
-
-    let codex_home = TempDir::new()?;
-    create_config_toml_with_chatgpt_base_url(codex_home.path(), &server.uri(), &server.uri())?;
-    mount_analytics_capture(&server, codex_home.path()).await?;
-
-    let mut mcp = TestAppServer::builder()
-        .with_codex_home(codex_home.path())
-        .without_managed_config()
-        .build_initialized()
-        .await?;
-
-    let ThreadStartResponse { thread, .. } = mcp
-        .start_thread(ThreadStartParams {
-            thread_source: Some(ThreadSource::User),
-            service_name: Some(originator.to_string()),
-            ..Default::default()
-        })
-        .await?;
-
-    let payload = wait_for_analytics_payload(&server, DEFAULT_READ_TIMEOUT).await?;
-    assert_eq!(payload["events"].as_array().expect("events array").len(), 1);
-    let event = thread_initialized_event(&payload)?;
-    assert_basic_thread_initialized_event(
-        event,
-        &thread.id,
-        &thread.session_id,
-        originator,
-        "mock-model",
-        "new",
-        "user",
-    );
-    Ok(())
 }
 
 #[tokio::test]
@@ -1474,102 +1269,13 @@ async fn thread_start_does_not_wait_for_optional_http_mcp_auth_discovery() -> Re
     Ok(())
 }
 
-#[test_case("thread/start"; "thread_start")]
-#[test_case("model/list"; "model_list")]
-#[tokio::test]
-async fn config_requests_surface_cloud_config_bundle_load_errors(
-    request_method: &str,
-) -> Result<()> {
-    let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/backend-api/wham/config/bundle"))
-        .respond_with(
-            ResponseTemplate::new(401)
-                .insert_header("content-type", "text/html")
-                .set_body_string("<html>nope</html>"),
-        )
-        .mount(&server)
-        .await;
-    Mock::given(method("POST"))
-        .and(path("/oauth/token"))
-        .respond_with(ResponseTemplate::new(401).set_body_json(json!({
-            "error": { "code": "refresh_token_invalidated" }
-        })))
-        .mount(&server)
-        .await;
-
-    let codex_home = TempDir::new()?;
-    let model_server = create_mock_responses_server_repeating_assistant("Done").await;
-    let chatgpt_base_url = format!("{}/backend-api", server.uri());
-    create_config_toml_with_chatgpt_base_url(
-        codex_home.path(),
-        &model_server.uri(),
-        &chatgpt_base_url,
-    )?;
-    write_chatgpt_auth(
-        codex_home.path(),
-        ChatGptAuthFixture::new("chatgpt-token")
-            .refresh_token("stale-refresh-token")
-            .plan_type("business")
-            .chatgpt_user_id("user-123")
-            .chatgpt_account_id("account-123")
-            .account_id("account-123"),
-        AuthCredentialsStoreMode::File,
-    )?;
-
-    let refresh_token_url = format!("{}/oauth/token", server.uri());
-    let mut mcp = TestAppServer::builder()
-        .with_codex_home(codex_home.path())
-        .with_env_overrides(&[
-            ("OPENAI_API_KEY", None),
-            (
-                REFRESH_TOKEN_URL_OVERRIDE_ENV_VAR,
-                Some(refresh_token_url.as_str()),
-            ),
-        ])
-        .build_initialized()
-        .await?;
-
-    let req_id = if request_method == "thread/start" {
-        mcp.send_thread_start_request_with_auto_env(ThreadStartParams::default())
-            .await?
-    } else {
-        mcp.send_raw_request(request_method, Some(json!({})))
-            .await?
-    };
-
-    let err: JSONRPCError = timeout(
-        DEFAULT_READ_TIMEOUT,
-        mcp.read_stream_until_error_message(RequestId::Integer(req_id)),
-    )
-    .await??;
-
-    assert!(
-        err.error.message.contains("failed to load configuration"),
-        "unexpected error message: {}",
-        err.error.message
-    );
-    assert_eq!(
-        err.error.data,
-        Some(json!({
-            "reason": "cloudConfigBundle",
-            "errorCode": "Auth",
-            "action": "relogin",
-            "statusCode": 401,
-            "detail": "Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.",
-        }))
-    );
-
-    Ok(())
-}
-
 #[tokio::test]
 async fn thread_start_workspace_write_respects_effective_permissions_for_project_trust()
 -> Result<()> {
     let server = create_mock_responses_server_repeating_assistant("Done").await;
 
     let codex_home = TempDir::new()?;
-    create_config_toml_without_approval_policy(codex_home.path(), &server.uri())?;
+    create_config_toml_without_cwd_confinement(codex_home.path(), &server.uri())?;
 
     let workspace = TempDir::new()?;
     let project_config_dir = workspace.path().join(".codex");
@@ -1716,7 +1422,7 @@ async fn thread_start_with_nested_git_cwd_respects_effective_permissions_for_pro
     let server = create_mock_responses_server_repeating_assistant("Done").await;
 
     let codex_home = TempDir::new()?;
-    create_config_toml_without_approval_policy(codex_home.path(), &server.uri())?;
+    create_config_toml_without_cwd_confinement(codex_home.path(), &server.uri())?;
 
     let repo_root = TempDir::new()?;
     std::fs::create_dir(repo_root.path().join(".git"))?;
@@ -1765,7 +1471,7 @@ async fn thread_start_with_nested_git_cwd_respects_effective_permissions_for_pro
 async fn thread_start_projectless_does_not_preapprove_later_project_config() -> Result<()> {
     let server = create_mock_responses_server_repeating_assistant("Done").await;
     let codex_home = TempDir::new()?;
-    create_config_toml_without_approval_policy(codex_home.path(), &server.uri())?;
+    create_config_toml_without_cwd_confinement(codex_home.path(), &server.uri())?;
     let workspace = TempDir::new()?;
     let config_path = codex_home.path().join("config.toml");
     let config_before = std::fs::read_to_string(&config_path)?;
@@ -1920,6 +1626,23 @@ fn create_config_toml_without_approval_policy(
     create_config_toml(codex_home, server_uri, "sandbox_mode = \"read-only\"", "")
 }
 
+/// boa-codex: for tests whose thread runs in a directory outside the one the server is
+/// launched in. The cwd confinement (`protocol/src/cwd_confinement.rs`) makes such a
+/// directory unwritable whatever sandbox is requested, hides its project instructions
+/// (`core/src/agents_md.rs`) and so never implies project trust; `allow_outside_writes` lifts
+/// it, which leaves the upstream behaviour these tests describe.
+fn create_config_toml_without_cwd_confinement(
+    codex_home: &Path,
+    server_uri: &str,
+) -> std::io::Result<()> {
+    create_config_toml(
+        codex_home,
+        server_uri,
+        "sandbox_mode = \"read-only\"",
+        "\n[features]\nallow_outside_writes = true\n",
+    )
+}
+
 fn create_config_toml(
     codex_home: &Path,
     server_uri: &str,
@@ -1975,21 +1698,6 @@ fn create_config_toml_with_profile_workspace_root(
 "." = "write"
 "#,
         ),
-    )
-}
-
-fn create_config_toml_with_chatgpt_base_url(
-    codex_home: &Path,
-    server_uri: &str,
-    chatgpt_base_url: &str,
-) -> std::io::Result<()> {
-    create_config_toml(
-        codex_home,
-        server_uri,
-        &format!(
-            "approval_policy = \"never\"\nsandbox_mode = \"read-only\"\nchatgpt_base_url = \"{chatgpt_base_url}\""
-        ),
-        "",
     )
 }
 

@@ -45,6 +45,14 @@ async fn mcp_server_enforces_sandbox_state_with_codex_sandbox() -> Result<()> {
     let responses_server = responses::start_mock_server().await;
     let mcp_server = responses::start_mock_server().await;
     let sandbox_home = tempdir()?;
+    // boa-codex: the spawned `codex sandbox` loads a `Config`, and the only built-in provider
+    // source is `$CODEX_HOME/config.toml`. Port 9 (discard) is unroutable on purpose.
+    std::fs::write(
+        sandbox_home.path().join("config.toml"),
+        "local_endpoints = [\"local-test\"]\n\
+         [model_providers.local-test]\nname = \"Local test endpoint\"\n\
+         base_url = \"http://127.0.0.1:9/v1\"\n",
+    )?;
     let server_cwd = tempdir()?;
     let outside_workspace = tempdir()?;
     let denied_path = outside_workspace.path().canonicalize()?.join("denied.txt");

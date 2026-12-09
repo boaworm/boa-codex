@@ -30,6 +30,7 @@ async fn session_status_follows_existing_lifecycle_state() {
             network_approval_context: None,
             proposed_execpolicy_amendment: None,
             proposed_network_policy_amendments: None,
+            permission_origins: None,
             additional_permissions: None,
             available_decisions: None,
         },

@@ -492,8 +492,7 @@ pub fn is_managed_proxy_env_var(key: &str, value: &str) -> bool {
     if PROXY_ENV_KEYS.contains(&key) {
         return true;
     }
-    if key == crate::aws_sigv4::AWS_CA_BUNDLE
-        || crate::certs::CUSTOM_CA_ENV_KEYS.contains(&key)
+    if crate::certs::CUSTOM_CA_ENV_KEYS.contains(&key)
         || crate::certs::CHILD_ONLY_CA_ENV_KEYS.contains(&key)
     {
         return crate::certs::is_managed_mitm_ca_trust_bundle_path(value);
@@ -971,19 +970,9 @@ impl NetworkProxy {
         &self,
         mut env: HashMap<String, String>,
         addrs: EnvironmentProxyAddrs,
-        client: EnvironmentProxyClient,
         environment_id: Option<&str>,
     ) -> PreparedManagedNetwork {
         let runtime_settings = self.runtime_settings();
-        if client == EnvironmentProxyClient::SandboxedProcess {
-            self.state.mask_local_aws_credentials(
-                &mut env,
-                runtime_settings
-                    .mitm_ca_trust_bundle
-                    .as_ref()
-                    .map(|bundle| bundle.path.as_path()),
-            );
-        }
         // Enforce proxying for child processes. Proxy endpoint values are always rewritten;
         // managed MITM CA vars preserve child-scoped overrides after proxy startup.
         apply_proxy_env_overrides(
@@ -1042,12 +1031,7 @@ impl NetworkProxy {
         addrs: EnvironmentProxyAddrs,
         environment_id: Option<&str>,
     ) {
-        let prepared = self.prepare_for_addrs(
-            std::mem::take(env),
-            addrs,
-            EnvironmentProxyClient::SandboxedProcess,
-            environment_id,
-        );
+        let prepared = self.prepare_for_addrs(std::mem::take(env), addrs, environment_id);
         *env = prepared.env;
     }
 
@@ -1218,12 +1202,7 @@ impl NetworkProxy {
                 socks_addr: self.socks_addr,
             },
         };
-        Ok(self.prepare_for_addrs(
-            env,
-            addrs,
-            EnvironmentProxyClient::SandboxedProcess,
-            environment_id,
-        ))
+        Ok(self.prepare_for_addrs(env, addrs, environment_id))
     }
 
     /// Prepares proxy settings for a remote executor whose connection reaches this process through
@@ -1235,12 +1214,7 @@ impl NetworkProxy {
     ) -> Result<PreparedManagedNetwork> {
         let addrs =
             self.environment_proxy_addrs(environment_id, EnvironmentProxyClient::TrustedBridge)?;
-        Ok(self.prepare_for_addrs(
-            env,
-            addrs,
-            EnvironmentProxyClient::TrustedBridge,
-            Some(environment_id),
-        ))
+        Ok(self.prepare_for_addrs(env, addrs, Some(environment_id)))
     }
 
     fn environment_proxy_addrs(

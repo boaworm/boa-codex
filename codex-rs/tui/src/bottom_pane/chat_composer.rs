@@ -7586,7 +7586,7 @@ mod tests {
     }
 
     #[test]
-    fn mention_items_keep_direct_skills_and_apps_with_unified_mentions() {
+    fn mention_items_keep_direct_skills_with_unified_mentions() {
         let skill_path = test_path_buf("/tmp/repo/google-calendar/SKILL.md").abs();
         let (tx, _rx) = unbounded_channel::<AppEvent>();
         let sender = AppEventSender::new(tx);
@@ -7597,7 +7597,6 @@ mod tests {
             "Ask Codex to do anything".to_string(),
             /*disable_paste_burst*/ false,
         );
-        composer.set_connectors_enabled(/*enabled*/ true);
         composer.set_text_content("$goog".to_string(), Vec::new(), Vec::new());
         composer.set_skill_mentions(Some(vec![SkillMetadata {
             name: "google-calendar:availability".to_string(),
@@ -7631,28 +7630,9 @@ mod tests {
             mcp_server_names: vec!["google-calendar".to_string()],
             app_connector_ids: vec![AppConnectorId("google_calendar".to_string())],
         }]));
-        composer.set_connector_mentions(Some(ConnectorsSnapshot {
-            connectors: vec![AppInfo {
-                id: "google_calendar".to_string(),
-                name: "Google Calendar".to_string(),
-                description: Some("Look up events and availability".to_string()),
-                logo_url: None,
-                logo_url_dark: None,
-                icon_assets: None,
-                icon_dark_assets: None,
-                distribution_channel: None,
-                branding: None,
-                app_metadata: None,
-                labels: None,
-                install_url: Some("https://example.test/google-calendar".to_string()),
-                is_accessible: true,
-                is_enabled: true,
-                plugin_display_names: vec!["Google Calendar".to_string()],
-            }],
-        }));
 
         let mentions = composer.mention_items();
-        assert_eq!(mentions.len(), 3);
+        assert_eq!(mentions.len(), 2);
         assert_eq!(mentions[0].category_tag, Some("[Skill]".to_string()));
         assert_eq!(mentions[0].path, Some(skill_path.display().to_string()));
         assert_eq!(mentions[0].display_name, "Google Calendar".to_string());
@@ -7661,8 +7641,6 @@ mod tests {
             mentions[1].path,
             Some("plugin://google-calendar@debug".to_string())
         );
-        assert_eq!(mentions[2].category_tag, Some("[App]".to_string()));
-        assert_eq!(mentions[2].path, Some("app://google_calendar".to_string()));
 
         composer.set_mentions_v2_enabled(/*enabled*/ true);
         assert_eq!(
@@ -7671,16 +7649,10 @@ mod tests {
                 .into_iter()
                 .map(|mention| (mention.insert_text, mention.path))
                 .collect::<Vec<_>>(),
-            vec![
-                (
-                    "$google-calendar:availability".to_string(),
-                    Some(skill_path.display().to_string()),
-                ),
-                (
-                    "$google-calendar".to_string(),
-                    Some("app://google_calendar".to_string()),
-                ),
-            ],
+            vec![(
+                "$google-calendar:availability".to_string(),
+                Some(skill_path.display().to_string()),
+            )],
         );
     }
 
@@ -7899,7 +7871,6 @@ mod tests {
             /*enhanced_keys_supported*/ false,
             |composer| {
                 composer.set_mentions_v2_enabled(/*enabled*/ true);
-                composer.set_connectors_enabled(/*enabled*/ true);
                 composer.set_text_content("$goog".to_string(), Vec::new(), Vec::new());
                 composer.set_skill_mentions(Some(vec![SkillMetadata {
                     name: "google-calendar-skill".to_string(),
@@ -7935,25 +7906,6 @@ mod tests {
                 mcp_server_names: vec!["google-calendar".to_string()],
                 app_connector_ids: Vec::new(),
             }]));
-                composer.set_connector_mentions(Some(ConnectorsSnapshot {
-                    connectors: vec![AppInfo {
-                        id: "google_calendar".to_string(),
-                        name: "Google Calendar".to_string(),
-                        description: Some("Look up events and availability".to_string()),
-                        logo_url: None,
-                        logo_url_dark: None,
-                        icon_assets: None,
-                        icon_dark_assets: None,
-                        distribution_channel: None,
-                        branding: None,
-                        app_metadata: None,
-                        labels: None,
-                        install_url: Some("https://example.test/google-calendar".to_string()),
-                        is_accessible: true,
-                        is_enabled: true,
-                        plugin_display_names: Vec::new(),
-                    }],
-                }));
             },
         );
     }

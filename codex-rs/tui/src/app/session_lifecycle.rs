@@ -523,7 +523,6 @@ impl App {
         if self.side_threads.contains_key(&thread_id) {
             session.forked_from_id = None;
             session.fork_parent_title = None;
-            session.daybreak_enabled = false;
         }
         // A reattach can discover output missed while the server was disconnected.
         let replay_may_have_output = if self.side_companions.contains_key(&thread_id) {
@@ -658,7 +657,7 @@ impl App {
             && chat_widget.has_chatgpt_account() == self.chat_widget.has_chatgpt_account()
             && !provider_changed
         {
-            chat_widget.inherit_backend_banner_state(&mut self.chat_widget);
+            chat_widget.inherit_account_usage_state(&mut self.chat_widget);
         }
         chat_widget
             .mention_usage_mut()
@@ -1256,7 +1255,6 @@ impl App {
                 }
                 self.enqueue_primary_thread_session(started.session, started.turns)
                     .await?;
-                self.apply_backend_banner_fallback(app_server).await;
                 if let Some(model) = self.harness_overrides.model.as_deref()
                     && model == self.chat_widget.current_model()
                     && self.chat_widget.has_chatgpt_account()
@@ -1347,6 +1345,12 @@ impl App {
                 self.chat_widget.add_error_message(err.to_string());
                 return;
             }
+        }
+        // boa-codex: the same goes for a git directory outside the launch directory.
+        let current = self.chat_widget.config_ref().clone();
+        if let Err(err) = crate::git_dir_question::ask(tui, &current).await {
+            self.chat_widget.add_error_message(err.to_string());
+            return;
         }
         // Start a fresh in-memory session while preserving resumability via persisted rollout
         // history. If an initial message is provided, `enqueue_primary_thread_session` suppresses it

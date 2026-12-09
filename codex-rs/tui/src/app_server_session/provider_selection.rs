@@ -79,15 +79,12 @@ impl AppServerSession {
             return Ok(None);
         };
         // Local patch (M1.10 item 6): there is no built-in provider to assume when the server
-        // has no `model_provider`; the first boa-config.json endpoint stands in for it.
+        // has no `model_provider`; the first configured endpoint stands in for it.
         let provider = config
             .model_provider
-            .or_else(|| codex_model_provider_info::default_local_provider_id().map(str::to_string))
+            .or_else(codex_model_provider_info::default_local_provider_id)
             .ok_or_else(|| {
-                color_eyre::eyre::Report::msg(format!(
-                    "no model provider is configured: create {}",
-                    codex_model_provider_info::boa_config_path_display(),
-                ))
+                color_eyre::eyre::Report::msg(codex_model_provider_info::no_provider_message())
             })?;
         Ok(Some(provider))
     }

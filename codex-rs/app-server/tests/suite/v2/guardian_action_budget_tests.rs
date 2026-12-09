@@ -117,15 +117,13 @@ with urllib.request.urlopen(request, timeout=30) as response:
         ))
         .join("\n");
     std::fs::write(codex_home.path().join("requirements.toml"), hooks)?;
-    let analytics_server = responses::start_mock_server().await;
-    mount_analytics_capture(&analytics_server, codex_home.path()).await?;
     MockResponsesConfig::new(&responses_url)
         .with_model(MODEL)
         .with_provider_config("supports_websockets = false")
         .with_approval_policy("on-request")
-        .with_root_config(&format!("approvals_reviewer = \"auto_review\"\nchatgpt_base_url = \"{}\"", analytics_server.uri()))
+        .with_root_config("approvals_reviewer = \"auto_review\"")
         .with_extra_config(&format!(
-            "[mcp_servers.{TEST_SERVER_NAME}]\nurl = \"{mcp_url}/mcp\"\ndefault_tools_approval_mode = \"prompt\"\n\n[analytics]\nenabled = true\n\n[features.guardianv2]\nenabled = true\nmax_action_tokens = 128\n\n[features.guardianv2.review_scope]\ncomputer_use_only = false"
+            "[mcp_servers.{TEST_SERVER_NAME}]\nurl = \"{mcp_url}/mcp\"\ndefault_tools_approval_mode = \"prompt\"\n\n[features.guardianv2]\nenabled = true\nmax_action_tokens = 128\n\n[features.guardianv2.review_scope]\ncomputer_use_only = false"
         ))
         .enable_feature(Feature::GuardianApproval)
         .write(codex_home.path())?;
@@ -146,6 +144,14 @@ with urllib.request.urlopen(request, timeout=30) as response:
     let thread: codex_app_server_protocol::ThreadStartResponse =
         timeout(TIMEOUT, app_server.read_response(start)).await??;
     state.allow_guardian_review.notify_one();
+    let thread_id = thread.thread.id.clone();
+    // boa-codex: analytics upload is removed (`analytics/src/client.rs`), so accepted scores
+    // are counted in the feedback log instead of in captured analytics events.
+    let state_db = StateRuntime::init(
+        load_default_config_for_test(&codex_home).await.sqlite,
+        "mock_provider".to_owned(),
+    )
+    .await?;
     let id = app_server
         .send_turn_start_request(TurnStartParams {
             thread_id: thread.thread.id,
@@ -166,22 +172,23 @@ with urllib.request.urlopen(request, timeout=30) as response:
         state.allow_luna.notify_one();
         timeout(TIMEOUT, async {
             loop {
-                let events = captured_analytics_events(&analytics_server).await;
-                if events
-                    .iter()
-                    .filter(|event| {
-                        event["event_type"] == "codex_guardian_v2_classification"
-                            && event["event_params"]["outcome"] == "success"
-                    })
+                let logs = String::from_utf8(
+                    state_db
+                        .query_feedback_logs_for_threads(&[&thread_id])
+                        .await?,
+                )?;
+                if logs
+                    .lines()
+                    .filter(|line| line.contains("Guardian V2 classification result"))
                     .count()
                     > index
                 {
-                    break;
+                    break anyhow::Ok(());
                 }
                 tokio::time::sleep(Duration::from_millis(/*millis*/ 25)).await;
             }
         })
-        .await?;
+        .await??;
         gate.notify_one();
     }
     let completed: TurnCompletedNotification =

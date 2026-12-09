@@ -68,8 +68,6 @@ use crate::server::McpServerMetadata;
 use crate::tools::ToolFilter;
 use crate::tools::ToolInfo;
 use crate::tools::filter_tools;
-use crate::trusted_access::ENTITLEMENT_CONTEXT_KEY;
-use crate::trusted_access::TrustedAccessContext;
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::anyhow;
@@ -98,6 +96,8 @@ use tokio::task::JoinSet;
 use tracing::warn;
 
 static LIVE_CONNECTIONS: Gauge = Gauge::new("mcp.connections.live");
+/// Host-owned metadata key that callers may not supply themselves.
+const ENTITLEMENT_CONTEXT_KEY: &str = "openai/entitlementContext";
 
 pub(crate) struct McpServerConnection {
     identity: Option<McpServerConnectionIdentity>,
@@ -389,7 +389,6 @@ pub(crate) struct McpConnectionSet {
     prefix_mcp_tool_names: bool,
     non_prefixed_mcp_tool_servers: Vec<String>,
     elicitation_requests: ElicitationRequestManager,
-    pub(crate) trusted_access: Option<TrustedAccessContext>,
 }
 
 impl McpConnectionSet {
@@ -424,7 +423,6 @@ impl McpConnectionSet {
     ) -> Self {
         let same_owner = previous.as_ref().is_some_and(|state| state.same_owner);
         let previous = previous.map(|state| state.connections);
-        let trusted_access = TrustedAccessContext::from_runtime(&input);
         let McpRuntimeInput {
             startup_policy,
             config,
@@ -795,7 +793,7 @@ impl McpConnectionSet {
                             .client
                             .ema_authority
                             .as_ref()
-                            .is_some_and(|authority| authority.check_new_request().is_ok())
+                            .is_some_and(|authority| authority.check().is_ok())
                     };
                     let same_identity = connection.identity.as_ref() == Some(&connection_identity)
                         && previous_view.catalog_item_limit == catalog_item_limit
@@ -1195,7 +1193,6 @@ impl McpConnectionSet {
             prefix_mcp_tool_names,
             non_prefixed_mcp_tool_servers,
             elicitation_requests: elicitation_requests.clone(),
-            trusted_access,
         };
         tokio::spawn(async move {
             if !publication_gate.wait().await {
@@ -1284,7 +1281,6 @@ impl McpConnectionSet {
             prefix_mcp_tool_names,
             non_prefixed_mcp_tool_servers: Vec::new(),
             elicitation_requests: ElicitationRequestManager::default(),
-            trusted_access: None,
         }
     }
 

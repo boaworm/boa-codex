@@ -12,10 +12,7 @@ fn shell(script: &str) -> Vec<String> {
 #[test]
 fn plain_commands_are_remembered_as_program_and_subcommand() {
     assert_eq!(scope_of(&shell("cargo build --release")), "cargo build");
-    assert_eq!(
-        scope_of(&command(&["curl", "-s", "https://example.com"])),
-        "curl"
-    );
+    assert_eq!(scope_of(&command(&["ls", "-l", "src"])), "ls");
     assert_eq!(scope_of(&shell("/usr/bin/git status")), "git status");
 }
 
@@ -26,6 +23,11 @@ fn scripts_are_remembered_word_for_word() {
     assert_eq!(
         session_scope_label(&shell("cargo build && cargo test")),
         None
+    );
+    // A program that sends or fetches whatever it is pointed at is remembered exactly.
+    assert_eq!(
+        scope_of(&command(&["curl", "-s", "https://example.com"])),
+        "curl -s https://example.com"
     );
 }
 

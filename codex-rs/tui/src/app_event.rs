@@ -26,7 +26,6 @@ use codex_app_server_protocol::McpServerStatus;
 use codex_app_server_protocol::McpServerStatusDetail;
 use codex_app_server_protocol::PluginInstallResponse;
 use codex_app_server_protocol::PluginListResponse;
-use codex_app_server_protocol::PluginMarketplaceEntry;
 use codex_app_server_protocol::PluginReadParams;
 use codex_app_server_protocol::PluginReadResponse;
 use codex_app_server_protocol::PluginUninstallResponse;
@@ -167,23 +166,14 @@ pub(crate) enum WindowsSandboxEnableMode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PluginLocation {
     Local { marketplace_path: AbsolutePathBuf },
-    Remote { marketplace_name: String },
 }
 
 impl PluginLocation {
-    pub(crate) fn into_request_params(self) -> (Option<AbsolutePathBuf>, Option<String>) {
+    pub(crate) fn into_request_params(self) -> Option<AbsolutePathBuf> {
         match self {
-            PluginLocation::Local { marketplace_path } => (Some(marketplace_path), None),
-            PluginLocation::Remote { marketplace_name } => (None, Some(marketplace_name)),
+            PluginLocation::Local { marketplace_path } => Some(marketplace_path),
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PluginRemoteSectionError {
-    pub(crate) section_id: String,
-    pub(crate) label: String,
-    pub(crate) message: String,
 }
 
 /// Distinguishes why a rate-limit refresh was requested so the completion
@@ -540,24 +530,6 @@ pub(crate) enum AppEvent {
         prompt: UserMessage,
     },
 
-    /// Sign the challenge associated with an approved elicitation.
-    UserVerificationApproved {
-        thread_id: ThreadId,
-        server_name: String,
-        request_id: AppServerRequestId,
-    },
-    /// Return a controller-owned verification result, never a native provider handle.
-    UserVerificationFinished {
-        thread_id: ThreadId,
-        server_name: String,
-        request_id: AppServerRequestId,
-        attempt_id: Uuid,
-        result: Result<
-            codex_app_server_protocol::UserVerificationProof,
-            crate::app_command::UserVerificationFailure,
-        >,
-    },
-
     /// Interrupt, fork, and retry a safety-buffered turn with the server-selected model.
     RetrySafetyBufferedTurn {
         thread_id: ThreadId,
@@ -880,11 +852,6 @@ pub(crate) enum AppEvent {
         origin: RateLimitRefreshOrigin,
     },
 
-    /// Reconcile inherited account usage with an attached task before its queued input runs.
-    ApplyBackendBannerFallback {
-        thread_id: ThreadId,
-    },
-
     /// Open the current thread goal summary/action menu.
     OpenThreadGoalMenu {
         thread_id: ThreadId,
@@ -992,13 +959,6 @@ pub(crate) enum AppEvent {
     OpenPluginsList {
         cwd: PathBuf,
         response: PluginListResponse,
-    },
-
-    /// Result of explicitly fetching remote-backed plugin sections.
-    PluginRemoteSectionsLoaded {
-        cwd: PathBuf,
-        marketplaces: Vec<PluginMarketplaceEntry>,
-        section_errors: Vec<PluginRemoteSectionError>,
     },
 
     /// Result of fetching lifecycle hook inventory.
@@ -1336,27 +1296,11 @@ pub(crate) enum AppEvent {
         service_tier: Option<String>,
     },
 
-    /// Persist the current thread's Daybreak preference and the new-thread default.
-    PersistDaybreakSelection {
-        thread_id: ThreadId,
-        enabled: bool,
-    },
-    /// Disable Daybreak after explicit account-scoped metadata excludes it for the selected model.
-    DisableUnavailableDaybreak {
-        thread_id: ThreadId,
-        model: String,
-    },
-
     /// Fetch the current catalog even when cached models produce no picker.
     FetchModels {
         request_id: uuid::Uuid,
     },
     ModelsLoaded {
-        request_id: uuid::Uuid,
-        result: Result<Vec<ModelPreset>, String>,
-    },
-    /// Finished the API-key compatibility check; do not check the same catalog again.
-    ApiKeyCompatModelsLoaded {
         request_id: uuid::Uuid,
         result: Result<Vec<ModelPreset>, String>,
     },
@@ -1593,11 +1537,6 @@ pub(crate) enum AppEvent {
 
     /// Open the approval popup.
     FullScreenApprovalRequest(ApprovalRequest),
-
-    /// Inspect the complete verification request without deciding it.
-    FullScreenUserVerificationRequest(
-        crate::bottom_pane::user_verification::UserVerificationRequest,
-    ),
 
     /// Launch the external editor after a normal draw has completed.
     LaunchExternalEditor,

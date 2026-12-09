@@ -17,7 +17,7 @@ pub struct EmbeddedNetworkPolicy {
 }
 
 impl EmbeddedNetworkPolicy {
-    /// Loads the local rules for cloud bootstrap; all other traffic starts unavailable.
+    /// Loads the local rules for bootstrap; all other traffic starts unavailable.
     pub async fn load(overrides: &codex_config::LoaderOverrides) -> Self {
         let policy = Self::default();
         let local = async {
@@ -26,7 +26,7 @@ impl EmbeddedNetworkPolicy {
                 overrides,
             )
             .await?
-            .compose(Default::default())
+            .compose()
         }
         .await;
         if let Ok(application) = local {
@@ -67,49 +67,6 @@ impl EmbeddedNetworkPolicy {
     pub fn bind_config(&self, config: &mut Config) {
         config.application_network_policy = self.effective.policy();
     }
-
-    /// Limits cloud discovery and each authentication request to their exact local-policy endpoints.
-    pub fn bind_bootstrap_auth(
-        &self,
-        mut auth: codex_login::AuthConfig,
-    ) -> codex_login::AuthConfig {
-        let factory = auth
-            .auth_route_config
-            .http_client_factory()
-            .clone()
-            .with_network_policy(self.local.policy());
-        let endpoint = config_bundle_url(
-            auth.chatgpt_base_url
-                .as_deref()
-                .unwrap_or("https://chatgpt.com/backend-api/"),
-        );
-        auth.auth_route_config = codex_login::AuthRouteConfig::from_http_client_factory(
-            factory.clone().with_network_policy(
-                self.local
-                    .policy()
-                    .restrict_to_endpoints(endpoint.parse().into_iter().collect()),
-            ),
-        )
-        .with_local_bootstrap_factory(factory)
-        .with_application_network_policy(self.effective.policy());
-        auth
-    }
-}
-
-/// Discovery endpoint for a ChatGPT-style base URL: the only destination bootstrap auth may reach.
-fn config_bundle_url(base_url: &str) -> String {
-    let mut base_url = base_url.trim_end_matches('/').to_string();
-    if (base_url.starts_with("https://chatgpt.com")
-        || base_url.starts_with("https://chat.openai.com"))
-        && !base_url.contains("/backend-api")
-    {
-        base_url = format!("{base_url}/backend-api");
-    }
-    if base_url.contains("/backend-api") {
-        format!("{base_url}/wham/config/bundle")
-    } else {
-        format!("{base_url}/api/codex/config/bundle")
-    }
 }
 
 pub(super) async fn configure(
@@ -134,15 +91,7 @@ pub(super) async fn configure(
         ..caller_auth.clone()
     };
     bootstrap_auth.validate()?;
-    let bootstrap_auth_manager = AuthManager::shared_from_auth_config(
-        bootstrap_auth,
-        /*enable_codex_api_key_env*/ false,
-    )
-    .await
-    .map_err(IoError::other)?;
-    config_manager
-        .update_managed_config_loader(bootstrap_auth_manager, &bootstrap_config)
-        .await;
+    config_manager.revoke_mcp_ema();
     let policy_config = config_manager
         .load_startup_config(Some(config.cwd.to_path_buf()))
         .await?
@@ -181,9 +130,7 @@ pub(super) async fn configure(
     config.application_auth_route_config = policy_config.application_auth_route_config;
     config.forced_login_method = policy_config.forced_login_method;
     config.forced_chatgpt_workspace_id = policy_config.forced_chatgpt_workspace_id;
-    config_manager
-        .update_managed_config_loader(policy_auth_manager, config)
-        .await;
+    config_manager.revoke_mcp_ema();
     codex_login::default_client::set_default_client_residency_requirement(
         config.enforce_residency.value(),
     );

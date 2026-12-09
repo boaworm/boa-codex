@@ -509,7 +509,6 @@ impl ChatWidget {
         if source != UserMessageSource::QuestionAnswer {
             self.bottom_pane.clear_pending_questions();
         }
-        self.dismiss_backend_banner_for_new_turn();
         if render_in_history {
             self.input_queue.user_turn_pending_start = true;
             self.input_queue.pending_user_message_client_id = Some(client_user_message_id.clone());

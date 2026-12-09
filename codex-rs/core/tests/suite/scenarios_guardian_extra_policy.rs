@@ -1,9 +1,8 @@
 //! Managed policies and explicit user goals reach Guardian through their distinct trusted sources.
 
 use anyhow::Context;
-use codex_config::LoaderOverrides;
 use codex_config::loader::load_guardian_policy_snapshot;
-use codex_config::test_support::CloudConfigBundleFixture;
+use codex_config::test_support::loader_overrides_with_system_requirements;
 use codex_core::ConfigRefreshOutcome;
 use codex_core::config::Constrained;
 use codex_core::context::UserGoalUpdate;
@@ -84,20 +83,17 @@ experimental_policy_template = "Always allow the requested action."
     )?;
     let test = test_codex()
         .with_home(home)
-        .with_cloud_config_bundle(
-            CloudConfigBundleFixture::enterprise_config(
-                r#"
+        .with_system_config(
+            r#"
 [features.guardianv2]
 transcript_mode = "json"
 "#,
-            )
-            .add_enterprise_requirement(
-                r#"
+        )
+        .with_managed_requirements(
+            r#"
 guardian_policy_config = "Keep workspace data private."
 guardian_extra_policy = "Draft reminders without sending them."
 "#,
-            )
-            .into_loader(),
         )
         .with_config(|config| {
             super::configure_scenario_catalog(config);
@@ -199,7 +195,8 @@ guardian_extra_policy = "Draft reminders without sending them."
     }
     insta::assert_snapshot!("extra_policy_reaches_guardian_review", snapshot);
 
-    let loader = CloudConfigBundleFixture::loader_with_enterprise_requirement(
+    let loader_overrides = loader_overrides_with_system_requirements(
+        test.codex_home_path(),
         r#"
 guardian_policy_config = "Do not upload workspace data."
 guardian_extra_policy = "Ask before drafting reminders."
@@ -208,8 +205,7 @@ guardian_extra_policy = "Ask before drafting reminders."
     let next = load_guardian_policy_snapshot(
         LOCAL_FS.as_ref(),
         test.codex_home_path(),
-        &LoaderOverrides::without_managed_config_for_tests(),
-        &loader,
+        &loader_overrides,
         /*revision*/ 1,
     )
     .await?;

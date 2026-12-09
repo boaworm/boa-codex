@@ -125,7 +125,7 @@ async fn readiness_does_not_block_cached_requests_or_overwrite_newer_credentials
     release_tx.send(()).unwrap();
     assert_eq!(
         readiness.await.unwrap().unwrap(),
-        crate::OAuthSessionStatus::Succeeded
+        crate::oauth_session::OAuthSessionStatus::Succeeded
     );
     assert_eq!(manager.resolve_access_token().await.unwrap(), "replacement");
 }
@@ -167,11 +167,11 @@ async fn cancel_during_keyring_read_releases_login_and_cached_credentials() {
     );
     assert_eq!(
         manager.status().await.unwrap(),
-        crate::OAuthSessionStatus::Started
+        crate::oauth_session::OAuthSessionStatus::Started
     );
     assert_eq!(
         events.try_recv().unwrap().status,
-        crate::OAuthSessionStatus::Started
+        crate::oauth_session::OAuthSessionStatus::Started
     );
     cancel.notify_one();
     let error = tokio::time::timeout(Duration::from_secs(/*secs*/ 2), login)
@@ -182,7 +182,7 @@ async fn cancel_during_keyring_read_releases_login_and_cached_credentials() {
     assert_eq!(error.kind(), std::io::ErrorKind::Interrupted);
     assert_eq!(
         events.try_recv().unwrap().status,
-        crate::OAuthSessionStatus::Failed {
+        crate::oauth_session::OAuthSessionStatus::Failed {
             message: "Gateway sign-in was canceled".into(),
         }
     );

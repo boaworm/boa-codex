@@ -304,7 +304,10 @@ async fn skill_catalog_deltas_survive_resume_and_rebuild_after_compaction() -> R
                 .features
                 .enable(Feature::SkillCatalogDeltas)
                 .expect("enable skill catalog deltas");
-            config.skill_max_context_tokens = NonZeroUsize::new(172);
+            // Upstream used 172 with four bundled system skills. boa-codex ships only
+            // `skill-creator` there (skills/src/assets/samples), so the budget is lowered by
+            // the three name-only entries that are gone (11 + 12 + 14 approximate tokens).
+            config.skill_max_context_tokens = NonZeroUsize::new(135);
         })
         .restart_with_auto_env(&server, &resumed)
         .await?;

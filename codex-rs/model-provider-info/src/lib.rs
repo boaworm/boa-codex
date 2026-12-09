@@ -533,14 +533,6 @@ impl ModelProviderInfo {
         }
     }
 
-    /// Whether explicit Cyber programs may be selected and forwarded to this provider.
-    /// Use the configured provider ID, never its user-controlled display name, for defaults.
-    pub fn supports_cyber_access_programs(&self, provider_id: &str) -> bool {
-        self.capabilities
-            .and_then(|capabilities| capabilities.cyber_access_programs)
-            .unwrap_or(provider_id == OPENAI_PROVIDER_ID)
-    }
-
     pub fn is_openai(&self) -> bool {
         self.name == OPENAI_PROVIDER_NAME
     }
@@ -569,26 +561,6 @@ impl ModelProviderInfo {
     }
 }
 
-/// A local OpenAI-compatible inference server (e.g. vLLM) that is probed at startup.
-///
-/// Local patch: replaces the upstream Ollama / LM Studio built-ins. Endpoints are read
-/// from `$CODEX_HOME/boa-config.json` (see [`BOA_CONFIG_FILE`]). Each endpoint becomes a
-/// model provider with this `id`; the served model is discovered at startup from
-/// `GET <base_url>/models` (see `codex-utils-oss`).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct LocalEndpoint {
-    pub id: String,
-    pub name: String,
-    pub base_url: String,
-    /// Environment variable holding a bearer token for this endpoint.
-    #[serde(default)]
-    pub env_key: Option<String>,
-}
-
-/// File in `CODEX_HOME` (default `~/.codex`) that lists the local endpoints.
-pub const BOA_CONFIG_FILE: &str = "boa-config.json";
-
 /// Provider, model and context length that the server reported at startup.
 static PROBED_CONTEXT_WINDOW: std::sync::OnceLock<(String, String, i64)> =
     std::sync::OnceLock::new();
@@ -615,13 +587,6 @@ pub fn context_window_warning(provider_id: &str, model: &str, configured: i64) -
     ))
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct BoaConfig {
-    #[serde(default)]
-    endpoints: Vec<LocalEndpoint>,
-}
-
 /// Local patch (M1.10 item 6): display names that a user-written `[model_providers.<id>]`
 /// block may not take. `ModelProviderInfo::is_openai()` still compares `self.name`, so
 /// `name = "OpenAI"` is one config block away from `api.openai.com` /
@@ -638,77 +603,6 @@ pub fn is_reserved_provider_name(name: &str) -> bool {
     )
 }
 
-/// Parse the contents of `boa-config.json`.
-pub fn parse_boa_config(text: &str) -> Result<Vec<LocalEndpoint>, String> {
-    let config: BoaConfig = serde_json::from_str(text).map_err(|err| err.to_string())?;
-    let mut seen = std::collections::HashSet::new();
-    for endpoint in &config.endpoints {
-        if endpoint.id.trim().is_empty() || endpoint.base_url.trim().is_empty() {
-            return Err("every endpoint needs a non-empty `id` and `base_url`".to_string());
-        }
-        if is_reserved_provider_name(&endpoint.name) {
-            return Err(format!(
-                "endpoint name `{}` is reserved; it selects a first-party or cloud provider \
-                 code path, choose a different name",
-                endpoint.name
-            ));
-        }
-        if !seen.insert(endpoint.id.as_str()) {
-            return Err(format!("endpoint id `{}` appears more than once", endpoint.id));
-        }
-        if endpoint.env_key.is_some() && sends_credentials_in_clear(&endpoint.base_url) {
-            return Err(format!(
-                "endpoint `{}` would send the token in `env_key` over plain http to `{}`; \
-                 use https, or an address on this machine or the local network",
-                endpoint.id, endpoint.base_url
-            ));
-        }
-    }
-    Ok(config.endpoints)
-}
-
-struct LoadedEndpoints {
-    endpoints: Vec<LocalEndpoint>,
-    error: Option<String>,
-}
-
-fn load_local_endpoints() -> LoadedEndpoints {
-    let path = match codex_utils_home_dir::find_codex_home() {
-        Ok(home) => home.as_path().join(BOA_CONFIG_FILE),
-        Err(err) => {
-            return LoadedEndpoints {
-                endpoints: Vec::new(),
-                error: Some(format!("cannot locate CODEX_HOME: {err}")),
-            };
-        }
-    };
-    match std::fs::read_to_string(&path) {
-        Ok(text) => match parse_boa_config(&text) {
-            Ok(endpoints) => LoadedEndpoints {
-                endpoints,
-                error: None,
-            },
-            Err(err) => LoadedEndpoints {
-                endpoints: Vec::new(),
-                error: Some(format!("{}: {err}", path.display())),
-            },
-        },
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => LoadedEndpoints {
-            endpoints: Vec::new(),
-            error: None,
-        },
-        Err(err) => LoadedEndpoints {
-            endpoints: Vec::new(),
-            error: Some(format!("{}: {err}", path.display())),
-        },
-    }
-}
-
-fn loaded_local_endpoints() -> &'static LoadedEndpoints {
-    static LOADED: std::sync::OnceLock<LoadedEndpoints> = std::sync::OnceLock::new();
-    LOADED.get_or_init(load_local_endpoints)
-}
-
 /// Provider id of the endpoint registered by [`set_test_local_endpoints`].
 pub const TEST_LOCAL_ENDPOINT_ID: &str = "local-test";
 const TEST_LOCAL_ENDPOINT_NAME: &str = "Local test endpoint";
@@ -716,91 +610,173 @@ const TEST_LOCAL_ENDPOINT_NAME: &str = "Local test endpoint";
 /// provider at its own mock server fails fast instead of reaching something real.
 const TEST_LOCAL_ENDPOINT_BASE_URL: &str = "http://127.0.0.1:9/v1";
 
-/// Local patch: endpoint set registered by a test binary, or `None` in every production
-/// process.
-///
-/// [`set_test_local_endpoints`] fills it once per process and every read of
-/// [`local_endpoints`] consults it, so registration order cannot matter and no test depends
-/// on the `boa-config.json` of the machine running it.
-static TEST_LOCAL_ENDPOINTS: std::sync::OnceLock<Option<Vec<LocalEndpoint>>> =
-    std::sync::OnceLock::new();
+/// Set by test binaries only; every production process leaves it unset.
+static TEST_ENDPOINT: std::sync::OnceLock<()> = std::sync::OnceLock::new();
 
-/// Local patch: test hook that stands in for `$CODEX_HOME/boa-config.json`.
+/// Local patch: test hook that gives a test binary a provider without a `config.toml`.
 ///
 /// Registered from a `#[ctor]` in a test-support crate (see `core/tests/common/lib.rs` and
-/// `test-provider-support`). The first call wins; every production binary leaves it unset.
+/// `test-provider-support`).
 #[doc(hidden)]
 pub fn set_test_local_endpoints() {
-    let _ = TEST_LOCAL_ENDPOINTS.set(Some(vec![LocalEndpoint {
-        id: TEST_LOCAL_ENDPOINT_ID.to_string(),
-        name: TEST_LOCAL_ENDPOINT_NAME.to_string(),
-        base_url: TEST_LOCAL_ENDPOINT_BASE_URL.to_string(),
-        env_key: None,
-    }]));
+    let _ = TEST_ENDPOINT.set(());
 }
 
-fn test_local_endpoints() -> Option<&'static Vec<LocalEndpoint>> {
-    TEST_LOCAL_ENDPOINTS.get()?.as_ref()
+/// What the last loaded `config.toml` says about providers, for code that has no config
+/// at hand.
+#[derive(Default)]
+struct Registry {
+    default_id: Option<String>,
+    /// Never shrinks: a token variable stays secret for the life of the process.
+    token_vars: std::collections::BTreeSet<String>,
 }
 
-/// Endpoints from `$CODEX_HOME/boa-config.json`, read once per process.
-/// Empty when the file is missing or invalid (see [`local_endpoints_error`]).
-pub fn local_endpoints() -> &'static [LocalEndpoint] {
-    match test_local_endpoints() {
-        Some(endpoints) => endpoints.as_slice(),
-        None => &loaded_local_endpoints().endpoints,
+static REGISTRY: std::sync::RwLock<Registry> = std::sync::RwLock::new(Registry {
+    default_id: None,
+    token_vars: std::collections::BTreeSet::new(),
+});
+
+/// The providers to offer at startup: those named in `local_endpoints`, in that order,
+/// else every provider that has a `base_url`, sorted by id.
+pub fn endpoint_ids(
+    providers: &HashMap<String, ModelProviderInfo>,
+    listed: Option<&[String]>,
+) -> Vec<String> {
+    if let Some(listed) = listed {
+        return listed.to_vec();
     }
-}
-
-/// Why `boa-config.json` could not be used, if it exists but is unreadable or invalid.
-pub fn local_endpoints_error() -> Option<&'static str> {
-    if test_local_endpoints().is_some() {
-        return None;
-    }
-    loaded_local_endpoints().error.as_deref()
-}
-
-/// Path of `boa-config.json`, for messages.
-pub fn boa_config_path_display() -> String {
-    codex_utils_home_dir::find_codex_home()
-        .map(|home| home.as_path().join(BOA_CONFIG_FILE).display().to_string())
-        .unwrap_or_else(|_| format!("$CODEX_HOME/{BOA_CONFIG_FILE}"))
-}
-
-/// The provider id used when nothing selects one: the first `boa-config.json` endpoint.
-///
-/// Local patch: replaces the upstream `"openai"` provider-id fallback. `None` when
-/// `boa-config.json` is missing, unreadable, invalid, or lists no endpoints.
-pub fn default_local_provider_id() -> Option<&'static str> {
-    local_endpoints().first().map(|endpoint| endpoint.id.as_str())
-}
-
-/// The provider entry for a local endpoint.
-pub fn create_local_endpoint_provider(endpoint: &LocalEndpoint) -> ModelProviderInfo {
-    ModelProviderInfo {
-        name: endpoint.name.clone(),
-        env_key: endpoint.env_key.clone(),
-        ..create_oss_provider_with_base_url(&endpoint.base_url, WireApi::Responses)
-    }
-}
-
-/// Built-in default provider list.
-/// Local patch (M1.10 item 6): the default provider list is the endpoints in
-/// `$CODEX_HOME/boa-config.json` and nothing else. Upstream seeded it with OpenAI plus the
-/// cloud-hosted OpenAI backends (Amazon Bedrock, Amazon Bedrock Runtime, Google Cloud Vertex
-/// AI); those entries are gone, so every provider a process can reach is one the user
-/// configured. `openai_base_url` no longer reaches provider construction either; it still
-/// feeds `credential_broker_base_url` in config loading.
-pub fn built_in_model_providers() -> HashMap<String, ModelProviderInfo> {
-    local_endpoints()
+    let mut ids: Vec<String> = providers
         .iter()
-        .map(|endpoint| (endpoint.id.clone(), create_local_endpoint_provider(endpoint)))
+        .filter(|(_, provider)| provider.base_url.is_some())
+        .map(|(id, _)| id.clone())
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// Records the providers of a loaded configuration.
+pub fn register_providers(
+    providers: &HashMap<String, ModelProviderInfo>,
+    listed: Option<&[String]>,
+) {
+    let default_id = endpoint_ids(providers, listed).into_iter().find(|id| {
+        providers
+            .get(id)
+            .is_some_and(|provider| provider.base_url.is_some())
+    });
+    let mut registry = REGISTRY
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    registry.default_id = default_id;
+    registry.token_vars.extend(
+        providers
+            .values()
+            .filter_map(|provider| provider.env_key.clone()),
+    );
+}
+
+/// The provider used when nothing selects one (see [`endpoint_ids`]).
+pub fn default_local_provider_id() -> Option<String> {
+    if TEST_ENDPOINT.get().is_some() {
+        return Some(TEST_LOCAL_ENDPOINT_ID.to_string());
+    }
+    REGISTRY
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .default_id
+        .clone()
+}
+
+/// Environment variables that hold a provider's token.
+pub fn endpoint_token_vars() -> Vec<String> {
+    REGISTRY
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .token_vars
+        .iter()
+        .cloned()
         .collect()
 }
 
-/// Merge configured providers into the provider catalog.
+/// Whether `provider` is one of the user's own servers, which have no model catalog.
+pub fn is_local_endpoint(id: &str, provider: &ModelProviderInfo) -> bool {
+    if TEST_ENDPOINT.get().is_some() {
+        return id == TEST_LOCAL_ENDPOINT_ID;
+    }
+    provider.base_url.is_some() && provider.model_catalog_url.is_none()
+}
+
+/// Path of `config.toml`, for messages.
+pub fn config_toml_path_display() -> String {
+    codex_utils_home_dir::find_codex_home()
+        .map(|home| home.as_path().join("config.toml").display().to_string())
+        .unwrap_or_else(|_| "$CODEX_HOME/config.toml".to_string())
+}
+
+/// What to tell a user who has configured no provider. With a `boa-config.json` left from
+/// an earlier version, which is no longer read, this is its content in TOML.
+pub fn no_provider_message() -> String {
+    let path = config_toml_path_display();
+    let old = codex_utils_home_dir::find_codex_home()
+        .ok()
+        .and_then(|home| std::fs::read_to_string(home.as_path().join("boa-config.json")).ok())
+        .and_then(|text| boa_config_as_toml(&text));
+    match old {
+        Some(blocks) => format!(
+            "no model provider is configured. boa-config.json is no longer read; \
+             add this to {path}:\n\n{blocks}"
+        ),
+        None => format!(
+            "no model provider is configured: add this to {path}, with your server's \
+             address:\n\n[model_providers.local]\nname = \"local\"\n\
+             base_url = \"http://127.0.0.1:8000/v1\"\n"
+        ),
+    }
+}
+
+fn boa_config_as_toml(text: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let mut blocks = String::new();
+    for endpoint in value.get("endpoints")?.as_array()? {
+        let field = |name: &str| endpoint.get(name).and_then(serde_json::Value::as_str);
+        let id = field("id")?;
+        let bare = id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        let key = if bare {
+            id.to_string()
+        } else {
+            format!("{id:?}")
+        };
+        blocks.push_str(&format!("[model_providers.{key}]\n"));
+        for name in ["name", "base_url", "env_key"] {
+            if let Some(value) = field(name) {
+                blocks.push_str(&format!("{name} = {value:?}\n"));
+            }
+        }
+        blocks.push('\n');
+    }
+    (!blocks.is_empty()).then_some(blocks)
+}
+
+/// Built-in default provider list: empty. Every provider comes from `config.toml`.
+/// (Test binaries get one, see [`set_test_local_endpoints`].)
+pub fn built_in_model_providers() -> HashMap<String, ModelProviderInfo> {
+    let mut providers = HashMap::new();
+    if TEST_ENDPOINT.get().is_some() {
+        providers.insert(
+            TEST_LOCAL_ENDPOINT_ID.to_string(),
+            ModelProviderInfo {
+                name: TEST_LOCAL_ENDPOINT_NAME.to_string(),
+                ..create_oss_provider_with_base_url(TEST_LOCAL_ENDPOINT_BASE_URL, WireApi::Responses)
+            },
+        );
+    }
+    providers
+}
+
+/// Merge configured providers into the provider catalog; configuration wins.
 ///
-/// Local patch (M1.10 item 6): only local endpoints and genuinely custom providers remain.
 /// The retired built-in ids are rejected by
 /// [`codex_config::validate_model_providers`](../codex_config/fn.validate_model_providers.html)
 /// before this runs, so they never reach here.
@@ -808,15 +784,7 @@ pub fn merge_configured_model_providers(
     mut model_providers: HashMap<String, ModelProviderInfo>,
     configured_model_providers: HashMap<String, ModelProviderInfo>,
 ) -> Result<HashMap<String, ModelProviderInfo>, String> {
-    for (key, provider) in configured_model_providers {
-        if local_endpoints().iter().any(|endpoint| endpoint.id == key) {
-            // Local endpoints are plain OpenAI-compatible servers: config replaces them.
-            model_providers.insert(key, provider);
-        } else {
-            model_providers.entry(key).or_insert(provider);
-        }
-    }
-
+    model_providers.extend(configured_model_providers);
     Ok(model_providers)
 }
 

@@ -52,6 +52,14 @@ async fn stdio_sigterm_exits_with_open_pipes() -> Result<()> {
 async fn stdio_sigterm_times_out_with_blocked_stderr() -> Result<()> {
     // TestAppServer drains stderr, so keep this subprocess's stderr pipe unread.
     let codex_home = TempDir::new()?;
+    // boa-codex: the server does not start without a provider; `TestAppServer` writes the
+    // same unroutable endpoint for the servers it spawns.
+    std::fs::write(
+        codex_home.path().join("config.toml"),
+        "local_endpoints = [\"local-test\"]\n\
+         [model_providers.local-test]\nname = \"Local test endpoint\"\n\
+         base_url = \"http://127.0.0.1:9/v1\"\n",
+    )?;
     let mut process = tokio::process::Command::new(cargo_bin("codex-app-server")?)
         .args(DEFAULT_APP_SERVER_TEST_ARGS)
         .env("CODEX_HOME", codex_home.path())
@@ -195,8 +203,21 @@ async fn stdio_shutdown_terminates_commands_and_children(shutdown: Shutdown) -> 
         Ok(()),
         "asserts that processes owned by the local app-server exit"
     );
+    // boa-codex: the cwd confinement (`protocol/src/cwd_confinement.rs`) narrows even a
+    // requested full-access policy to the launch directory, so the command could not write
+    // its `pids` file in the workspace. This test is about shutdown, so the confinement is
+    // lifted.
+    let codex_home = TempDir::new()?;
+    std::fs::write(
+        codex_home.path().join("config.toml"),
+        "[features]\nallow_outside_writes = true\n",
+    )?;
     let workspace = TempDir::new()?;
-    let mut app = TestAppServer::builder().build_initialized().await?;
+    let workspace = workspace.path().to_path_buf();
+    let mut app = TestAppServer::builder()
+        .with_codex_home(codex_home.path())
+        .build_initialized()
+        .await?;
 
     let script = r#"sleep 120 & child=$!; printf '%s %s\n' "$$" "$child" > pids; wait "$child""#;
     app.send_command_exec_request(CommandExecParams {
@@ -209,7 +230,7 @@ async fn stdio_shutdown_terminates_commands_and_children(shutdown: Shutdown) -> 
         disable_output_cap: false,
         disable_timeout: true,
         timeout_ms: None,
-        cwd: Some(workspace.path().to_path_buf()),
+        cwd: Some(workspace.clone()),
         env: None,
         size: None,
         sandbox_policy: Some(SandboxPolicy::DangerFullAccess),
@@ -220,7 +241,7 @@ async fn stdio_shutdown_terminates_commands_and_children(shutdown: Shutdown) -> 
     let mut children = ProcessCleanup(Vec::new());
     timeout(Duration::from_secs(10), async {
         loop {
-            if let Ok(pids) = tokio::fs::read_to_string(workspace.path().join("pids")).await {
+            if let Ok(pids) = tokio::fs::read_to_string(workspace.join("pids")).await {
                 let pids = pids
                     .split_whitespace()
                     .map(str::parse::<u32>)
@@ -240,7 +261,7 @@ async fn stdio_shutdown_terminates_commands_and_children(shutdown: Shutdown) -> 
     assert_eq!(running_process_ids(&children.0)?, children.0);
 
     if matches!(shutdown, Shutdown::Sigterm) {
-        let path = workspace.path().join("large-response");
+        let path = workspace.join("large-response");
         std::fs::write(&path, vec![b'x'; 1024 * 1024])?;
         app.send_fs_read_file_request(FsReadFileParams {
             path: AbsolutePathBuf::try_from(path)?,

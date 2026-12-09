@@ -75,49 +75,19 @@ pub(crate) fn new_safety_access_block_event() -> SafetyAccessBlockCell {
     }
 }
 
-pub(crate) fn new_cyber_policy_error_event(
-    notice: crate::daybreak::Notice,
-) -> SafetyAccessBlockCell {
-    use crate::daybreak::Notice;
-    let (body, actions): (_, &'static [(&str, &str)]) = match notice {
-        Notice::Apply => (
-            "If you’re doing authorized security work, apply for Daybreak to get broader access.",
-            &[
-                ("Learn more", SAFETY_ACCESS_BLOCK_LEARN_MORE_URL),
-                (
-                    "Apply for Daybreak",
-                    "https://chatgpt.com/admin/status-and-access",
-                ),
-            ],
-        ),
-        Notice::Disabled => (
-            "Daybreak is currently off. If you’re doing authorized security work, turn it on and try your request again.",
-            &[("Learn more", SAFETY_ACCESS_BLOCK_LEARN_MORE_URL)],
-        ),
-        Notice::Astra => (
-            "Daybreak isn’t available for Astra. Some cybersecurity requests may still be limited.",
-            &[(
-                "Learn more",
-                "https://help.openai.com/en/articles/20001258-openai-daybreak-trusted-access-for-cyber-overview#reduced-refusals-behavior-by-model",
-            )],
-        ),
-        Notice::Enabled => (
-            "Some cybersecurity requests are still limited, even when Daybreak is on.",
-            &[("Learn more", SAFETY_ACCESS_BLOCK_LEARN_MORE_URL)],
-        ),
-    };
+pub(crate) fn new_cyber_policy_error_event() -> SafetyAccessBlockCell {
     SafetyAccessBlockCell {
         title: "This content can’t be shown",
-        explanation: (notice == Notice::Apply)
-            .then(|| "We take extra care with some cybersecurity requests.".into()),
-        body,
-        actions,
+        explanation: Some("We take extra care with some cybersecurity requests.".into()),
+        body: "",
+        actions: &[("Learn more", SAFETY_ACCESS_BLOCK_LEARN_MORE_URL)],
     }
 }
 
 impl SafetyAccessBlockCell {
     fn message(&self) -> String {
         match &self.explanation {
+            Some(explanation) if self.body.is_empty() => explanation.clone(),
             Some(explanation) => format!("{explanation} {}", self.body),
             None => self.body.to_owned(),
         }

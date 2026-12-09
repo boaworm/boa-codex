@@ -1053,8 +1053,6 @@ fn hook_run_metric_tags(run: &HookRunSummary) -> [(&'static str, &'static str); 
         HookSource::Mdm => "mdm",
         HookSource::SessionFlags => "session_flags",
         HookSource::Plugin => "plugin",
-        HookSource::CloudRequirements => "cloud_requirements",
-        HookSource::CloudManagedConfig => "cloud_managed_config",
         HookSource::LegacyManagedConfigFile => "legacy_managed_config_file",
         HookSource::LegacyManagedConfigMdm => "legacy_managed_config_mdm",
         HookSource::Unknown => "unknown",
@@ -1376,14 +1374,13 @@ mod tests {
             ]
         );
 
-        let cloud_requirements =
-            sample_hook_run(HookRunStatus::Blocked, HookSource::CloudRequirements);
+        let system_requirements = sample_hook_run(HookRunStatus::Blocked, HookSource::System);
 
         assert_eq!(
-            hook_run_metric_tags(&cloud_requirements),
+            hook_run_metric_tags(&system_requirements),
             [
                 ("hook_name", "Stop"),
-                ("source", "cloud_requirements"),
+                ("source", "system"),
                 ("status", "blocked"),
                 ("handler_type", "command"),
                 ("execution_mode", "sync"),

@@ -98,13 +98,11 @@ mod status_line_setup;
 mod status_line_style;
 mod status_surface_preview;
 mod title_setup;
-pub(crate) mod user_verification;
 mod warnings;
 mod warnings_view;
 pub(crate) use action_required_title::ACTION_REQUIRED_PREVIEW_PREFIX;
 pub(crate) use action_required_title::build_action_required_title_text;
 pub(crate) use actionable_banner::ActionableBanner;
-pub(crate) use actionable_banner::BannerDismissal;
 #[cfg(test)]
 pub(crate) use app_link_view::AppLinkElicitationTarget;
 pub(crate) use app_link_view::AppLinkView;
@@ -115,7 +113,7 @@ pub(crate) use approval_overlay::ApprovalRequest;
 pub(crate) use approval_overlay::ExecApprovalRequest;
 pub(crate) use approval_overlay::McpElicitationApprovalRequest;
 pub(crate) use approval_overlay::PermissionsApprovalRequest;
-pub(crate) use approval_overlay::format_requested_permissions_rule;
+pub(crate) use approval_overlay::requested_permissions_lines;
 pub(crate) use async_questions::AsyncQuestions;
 pub(crate) use async_questions::QuestionState;
 pub(crate) use async_questions::QuestionSubmission;
@@ -319,7 +317,6 @@ pub(crate) struct BottomPane {
     status: Option<StatusIndicatorWidget>,
     /// Running-hook summary supplied by the lifecycle owner after its reveal delay.
     hook_status_message: Option<String>,
-    inline_banner: Option<actionable_banner::InlineBanner>,
     /// Streaming may drop the row without losing its elapsed time or modal pause.
     status_timer: crate::status_indicator_widget::StatusTimer,
     /// Unified exec session summary source.
@@ -412,7 +409,6 @@ impl BottomPane {
             is_task_running: false,
             status: None,
             hook_status_message: None,
-            inline_banner: None,
             status_timer: crate::status_indicator_widget::StatusTimer::default(),
             unified_exec_footer: UnifiedExecFooter::new(),
             pending_input_preview: PendingInputPreview::new(),
@@ -625,11 +621,6 @@ impl BottomPane {
 
     pub fn set_service_tier_commands_enabled(&mut self, enabled: bool) {
         self.composer.set_service_tier_commands_enabled(enabled);
-        self.request_redraw();
-    }
-
-    pub fn set_daybreak_command_description(&mut self, description: Option<&'static str>) {
-        self.composer.set_daybreak_command_description(description);
         self.request_redraw();
     }
 
@@ -962,9 +953,6 @@ impl BottomPane {
             self.request_redraw();
             InputResult::None
         } else {
-            if self.handle_inline_banner_key(key_event) {
-                return InputResult::None;
-            }
             // Allow the configured interrupt while a task is running, even when its
             // status row is hidden or the composer has focus.
             // When a popup is active, prefer dismissing it over interrupting the task.
@@ -1908,7 +1896,6 @@ impl BottomPane {
         !self.is_task_running
             && !self.shortcut_overlay_visible()
             && self.can_launch_external_editor()
-            && !self.inline_banner_accepts_dismissal()
     }
 
     pub(crate) fn shortcut_overlay_visible(&self) -> bool {
@@ -2389,11 +2376,6 @@ impl BottomPane {
         {
             return RenderableItem::Borrowed(warnings);
         }
-        if (self.is_task_running || !self.view_stack.is_empty())
-            && let Some(banner) = &self.inline_banner
-        {
-            banner.visible.set(false);
-        }
         if let Some(view) = views.last() {
             if view.presentation() == ViewPresentation::Centered {
                 RenderableItem::Owned(Box::new(view_stack::ViewStack(views)))
@@ -2402,13 +2384,6 @@ impl BottomPane {
             }
         } else {
             let mut flex = FlexRenderable::new();
-            if let Some(banner) = self
-                .inline_banner
-                .as_ref()
-                .filter(|_| !self.is_task_running)
-            {
-                flex.push(/*flex*/ 0, RenderableItem::Borrowed(banner));
-            }
             if let Some(status) = self.status_widget() {
                 flex.push(
                     /*flex*/ 0,
@@ -2483,7 +2458,6 @@ impl BottomPane {
             if options.command_popup_placement == CommandPopupPlacement::Overlay
                 && (has_status_or_footer
                     || has_inline_previews
-                    || self.inline_banner.is_some()
                     || question_summary.is_some())
             {
                 options.command_popup_placement = CommandPopupPlacement::AboveComposer;
@@ -2720,6 +2694,7 @@ mod tests {
                 CommandExecutionApprovalDecision::Cancel,
             ],
             network_approval_context: None,
+            permission_origins: None,
             additional_permissions: None,
             cwd: None,
         })
@@ -2766,124 +2741,6 @@ mod tests {
         assert!(pane.flush_paste_burst_if_due());
         assert!(!pane.is_in_paste_burst());
         assert_eq!(pane.composer_text(), "main draft");
-    }
-
-    #[test]
-    fn inline_banner_snapshot() {
-        let (tx, _rx) = unbounded_channel();
-        let mut pane = test_pane(AppEventSender::new(tx));
-        pane.set_inline_banner(Some(ActionableBanner {
-            title: "Choose how to continue working".to_string(),
-            description: "A long description wraps to fit the available terminal width.\n"
-                .repeat(/*n*/ 8),
-            actions: vec![
-                SelectionItem {
-                    name: "Open usage settings".to_string(),
-                    ..Default::default()
-                },
-                SelectionItem {
-                    name: "Notify owner".to_string(),
-                    ..Default::default()
-                },
-            ],
-            ..Default::default()
-        }));
-        let width = 44;
-        let area = Rect::new(
-            /*x*/ 0,
-            /*y*/ 0,
-            width,
-            pane.desired_height(width),
-        );
-        assert_snapshot!(
-            "inline_banner_wrapped_and_truncated",
-            render_snapshot(&pane, area)
-        );
-        assert!(!pane.is_normal_backtrack_mode());
-        pane.handle_key_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-        assert!(pane.is_normal_backtrack_mode());
-    }
-
-    #[test]
-    fn escape_closes_shortcut_help_before_inline_banner() {
-        let (tx, _rx) = unbounded_channel();
-        let mut pane = test_pane(AppEventSender::new(tx));
-        pane.set_inline_banner(Some(ActionableBanner {
-            title: "Continue working".into(),
-            description: "Keep this notice while dismissing shortcut help".into(),
-            ..Default::default()
-        }));
-        let width = 80;
-        let area = Rect::new(
-            /*x*/ 0,
-            /*y*/ 0,
-            width,
-            pane.desired_height(width),
-        );
-        let _ = render_snapshot(&pane, area);
-        assert_eq!(pane.inline_banner_lifecycle(), (true, false));
-        pane.handle_key_event(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE));
-        assert!(pane.shortcut_overlay_visible());
-
-        pane.handle_key_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-        assert!(!pane.shortcut_overlay_visible());
-        assert_eq!(pane.inline_banner_lifecycle(), (true, false));
-
-        pane.handle_key_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-        assert_eq!(pane.inline_banner_lifecycle(), (true, true));
-    }
-
-    #[test]
-    fn backend_banner_snapshots_and_numbered_actions() {
-        for (kind, action, label) in [
-            ("personal_limit", "view_usage", "View usage"),
-            ("workspace_member_credits", "notify_owner", "Notify owner"),
-        ] {
-            let banner = crate::backend_banners::BackendBanner::parse(&serde_json::json!({
-                "banner_type": kind,
-                "presentation": "dismissible",
-                "title": "Usage limit\u{7} reached",
-                "description": "Your included usage is depleted.\nChoose an action to continue.",
-                "ctas": [
-                    {"action": "unsupported", "label": "Hidden action"},
-                    {"action": "view_usage", "label": "Open usage settings"},
-                    {"action": action, "label": label},
-                    {"action": "view_usage", "label": "Extra action"}
-                ]
-            }))
-            .expect("valid optional banner");
-            let (tx, mut rx) = unbounded_channel();
-            let mut pane = test_pane(AppEventSender::new(tx));
-            pane.set_inline_banner(Some(
-                banner.actionable_banner(crate::clock_format::ClockFormat::TwentyFourHour),
-            ));
-            let width = 44;
-            let area = Rect::new(
-                /*x*/ 0,
-                /*y*/ 0,
-                width,
-                pane.desired_height(width),
-            );
-            assert_snapshot!(
-                format!("backend_banner_{kind}"),
-                render_snapshot(&pane, area)
-            );
-            pane.handle_key_event(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE));
-            let selected = match rx.try_recv().expect("numbered CTA dispatch") {
-                AppEvent::OpenUrlInBrowser { url } => url,
-                AppEvent::SendAddCreditsNudgeEmail { credit_type } => format!("{credit_type:?}"),
-                other => panic!("unexpected banner action: {other:?}"),
-            };
-            assert_eq!(
-                selected,
-                if action == "view_usage" {
-                    "https://chatgpt.com/settings/usage"
-                } else {
-                    "Credits"
-                }
-            );
-            assert!(pane.inline_banner.is_some());
-        }
     }
 
     #[derive(Default)]

@@ -11,7 +11,6 @@ use anyhow::Result;
 use anyhow::anyhow;
 use chrono::DateTime;
 use chrono::Utc;
-use codex_config::test_support::CloudConfigBundleFixture;
 use codex_core::SleepFuture;
 use codex_core::TimeProvider;
 use codex_core::TurnInputRequest;
@@ -432,11 +431,7 @@ async fn system_time_source_adds_current_time_reminder(clock_setup: ClockSetup) 
             });
         });
     if matches!(clock_setup, ClockSetup::RequiredOff) {
-        builder = builder.with_cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                "[features]\ncurrent_time_reminder = false\n",
-            ),
-        );
+        builder = builder.with_managed_requirements("[features]\ncurrent_time_reminder = false\n");
     }
     let test = builder.build_with_auto_env(&server).await?;
 

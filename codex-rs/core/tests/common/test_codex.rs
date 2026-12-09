@@ -18,9 +18,10 @@ use anyhow::anyhow;
 use codex_agent_graph_store::AgentGraphStore;
 use codex_analytics::AnalyticsEventsClient;
 use codex_attachment_store::AttachmentStore;
-use codex_config::CloudConfigBundleLoader;
 use codex_config::ConfigLayerSource;
 use codex_config::ConfigLayerStack;
+use codex_config::LoaderOverrides;
+use codex_config::test_support::loader_overrides_with_system_requirements;
 use codex_core::CodexThread;
 pub use codex_core::StartThreadOptions;
 use codex_core::ThreadManager;
@@ -84,8 +85,7 @@ use wiremock::MockServer;
 
 use crate::TempDirExt;
 use crate::TestEnvironment;
-use crate::load_default_config_for_test;
-use crate::load_default_config_for_test_with_cloud_config_bundle;
+use crate::load_default_config_for_test_with_loader_overrides;
 use crate::responses::WebSocketTestServer;
 use crate::responses::output_value_to_text;
 use crate::responses::start_mock_server;
@@ -416,7 +416,8 @@ pub struct TestCodexBuilder {
     pre_build_hooks: Vec<Box<PreBuildHook>>,
     workspace_setups: Vec<Box<WorkspaceSetup>>,
     home: Option<Arc<TempDir>>,
-    cloud_config_bundle: Option<CloudConfigBundleLoader>,
+    managed_requirements: Option<String>,
+    system_config: Option<String>,
     user_shell_override: Option<Shell>,
     exec_server_url: Option<String>,
     extensions: Arc<ExtensionRegistry<Config>>,
@@ -572,11 +573,15 @@ impl TestCodexBuilder {
         self
     }
 
-    pub fn with_cloud_config_bundle(
-        mut self,
-        cloud_config_bundle: CloudConfigBundleLoader,
-    ) -> Self {
-        self.cloud_config_bundle = Some(cloud_config_bundle);
+    /// Loads `contents` as the system `requirements.toml` of the test session.
+    pub fn with_managed_requirements(mut self, contents: impl Into<String>) -> Self {
+        self.managed_requirements = Some(contents.into());
+        self
+    }
+
+    /// Loads `contents` as the system `config.toml` of the test session.
+    pub fn with_system_config(mut self, contents: impl Into<String>) -> Self {
+        self.system_config = Some(contents.into());
         self
     }
 
@@ -1024,11 +1029,19 @@ impl TestCodexBuilder {
         for hook in self.pre_build_hooks.drain(..) {
             hook(home.path());
         }
-        let mut config = if let Some(cloud_config_bundle) = self.cloud_config_bundle.take() {
-            load_default_config_for_test_with_cloud_config_bundle(home, cloud_config_bundle).await
-        } else {
-            load_default_config_for_test(home).await
+        let mut loader_overrides = match self.managed_requirements.take() {
+            Some(requirements) => {
+                loader_overrides_with_system_requirements(home.path(), requirements)
+            }
+            None => LoaderOverrides::without_managed_config_for_tests(),
         };
+        if let Some(system_config) = self.system_config.take() {
+            let system_config_path = home.path().join("system_config.toml");
+            std::fs::write(&system_config_path, system_config)?;
+            loader_overrides.system_config_path = Some(system_config_path);
+        }
+        let mut config =
+            load_default_config_for_test_with_loader_overrides(home, loader_overrides).await;
         // Keep generic tests stable when the bundled catalog default changes. Tests that need a
         // specific model can still override this with a config mutator.
         config.model = Some("gpt-5.5".to_string());
@@ -1075,8 +1088,7 @@ pub fn configure_scenario_catalog(config: &mut Config) {
         stack.requirements().clone(),
         stack.requirements_toml().clone(),
     )
-    .expect("fixture config layers")
-    .with_cloud_config_binding(stack.cloud_config_binding().cloned());
+    .expect("fixture config layers");
     config.model_catalog = Some(bundled_models_response().expect("bundled model catalog"));
     config.cloud_skill_enabled = false;
 }
@@ -1593,7 +1605,8 @@ pub fn test_codex() -> TestCodexBuilder {
         pre_build_hooks: vec![],
         workspace_setups: vec![],
         home: None,
-        cloud_config_bundle: None,
+        managed_requirements: None,
+        system_config: None,
         user_shell_override: None,
         exec_server_url: None,
         extensions: empty_extension_registry(),

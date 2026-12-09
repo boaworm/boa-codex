@@ -3,7 +3,6 @@
 //! Lightweight validation runs before acquiring the terminal. Once the draft is visible, slow
 //! configuration and app-server initialization remain responsive to safe local editing.
 
-use codex_config::CloudConfigBundleLoader;
 use super::*;
 use codex_terminal_detection::Multiplexer;
 use codex_terminal_detection::TerminalName;
@@ -76,7 +75,6 @@ pub(super) async fn run_main_inner(
     }
     let embedded_network_policy =
         codex_app_server_client::EmbeddedNetworkPolicy::load(&launch_loader_overrides).await;
-    let workload_identity_selected = is_workload_identity_selected();
 
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         let validation_target = AppServerTarget::Embedded;
@@ -101,20 +99,8 @@ pub(super) async fn run_main_inner(
             cli_kv_overrides.clone(),
             validation_loader_overrides.clone(),
             strict_config,
-            CloudConfigBundleLoader::default(),
         )
         .await;
-        let validation_cloud_config_bundle = if workload_identity_selected {
-            cloud_config_bundle_for_app_server_target(
-                &validation_target,
-                &validation_bootstrap,
-                &codex_home,
-                &embedded_network_policy,
-            )
-            .await?
-        } else {
-            CloudConfigBundleLoader::default()
-        };
         load_config_or_exit(
             cli_kv_overrides.clone(),
             ConfigOverrides {
@@ -136,7 +122,6 @@ pub(super) async fn run_main_inner(
                 ..Default::default()
             },
             validation_loader_overrides,
-            validation_cloud_config_bundle,
             strict_config,
         )
         .await;
@@ -256,14 +241,6 @@ pub(super) async fn run_main_inner(
     } else {
         Ok(())
     };
-    let cloud_config_bundle = startup_draft
-        .run_until(cloud_config_bundle_for_app_server_target(
-            &app_server_target,
-            &bootstrap_config,
-            &codex_home,
-            &embedded_network_policy,
-        ))
-        .await??;
     let bootstrap_config_toml = &bootstrap_config.config_toml;
 
     let cwd_override = if app_server_target.uses_remote_workspace() {
@@ -277,9 +254,6 @@ pub(super) async fn run_main_inner(
     // without a picker), and take the model id the server reports.
     let manually_selected_oss_provider: Option<String> = None;
     let local_selection = {
-        if let Some(err) = codex_model_provider_info::local_endpoints_error() {
-            return Err(std::io::Error::other(format!("invalid endpoint config: {err}")));
-        }
         let (mut targets, unknown) = codex_utils_oss::local_endpoint_targets(
             bootstrap_config_toml.local_endpoints.as_deref(),
             &bootstrap_config_toml.model_providers,
@@ -298,16 +272,16 @@ pub(super) async fn run_main_inner(
             );
             if !missing.is_empty() {
                 return Err(std::io::Error::other(format!(
-                    "local provider `{id}` is not defined (add it to {} or as [model_providers.{id}] with a base_url)",
-                    codex_model_provider_info::boa_config_path_display()
+                    "local provider `{id}` is not defined (add [model_providers.{id}] with a base_url to {})",
+                    codex_model_provider_info::config_toml_path_display()
                 )));
             }
             targets = fixed;
         }
         if targets.is_empty() {
             return Err(std::io::Error::other(format!(
-                "no local endpoints configured: create {} (see boa-config.example.json in the source tree)",
-                codex_model_provider_info::boa_config_path_display()
+                "{}",
+                codex_model_provider_info::no_provider_message()
             )));
         }
         loop {
@@ -395,7 +369,6 @@ pub(super) async fn run_main_inner(
             cli_kv_overrides.clone(),
             overrides.clone(),
             loader_overrides.clone(),
-            cloud_config_bundle.clone(),
             strict_config,
         ))
         .await?;
@@ -407,13 +380,8 @@ pub(super) async fn run_main_inner(
         config.cwd.as_path(),
     );
 
-    let mut cloud_config_bundle = if workload_identity_selected {
-        cloud_config_bundle
-    } else {
-        CloudConfigBundleLoader::default()
-    };
     let managed_worktree = if cli.shared.worktree {
-        let (destination, bundle, worktree) = startup_draft
+        let (destination, worktree) = startup_draft
             .run_until(worktree_startup::prepare(
                 &mut cli,
                 config.clone(),
@@ -423,13 +391,11 @@ pub(super) async fn run_main_inner(
                 strict_config,
                 &app_server_target,
                 &arg0_paths,
-                cloud_config_bundle.clone(),
                 &embedded_network_policy,
             ))
             .await?
             .map_err(|err| std::io::Error::other(err.to_string()))?;
         config = destination;
-        cloud_config_bundle = bundle;
         if app_server_target.uses_embedded_network_policy() {
             embedded_network_policy.activate(&mut config);
         }
@@ -654,7 +620,7 @@ pub(super) async fn run_main_inner(
         }
     }
 
-    if !app_server_target.uses_remote_workspace() && !workload_identity_selected {
+    if !app_server_target.uses_remote_workspace() {
         #[allow(clippy::print_stderr)]
         if let Err(err) = startup_draft
             .run_until(enforce_login_restrictions(&config.auth_config()))
@@ -759,7 +725,6 @@ pub(super) async fn run_main_inner(
         manually_selected_oss_provider,
         overrides,
         cli_kv_overrides,
-        cloud_config_bundle,
         feedback,
         log_db,
         state_db,

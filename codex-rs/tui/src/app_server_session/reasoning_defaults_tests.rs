@@ -24,9 +24,11 @@ async fn reasoning_defaults_reach_responses() -> Result<()> {
             ThreadParamsMode::Embedded,
         ),
         (
+            // Only the provider named "OpenAI" is sent stream options, and that name is
+            // reserved in this fork, so the feature changes nothing for a local endpoint.
             "[features]\nconcurrent_reasoning_summaries = true",
             json!("concise"),
-            json!({"reasoning_summary_delivery": "sequential_cutoff"}),
+            json!(null),
             ThreadParamsMode::Embedded,
         ),
         (
@@ -38,7 +40,7 @@ async fn reasoning_defaults_reach_responses() -> Result<()> {
         (
             "model_reasoning_summary = 'detailed'\n[features]\nconcurrent_reasoning_summaries = true",
             json!("detailed"),
-            json!({"reasoning_summary_delivery": "sequential_cutoff"}),
+            json!(null),
             ThreadParamsMode::Embedded,
         ),
         (
@@ -152,7 +154,6 @@ stream_max_retries = 0
                     /*service_tier*/ None,
                     /*collaboration_mode*/ None,
                     /*output_schema*/ None,
-                    /*cyber_access_program*/ None,
                     /*cloud_selection*/ None,
                 )
                 .await?;

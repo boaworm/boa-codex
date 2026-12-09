@@ -12,15 +12,15 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[tokio::test]
 async fn read_local_endpoint_provider_capabilities() -> Result<()> {
-    // Local patch (M1.10 item 6): with no `boa-config.json` endpoint and no
+    // Local patch (M1.10 item 6): with no
     // `[model_providers]` block there is no provider to read capabilities for, and the
     // first-party capabilities came from the removed built-in `openai` provider. The
     // `amazon-bedrock` / `amazon-bedrock-runtime` cases that lived here are retired ids, so a
     // configured local endpoint stands in: an OpenAI-compatible server gets neither capability.
     let codex_home = TempDir::new()?;
     std::fs::write(
-        codex_home.path().join("boa-config.json"),
-        r#"{"endpoints":[{"id":"office","name":"Office gateway","base_url":"http://127.0.0.1:9/v1"}]}"#,
+        codex_home.path().join("config.toml"),
+        "[model_providers.office]\nname = \"Office gateway\"\nbase_url = \"http://127.0.0.1:9/v1\"\n",
     )?;
     let mut mcp = TestAppServer::builder()
         .with_codex_home(codex_home.path())

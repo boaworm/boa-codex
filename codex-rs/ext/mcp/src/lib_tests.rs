@@ -1,13 +1,12 @@
 use super::*;
-use codex_config::McpServerTransportConfig;
 use codex_core::config::ConfigBuilder;
 use codex_extension_api::ExtensionData;
 use codex_extension_api::ExtensionDataInit;
 use pretty_assertions::assert_eq;
 
 #[tokio::test]
-async fn hosted_plugin_runtime_forwards_thread_originator() -> Result<(), Box<dyn std::error::Error>>
-{
+async fn hosted_plugin_runtime_removes_the_hosted_apps_server()
+-> Result<(), Box<dyn std::error::Error>> {
     let codex_home = tempfile::tempdir()?;
     let config = ConfigBuilder::default()
         .codex_home(codex_home.path().to_path_buf())
@@ -32,30 +31,12 @@ async fn hosted_plugin_runtime_forwards_thread_originator() -> Result<(), Box<dy
             /*executor_capability_discovery_v2*/ None,
         ))
         .await;
-    let [
-        McpServerContribution::HostedApps {
-            config: server,
-            protocol_mode: None,
-        },
-    ] = contributions.as_slice()
-    else {
-        panic!("hosted plugin runtime should contribute one server");
-    };
-    let McpServerTransportConfig::StreamableHttp { http_headers, .. } = &server.transport else {
-        panic!("hosted plugin runtime should use streamable HTTP");
+    // boa-codex never contributes the ChatGPT-hosted apps server, even with apps enabled.
+    let [McpServerContribution::Remove { name }] = contributions.as_slice() else {
+        panic!("hosted plugin runtime should only remove the reserved server");
     };
 
-    assert_eq!(
-        http_headers
-            .as_ref()
-            .and_then(|headers| headers.get("originator")),
-        Some(&"codex_work_desktop".to_string())
-    );
+    assert_eq!(name, CODEX_APPS_MCP_SERVER_NAME);
 
     Ok(())
 }
-
-#[path = "event_stream_tests.rs"]
-mod event_stream_tests;
-#[path = "stream_manager_tests.rs"]
-mod stream_manager_tests;

@@ -142,8 +142,6 @@ mod thread_state;
 mod thread_status;
 mod transport;
 mod turn_admission;
-mod user_verification;
-mod user_verification_response;
 
 pub use crate::code_mode_host::AppServerCodeModeHostArgs;
 pub use crate::code_mode_host::CodeModeHostTransport;
@@ -541,7 +539,6 @@ pub async fn run_main_with_transport_options(
         cli_kv_overrides.clone(),
         loader_overrides,
         strict_config,
-        Default::default(),
         arg0_paths.clone(),
         Arc::new(NoopThreadConfigLoader),
     )
@@ -578,9 +575,7 @@ pub async fn run_main_with_transport_options(
         AuthManager::shared_from_config(&config, /*enable_codex_api_key_env*/ false)
             .await
             .map_err(std::io::Error::other)?;
-    config_manager
-        .update_managed_config_loader(auth_manager.clone(), &config)
-        .await;
+    config_manager.revoke_mcp_ema();
     config_manager
         .sync_default_client_residency_requirement()
         .await;
@@ -921,9 +916,6 @@ pub async fn run_main_with_transport_options(
             state_db: state_db.clone(),
             config_warnings,
             session_source,
-            user_verification: Arc::new(crate::user_verification::Service::new(Arc::clone(
-                &auth_manager,
-            ))),
             auth_manager,
             runtime_auth_slot,
             installation_id,
@@ -1410,7 +1402,8 @@ fn test_user_config_file_from_env() -> Option<std::path::PathBuf> {
 }
 
 fn loader_overrides_with_test_user_config_file(
-    mut loader_overrides: LoaderOverrides,
+    // Only debug builds change it.
+    #[cfg_attr(not(debug_assertions), allow(unused_mut))] mut loader_overrides: LoaderOverrides,
     test_user_config_file: Option<std::path::PathBuf>,
 ) -> IoResult<LoaderOverrides> {
     #[cfg(debug_assertions)]

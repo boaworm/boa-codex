@@ -51,6 +51,7 @@ fn exec_approval_request(
             command: Some("echo hello".to_string()),
             cwd: Some(test_path_buf("/tmp/project").abs().into()),
             command_actions: None,
+            permission_origins: None,
             additional_permissions: None,
             proposed_execpolicy_amendment: None,
             proposed_network_policy_amendments: None,

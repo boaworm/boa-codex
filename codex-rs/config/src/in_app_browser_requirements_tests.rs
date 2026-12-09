@@ -16,9 +16,9 @@ fn parse(contents: &str) -> ConfigRequirementsToml {
 }
 
 fn source(name: &str) -> RequirementSource {
-    RequirementSource::EnterpriseManaged {
-        id: name.to_string(),
-        name: name.to_string(),
+    RequirementSource::MdmManagedPreferences {
+        domain: name.to_string(),
+        key: name.to_string(),
     }
 }
 

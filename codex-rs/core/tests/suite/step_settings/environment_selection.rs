@@ -1,7 +1,6 @@
 //! Active settings keep environment selection and model changes scoped to the running turn.
 
 use super::*;
-use codex_config::test_support::CloudConfigBundleFixture;
 use codex_exec_server::CreateDirectoryOptions;
 use codex_extension_api::ExtensionDataInit;
 use codex_extension_api::ThreadLifecycleContributor;
@@ -554,11 +553,9 @@ async fn active_updates_check_known_permissions_from_the_running_turn() -> Resul
     )
     .await;
     let test = direct_tool_settings_test()
-        .with_cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(format!(
-                "[auto_review]\nrequired_on_models = [\"{MODEL_A}\"]\n"
-            )),
-        )
+        .with_managed_requirements(format!(
+            "[auto_review]\nrequired_on_models = [\"{MODEL_A}\"]\n"
+        ))
         .with_config(|config| {
             config.approvals_reviewer = ApprovalsReviewer::AutoReview;
             config

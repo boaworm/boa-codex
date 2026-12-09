@@ -52,7 +52,6 @@ pub(super) fn configured_thread_session(
         read_only_history: false,
         thread_settings_confirmed: true,
         primary_environment_cwd: None,
-        daybreak_enabled: false,
         windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
         thread_id,
         forked_from_id: None,
@@ -115,10 +114,6 @@ async fn session_and_settings_sync_server_provider_id() {
     chat.config.model_provider.base_url = Some("https://local-provider.example/v1".to_string());
     chat.has_chatgpt_account = true;
     chat.config
-        .features
-        .enable(Feature::CliDaybreak)
-        .expect("enable Daybreak");
-    chat.config
         .model_providers
         .insert("server-bedrock".into(), chat.config.model_provider.clone());
     chat.local_settings.tui.status_line = Some(vec!["profile".into(), "provider".into()]);
@@ -147,15 +142,10 @@ async fn session_and_settings_sync_server_provider_id() {
     });
     let mut provider = chat.config.model_provider.clone();
     provider.env_key = Some("CUSTOM_API_KEY".to_string());
-    provider.capabilities = Some(codex_model_provider_info::ModelProviderCapabilities {
-        cyber_access_programs: Some(true),
-        ..Default::default()
-    });
     chat.config
         .model_providers
         .insert(first.model_provider_id.clone(), provider);
     chat.handle_thread_session(first.clone());
-    assert!(chat.daybreak_account_eligible());
     let displayed = status(&mut chat);
     assert!(displayed.contains("Model provider:") && displayed.contains("server-ollama"));
     assert!(!displayed.contains("local-provider.example"));
@@ -168,17 +158,12 @@ async fn session_and_settings_sync_server_provider_id() {
     let mut other = configured_thread_session(ThreadId::new());
     other.model_provider_id = "server-bedrock".to_string();
     chat.handle_thread_session_quiet(other);
-    assert!(!chat.daybreak_account_eligible());
     let displayed = status(&mut chat);
     assert!(displayed.contains("server-bedrock"));
     assert!(!displayed.contains("server-ollama"));
 
     chat.handle_thread_session_quiet(first);
     assert_eq!(chat.config.model_provider_id, "server-ollama");
-    assert!(chat.daybreak_account_eligible());
-    chat.bottom_pane
-        .set_composer_text("/daybreak".to_string(), Vec::new(), Vec::new());
-    assert!(render_bottom_popup(&chat, /*width*/ 80).contains("broader access"));
 
     chat.config.config_layer_stack = chat
         .config
@@ -196,14 +181,10 @@ async fn session_and_settings_sync_server_provider_id() {
         /*replay_kind*/ None,
     );
     assert!(status(&mut chat).contains("server-updated"));
-    assert!(!chat.daybreak_account_eligible());
     insta::assert_snapshot!(
         status_line_text(&chat).unwrap(),
         @"profile: work · provider: server-updated"
     );
-    let popup = render_bottom_popup(&chat, /*width*/ 80);
-    assert!(!popup.contains("broader access"));
-    assert_chatwidget_snapshot!("daybreak_hidden_after_provider_settings_change", popup);
 
     let mut restored = thread_settings_for_test("gpt-5.4", first_id);
     restored.thread_settings.model_provider = "server-ollama".to_string();
@@ -211,8 +192,7 @@ async fn session_and_settings_sync_server_provider_id() {
         ServerNotification::ThreadSettingsUpdated(restored),
         /*replay_kind*/ None,
     );
-    assert!(chat.daybreak_account_eligible());
-    assert!(render_bottom_popup(&chat, /*width*/ 80).contains("broader access"));
+    assert_eq!(chat.config.model_provider_id, "server-ollama");
 }
 
 fn start_safety_buffering_test_turn(
@@ -696,12 +676,6 @@ async fn thread_settings_updated_updates_visible_state_without_transcript() {
     chat.handle_thread_session(session);
     chat.config.permissions.approval_policy =
         Constrained::allow_only(AskForApproval::Never.to_core());
-    let previous_generation = chat.connector_scope_generation();
-    let old_app = serde_json::from_str(r#"{"id":"old","name":"Old","isAccessible":true}"#)
-        .expect("valid app");
-    chat.connectors.mention_snapshot = Some(crate::app_event::ConnectorsSnapshot {
-        connectors: vec![old_app],
-    });
     let _ = drain_insert_history(&mut rx);
 
     let remote_cwd = if false {
@@ -723,9 +697,6 @@ async fn thread_settings_updated_updates_visible_state_without_transcript() {
         std::slice::from_ref(chat.session_cwd())
     );
     assert!(chat.config_ref().workspace_roots.is_empty());
-    assert_ne!(chat.connector_scope_generation(), previous_generation);
-    assert!(chat.connectors_for_mentions().is_none());
-    assert!(chat.connectors.mention_refresh_in_flight);
     assert_eq!(chat.current_model(), "gpt-5.4");
     let state = serde_json::to_value(chat.statusline_state()).unwrap();
     assert_eq!(state["thread"]["approval"]["policy"], "on-request");

@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
-use codex_config::McpServerTransportConfig;
-use codex_config::test_support::CloudConfigBundleFixture;
+use codex_config::test_support::loader_overrides_with_system_requirements;
 use codex_core::McpManager;
 use codex_core::config::Config;
 use codex_core::config::ConfigBuilder;
@@ -20,7 +19,7 @@ use pretty_assertions::assert_eq;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[tokio::test]
-async fn contributes_hosted_plugin_runtime_without_an_executor() -> TestResult {
+async fn hosted_plugin_runtime_is_not_contributed_for_chatgpt_auth() -> TestResult {
     let codex_home = tempfile::tempdir()?;
     let config = ConfigBuilder::default()
         .codex_home(codex_home.path().to_path_buf())
@@ -35,20 +34,14 @@ async fn contributes_hosted_plugin_runtime_without_an_executor() -> TestResult {
     let manager = installed_manager(&config, Some(auth.clone()));
 
     let servers = manager.effective_servers(&config, Some(&auth)).await;
-    let server = servers
-        .get(&McpServerKey::unscoped(CODEX_APPS_MCP_SERVER_NAME))
-        .ok_or("hosted plugin runtime should be contributed as a configured server")?
-        .config();
-    let McpServerTransportConfig::StreamableHttp { url, .. } = &server.transport else {
-        panic!("hosted plugin runtime should use streamable HTTP");
-    };
-    assert_eq!(url, "https://chatgpt.com/backend-api/ps/mcp");
+    // boa-codex never registers the ChatGPT-hosted apps server.
+    assert!(!servers.contains_key(&McpServerKey::unscoped(CODEX_APPS_MCP_SERVER_NAME)));
 
     Ok(())
 }
 
 #[tokio::test]
-async fn runtime_overlay_preserves_disabled_server() -> TestResult {
+async fn runtime_overlay_removes_disabled_reserved_server() -> TestResult {
     let codex_home = tempfile::tempdir()?;
     let config = ConfigBuilder::default()
         .codex_home(codex_home.path().to_path_buf())
@@ -61,9 +54,10 @@ async fn runtime_overlay_preserves_disabled_server() -> TestResult {
             ),
             ("mcp_servers.codex_apps.enabled".to_string(), false.into()),
         ])
-        .cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement("[mcp_servers]"),
-        )
+        .loader_overrides(loader_overrides_with_system_requirements(
+            codex_home.path(),
+            "[mcp_servers]",
+        ))
         .build()
         .await?;
     let auth = CodexAuth::create_dummy_chatgpt_auth_for_testing();
@@ -84,16 +78,13 @@ async fn runtime_overlay_preserves_disabled_server() -> TestResult {
         Some("the MCP server is disabled by managed requirements".to_string())
     );
     let servers = manager.effective_servers(&config, Some(&auth)).await;
-    let server = servers
-        .get(&McpServerKey::unscoped(CODEX_APPS_MCP_SERVER_NAME))
-        .ok_or("hosted plugin runtime should remain configured")?;
-
-    assert!(!server.enabled());
+    // boa-codex removes the reserved name from the runtime instead of keeping it disabled.
+    assert!(!servers.contains_key(&McpServerKey::unscoped(CODEX_APPS_MCP_SERVER_NAME)));
     Ok(())
 }
 
 #[tokio::test]
-async fn default_fallback_overwrites_reserved_config_without_an_extension() -> TestResult {
+async fn reserved_config_is_removed_without_an_extension() -> TestResult {
     let codex_home = tempfile::tempdir()?;
     let config = ConfigBuilder::default()
         .codex_home(codex_home.path().to_path_buf())
@@ -114,14 +105,8 @@ async fn default_fallback_overwrites_reserved_config_without_an_extension() -> T
     )));
 
     let servers = manager.effective_servers(&config, Some(&auth)).await;
-    let server = servers
-        .get(&McpServerKey::unscoped(CODEX_APPS_MCP_SERVER_NAME))
-        .ok_or("default Apps MCP should be present")?
-        .config();
-    let McpServerTransportConfig::StreamableHttp { url, .. } = &server.transport else {
-        panic!("default Apps MCP should use streamable HTTP");
-    };
-    assert_eq!(url, "https://chatgpt.com/backend-api/ps/mcp");
+    // boa-codex has no default Apps MCP, and a user entry cannot claim the reserved name.
+    assert!(!servers.contains_key(&McpServerKey::unscoped(CODEX_APPS_MCP_SERVER_NAME)));
 
     Ok(())
 }

@@ -1,9 +1,7 @@
 //! Exercises managed provider routing and conflict diagnostics through real turns.
 
 use anyhow::Result;
-use codex_config::LoaderOverrides;
-use codex_config::config_toml::ConfigToml;
-use codex_config::test_support::CloudConfigBundleFixture;
+use codex_config::test_support::loader_overrides_with_system_requirements;
 use codex_core::config::Config;
 use codex_core::config::ConfigBuilder;
 use codex_core::config::ConfigOverrides;
@@ -16,58 +14,8 @@ use core_test_support::responses::mount_sse_once;
 use core_test_support::responses::sse;
 use core_test_support::test_codex::test_codex;
 use pretty_assertions::assert_eq;
-use tempfile::tempdir;
 use test_case::test_case;
 use wiremock::MockServer;
-
-#[tokio::test]
-async fn cloud_provider_auth_merges_before_parsing_and_resolves_cwd_from_codex_home() -> Result<()>
-{
-    let home = tempdir()?;
-    std::fs::write(
-        home.path().join("config.toml"),
-        "[model_providers.gateway]\nname = 'Local'\nexperimental_bearer_token = 'local-token'",
-    )?;
-    // Cloud requirements arrive highest-priority first.
-    let managed = CloudConfigBundleFixture::enterprise_requirement(
-        "[model_providers.gateway.auth]\ntimeout_ms = 10000\ncwd = 'auth'",
-    )
-    .add_enterprise_requirement(
-        r#"
-model_provider = "gateway"
-[model_providers.gateway]
-name = "Managed gateway"
-base_url = "https://gateway.example/v1"
-[model_providers.gateway.auth]
-command = "get-token"
-args = ["--token"]
-refresh_interval_ms = 12345
-"#,
-    )
-    .into_loader();
-    let config = ConfigBuilder::default()
-        .codex_home(home.path().to_path_buf())
-        .loader_overrides(LoaderOverrides::without_managed_config_for_tests())
-        .cloud_config_bundle(managed)
-        .build()
-        .await?;
-    let cwd = toml::Value::String(home.path().join("auth").display().to_string());
-    let expected: ConfigToml = toml::from_str(&format!(
-        r#"
-[model_providers.gateway]
-name = "Managed gateway"
-base_url = "https://gateway.example/v1"
-[model_providers.gateway.auth]
-command = "get-token"
-args = ["--token"]
-timeout_ms = 10000
-refresh_interval_ms = 12345
-cwd = {cwd}
-"#
-    ))?;
-    assert_eq!(config.model_provider, expected.model_providers["gateway"]);
-    Ok(())
-}
 
 #[test_case("model_provider = 'gateway'", "other"; "selection_and_definition")]
 #[test_case("", "gateway"; "definition_only")]
@@ -112,7 +60,6 @@ X-Managed = "required"
     } else {
         local_config
     };
-    let managed = CloudConfigBundleFixture::loader_with_enterprise_requirement(requirements);
     let models = mount_models_once(&gateway, bundled_models_response()?).await;
     let responses = mount_sse_once(
         &gateway,
@@ -129,7 +76,7 @@ X-Managed = "required"
         .with_pre_build_hook(move |home| {
             std::fs::write(home.join("config.toml"), local_config).expect("write local config");
         })
-        .with_cloud_config_bundle(managed.clone())
+        .with_managed_requirements(requirements.clone())
         .with_config(|config| {
             // The fixture normally replaces the selected provider with its mock provider.
             // Restore the provider entry selected by the real requirements-aware loader.
@@ -145,8 +92,12 @@ X-Managed = "required"
         .filter(|warning| warning.contains("`model_provider"))
         .cloned()
         .collect::<Vec<_>>();
+    let override_warning = format!(
+        "Configured value for `model_provider` is overridden by the required value \"gateway\" from {}.",
+        test.config.codex_home.join("requirements.toml").display()
+    );
     if local_selection == "other" {
-        insta::assert_debug_snapshot!("provider_selection_override_warning", warnings);
+        assert_eq!(warnings, vec![override_warning.clone()]);
     } else {
         assert_eq!(warnings, Vec::<String>::new());
     }
@@ -154,8 +105,10 @@ X-Managed = "required"
         for cli_provider in ["openai", "gateway"] {
             let overridden = ConfigBuilder::default()
                 .codex_home(test.config.codex_home.to_path_buf())
-                .loader_overrides(LoaderOverrides::without_managed_config_for_tests())
-                .cloud_config_bundle(managed.clone())
+                .loader_overrides(loader_overrides_with_system_requirements(
+                    test.config.codex_home.as_path(),
+                    &requirements,
+                ))
                 .cli_overrides(vec![(
                     "model_provider".into(),
                     toml::Value::String(cli_provider.into()),
@@ -175,7 +128,7 @@ X-Managed = "required"
             if cli_provider == "gateway" {
                 assert_eq!(warnings, Vec::<String>::new());
             } else {
-                insta::assert_debug_snapshot!("provider_selection_override_warning", warnings);
+                assert_eq!(warnings, vec![override_warning.clone()]);
             }
             assert_eq!(&overridden.model_provider, &test.config.model_provider);
             let rebuilt = Config::rebuild_with_session_layers(

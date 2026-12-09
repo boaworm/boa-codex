@@ -25,9 +25,14 @@ const AGENTS_INSTRUCTIONS: &str = "selected environment workspace instructions";
 const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn write_mock_config(codex_home: &Path, server_uri: &str) -> std::io::Result<()> {
+    // boa-codex: the selected environment's directory is outside the launch directory, where
+    // the cwd confinement (`protocol/src/cwd_confinement.rs`) hides files and skips project
+    // instructions (`core/src/agents_md.rs`). These tests are about environment selection,
+    // so the confinement is lifted.
     MockResponsesConfig::new(server_uri)
         .with_root_config("compact_prompt = \"compact\"\nmodel_auto_compact_token_limit = 100000")
         .with_provider_config("supports_websockets = false")
+        .enable_feature(Feature::AllowOutsideWrites)
         .write(codex_home)
 }
 
@@ -239,6 +244,8 @@ async fn command_execution_notifications_preserve_selected_environment_paths() -
         .with_provider_config("supports_websockets = false")
         .with_sandbox_mode("danger-full-access")
         .enable_feature(Feature::UnifiedExec)
+        // boa-codex: see `write_mock_config`.
+        .enable_feature(Feature::AllowOutsideWrites)
         .write(codex_home.path())?;
     let mut app_server = TestAppServer::builder()
         .with_codex_home(codex_home.path())

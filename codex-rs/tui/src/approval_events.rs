@@ -44,6 +44,9 @@ pub(crate) struct ExecApprovalRequestEvent {
     pub(crate) network_approval_context: Option<NetworkApprovalContext>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) additional_permissions: Option<AdditionalPermissionProfile>,
+    /// boa-codex: where each additional permission comes from, when the server says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) permission_origins: Option<codex_app_server_protocol::PermissionOrigins>,
 }
 
 impl ExecApprovalRequestEvent {

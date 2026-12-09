@@ -332,8 +332,6 @@ fn thread_resume_response_round_trips_initial_turns_page() {
             agent_role: None,
             git_info: None,
             name: None,
-            daybreak_enabled: None,
-            daybreak_program_propagation_enrolled: None,
             turns: Vec::new(),
         },
         model: "gpt-5".to_string(),
@@ -2394,41 +2392,6 @@ fn mcp_server_elicitation_request_from_core_url_request() {
 }
 
 #[test]
-fn mcp_server_user_verification_metadata_round_trips_from_core() {
-    for meta in [
-        None,
-        Some(json!({"example/display": {"label": "Operation"}})),
-    ] {
-        let mut wire = json!({
-            "mode": "openai/userVerification",
-            "title": "Approve",
-            "description": "Review operation",
-            "challenge": "AQID",
-        });
-        if let Some(meta) = &meta {
-            wire["_meta"] = meta.clone();
-        }
-        let core: CoreElicitationRequest = serde_json::from_value(wire.clone()).unwrap();
-        let request = McpServerElicitationRequest::try_from(core).unwrap();
-        assert_eq!(
-            request,
-            McpServerElicitationRequest::UserVerification {
-                meta: meta.clone(),
-                title: "Approve".into(),
-                description: "Review operation".into(),
-                challenge: "AQID".into(),
-            }
-        );
-        assert_eq!(
-            serde_json::from_value::<McpServerElicitationRequest>(wire.clone()).unwrap(),
-            request
-        );
-        wire["_meta"] = json!(meta);
-        assert_eq!(serde_json::to_value(request).unwrap(), wire);
-    }
-}
-
-#[test]
 fn mcp_server_elicitation_request_from_core_form_request() {
     let request = McpServerElicitationRequest::try_from(CoreElicitationRequest::Form {
         meta: None,
@@ -4433,13 +4396,11 @@ fn plugin_read_params_serialization_uses_install_source_fields() {
     assert_eq!(
         serde_json::to_value(PluginReadParams {
             marketplace_path: Some(marketplace_path.clone()),
-            remote_marketplace_name: None,
             plugin_name: "gmail".to_string(),
         })
         .unwrap(),
         json!({
             "marketplacePath": marketplace_path_json,
-            "remoteMarketplaceName": null,
             "pluginName": "gmail",
         }),
     );
@@ -4453,7 +4414,6 @@ fn plugin_read_params_serialization_uses_install_source_fields() {
         .unwrap(),
         PluginReadParams {
             marketplace_path: Some(marketplace_path),
-            remote_marketplace_name: None,
             plugin_name: "gmail".to_string(),
         },
     );
@@ -4466,7 +4426,6 @@ fn plugin_read_params_serialization_uses_install_source_fields() {
         .unwrap(),
         PluginReadParams {
             marketplace_path: None,
-            remote_marketplace_name: Some("openai-curated-remote".to_string()),
             plugin_name: "gmail".to_string(),
         },
     );
@@ -4484,14 +4443,12 @@ fn plugin_install_params_serialization_omits_force_remote_sync() {
     assert_eq!(
         serde_json::to_value(PluginInstallParams {
             marketplace_path: Some(marketplace_path.clone()),
-            remote_marketplace_name: None,
             install_attempt_id: Some("94c79f7b-cceb-4415-9a3e-b51b2f718d43".to_string()),
             plugin_name: "gmail".to_string(),
         })
         .unwrap(),
         json!({
             "marketplacePath": marketplace_path_json,
-            "remoteMarketplaceName": null,
             "installAttemptId": "94c79f7b-cceb-4415-9a3e-b51b2f718d43",
             "pluginName": "gmail",
         }),
@@ -4506,7 +4463,6 @@ fn plugin_install_params_serialization_omits_force_remote_sync() {
         .unwrap(),
         PluginInstallParams {
             marketplace_path: Some(marketplace_path),
-            remote_marketplace_name: None,
             install_attempt_id: None,
             plugin_name: "gmail".to_string(),
         },
@@ -4521,272 +4477,9 @@ fn plugin_install_params_serialization_omits_force_remote_sync() {
         .unwrap(),
         PluginInstallParams {
             marketplace_path: None,
-            remote_marketplace_name: Some("openai-curated-remote".to_string()),
             install_attempt_id: None,
             plugin_name: "gmail".to_string(),
         },
-    );
-}
-
-#[test]
-fn plugin_skill_read_params_serialization_uses_remote_plugin_id() {
-    assert_eq!(
-        serde_json::to_value(PluginSkillReadParams {
-            remote_marketplace_name: "openai-curated-remote".to_string(),
-            remote_plugin_id: "plugins~Plugin_00000000000000000000000000000000".to_string(),
-            skill_name: "plan-work".to_string(),
-        })
-        .unwrap(),
-        json!({
-            "remoteMarketplaceName": "openai-curated-remote",
-            "remotePluginId": "plugins~Plugin_00000000000000000000000000000000",
-            "skillName": "plan-work",
-        }),
-    );
-}
-
-#[test]
-fn plugin_share_params_and_response_serialization_use_camel_case_fields() {
-    let plugin_path = if false {
-        r"C:\plugins\gmail"
-    } else {
-        "/plugins/gmail"
-    };
-    let plugin_path = AbsolutePathBuf::try_from(PathBuf::from(plugin_path)).unwrap();
-    let plugin_path_json = plugin_path.as_path().display().to_string();
-
-    assert_eq!(
-        serde_json::to_value(PluginShareSaveParams {
-            plugin_path: plugin_path.clone(),
-            remote_plugin_id: None,
-            discoverability: None,
-            share_targets: None,
-        })
-        .unwrap(),
-        json!({
-            "pluginPath": plugin_path_json,
-            "remotePluginId": null,
-            "discoverability": null,
-            "shareTargets": null,
-        }),
-    );
-
-    assert_eq!(
-        serde_json::to_value(PluginShareSaveParams {
-            plugin_path,
-            remote_plugin_id: Some("plugins~Plugin_00000000000000000000000000000000".to_string(),),
-            discoverability: Some(PluginShareDiscoverability::Private),
-            share_targets: Some(vec![
-                PluginShareTarget {
-                    principal_type: PluginSharePrincipalType::User,
-                    principal_id: "user-1".to_string(),
-                    role: PluginShareTargetRole::Reader,
-                },
-                PluginShareTarget {
-                    principal_type: PluginSharePrincipalType::Group,
-                    principal_id: "group-1".to_string(),
-                    role: PluginShareTargetRole::Reader,
-                },
-            ]),
-        })
-        .unwrap(),
-        json!({
-            "pluginPath": plugin_path_json,
-            "remotePluginId": "plugins~Plugin_00000000000000000000000000000000",
-            "discoverability": "PRIVATE",
-            "shareTargets": [
-                {
-                    "principalType": "user",
-                    "principalId": "user-1",
-                    "role": "reader",
-                },
-                {
-                    "principalType": "group",
-                    "principalId": "group-1",
-                    "role": "reader",
-                },
-            ],
-        }),
-    );
-
-    assert_eq!(
-        serde_json::to_value(PluginShareSaveResponse {
-            remote_plugin_id: "plugins~Plugin_00000000000000000000000000000000".to_string(),
-            share_url: String::new(),
-            can_publish_to_workspace: Some(true),
-        })
-        .unwrap(),
-        json!({
-            "remotePluginId": "plugins~Plugin_00000000000000000000000000000000",
-            "shareUrl": "",
-            "canPublishToWorkspace": true,
-        }),
-    );
-
-    assert_eq!(
-        serde_json::to_value(PluginShareUpdateTargetsParams {
-            remote_plugin_id: "plugins~Plugin_00000000000000000000000000000000".to_string(),
-            discoverability: PluginShareUpdateDiscoverability::Unlisted,
-            share_targets: vec![PluginShareTarget {
-                principal_type: PluginSharePrincipalType::Group,
-                principal_id: "group-1".to_string(),
-                role: PluginShareTargetRole::Editor,
-            }],
-        })
-        .unwrap(),
-        json!({
-            "remotePluginId": "plugins~Plugin_00000000000000000000000000000000",
-            "discoverability": "UNLISTED",
-            "shareTargets": [{
-                "principalType": "group",
-                "principalId": "group-1",
-                "role": "editor",
-            }],
-        }),
-    );
-
-    assert_eq!(
-        serde_json::to_value(PluginShareUpdateTargetsResponse {
-            principals: vec![PluginSharePrincipal {
-                principal_type: PluginSharePrincipalType::User,
-                principal_id: "user-1".to_string(),
-                role: PluginSharePrincipalRole::Owner,
-                name: "Gavin".to_string(),
-            }],
-            discoverability: PluginShareDiscoverability::Unlisted,
-        })
-        .unwrap(),
-        json!({
-            "principals": [{
-                "principalType": "user",
-                "principalId": "user-1",
-                "role": "owner",
-                "name": "Gavin",
-            }],
-            "discoverability": "UNLISTED",
-        }),
-    );
-
-    assert_eq!(
-        serde_json::from_value::<PluginShareListParams>(json!({})).unwrap(),
-        PluginShareListParams {},
-    );
-
-    assert_eq!(
-        serde_json::to_value(PluginShareCheckoutParams {
-            remote_plugin_id: "plugins~Plugin_00000000000000000000000000000000".to_string(),
-        })
-        .unwrap(),
-        json!({
-            "remotePluginId": "plugins~Plugin_00000000000000000000000000000000",
-        }),
-    );
-
-    let plugin_path = if false {
-        r"C:\Users\me\plugins\gmail"
-    } else {
-        "/Users/me/plugins/gmail"
-    };
-    let plugin_path = AbsolutePathBuf::try_from(PathBuf::from(plugin_path)).unwrap();
-    let plugin_path_json = plugin_path.as_path().display().to_string();
-    let marketplace_path = if false {
-        r"C:\Users\me\.agents\plugins\marketplace.json"
-    } else {
-        "/Users/me/.agents/plugins/marketplace.json"
-    };
-    let marketplace_path = AbsolutePathBuf::try_from(PathBuf::from(marketplace_path)).unwrap();
-    let marketplace_path_json = marketplace_path.as_path().display().to_string();
-    assert_eq!(
-        serde_json::to_value(PluginShareCheckoutResponse {
-            remote_plugin_id: "plugins~Plugin_00000000000000000000000000000000".to_string(),
-            plugin_id: "gmail@codex-curated".to_string(),
-            plugin_name: "gmail".to_string(),
-            plugin_path,
-            marketplace_name: "codex-curated".to_string(),
-            marketplace_path,
-            remote_version: Some("1.2.3".to_string()),
-        })
-        .unwrap(),
-        json!({
-            "remotePluginId": "plugins~Plugin_00000000000000000000000000000000",
-            "pluginId": "gmail@codex-curated",
-            "pluginName": "gmail",
-            "pluginPath": plugin_path_json,
-            "marketplaceName": "codex-curated",
-            "marketplacePath": marketplace_path_json,
-            "remoteVersion": "1.2.3",
-        }),
-    );
-
-    assert_eq!(
-        serde_json::to_value(PluginShareDeleteParams {
-            remote_plugin_id: "plugins~Plugin_00000000000000000000000000000000".to_string(),
-        })
-        .unwrap(),
-        json!({
-            "remotePluginId": "plugins~Plugin_00000000000000000000000000000000",
-        }),
-    );
-}
-
-#[test]
-fn plugin_share_list_response_serializes_share_items() {
-    assert_eq!(
-        serde_json::to_value(PluginShareListResponse {
-            data: vec![PluginShareListItem {
-                plugin: PluginSummary {
-                    id: "gmail@openai-curated-remote".to_string(),
-                    remote_plugin_id: Some(
-                        "plugins~Plugin_00000000000000000000000000000000".to_string(),
-                    ),
-                    version: None,
-                    local_version: None,
-                    name: "gmail".to_string(),
-                    share_context: None,
-                    source: PluginSource::Remote,
-                    installed: false,
-                    installed_at: None,
-                    enabled: false,
-                    install_policy: PluginInstallPolicy::Available,
-                    install_policy_source: Some(PluginInstallPolicySource::WorkspaceSetting),
-                    must_show_installation_interstitial: None,
-                    auth_policy: PluginAuthPolicy::OnUse,
-                    availability: PluginAvailability::Available,
-                    disabled_reason: None,
-                    eligible_plan_types: None,
-                    interface: None,
-                    keywords: Vec::new(),
-                },
-                local_plugin_path: None,
-            }],
-        })
-        .unwrap(),
-        json!({
-            "data": [{
-                "plugin": {
-                    "id": "gmail@openai-curated-remote",
-                    "remotePluginId": "plugins~Plugin_00000000000000000000000000000000",
-                    "version": null,
-                    "localVersion": null,
-                    "name": "gmail",
-                    "shareContext": null,
-                    "source": { "type": "remote" },
-                    "installed": false,
-                    "installedAt": null,
-                    "enabled": false,
-                    "installPolicy": "AVAILABLE",
-                    "installPolicySource": "WORKSPACE_SETTING",
-                    "mustShowInstallationInterstitial": null,
-                    "authPolicy": "ON_USE",
-                    "availability": "AVAILABLE",
-                    "disabledReason": null,
-                    "eligiblePlanTypes": null,
-                    "interface": null,
-                    "keywords": [],
-                },
-                "localPluginPath": null,
-            }],
-        }),
     );
 }
 
@@ -5350,110 +5043,10 @@ fn turn_start_params_preserve_explicit_null_service_tier() {
         collaboration_mode: None,
         multi_agent_mode: None,
         personality: None,
-        cyber_access_program: None,
     };
     let serialized_without_override =
         serde_json::to_value(&without_override).expect("params should serialize");
     assert_eq!(serialized_without_override.get("serviceTier"), None);
-}
-
-#[test]
-fn model_access_programs_preserve_availability_across_wire_formats() {
-    use codex_protocol::openai_models::ModelAccessPrograms as CoreModelAccessPrograms;
-
-    for (core_availability, app_server_availability, normalized_availability) in [
-        (json!("available"), json!("available"), json!("available")),
-        (
-            json!("enrollment_required"),
-            json!("enrollmentRequired"),
-            json!("enrollmentRequired"),
-        ),
-        (
-            json!("unavailable_for_model"),
-            json!("unavailableForModel"),
-            json!("unavailableForModel"),
-        ),
-        (json!("default"), json!("default"), json!("default")),
-        (
-            json!("future_status"),
-            json!("futureStatus"),
-            json!("default"),
-        ),
-    ] {
-        let core: CoreModelAccessPrograms = serde_json::from_value(json!({
-            "cyber": ["standard", "daybreak_blue", "daybreak_red"],
-            "daybreak_availability": core_availability,
-        }))
-        .expect("catalog availability should deserialize");
-        let app_server: ModelAccessPrograms = serde_json::from_value(json!({
-            "cyber": ["standard", "daybreakBlue", "daybreakRed"],
-            "daybreakAvailability": app_server_availability,
-        }))
-        .expect("app-server availability should deserialize");
-
-        assert_eq!(ModelAccessPrograms::from(core.clone()), app_server);
-        assert_eq!(CoreModelAccessPrograms::from(app_server.clone()), core);
-        assert_eq!(
-            serde_json::to_value(app_server).expect("model access programs should serialize"),
-            json!({
-                "cyber": ["standard", "daybreakBlue", "daybreakRed"],
-                "daybreakAvailability": normalized_availability,
-            }),
-        );
-    }
-
-    let legacy_core: CoreModelAccessPrograms = serde_json::from_value(json!({
-        "cyber": ["standard", "daybreak_blue"],
-    }))
-    .expect("old catalog metadata should deserialize");
-    let legacy_app_server: ModelAccessPrograms = serde_json::from_value(json!({
-        "cyber": ["standard", "daybreakBlue"],
-    }))
-    .expect("old app-server metadata should deserialize");
-    assert_eq!(
-        ModelAccessPrograms::from(legacy_core.clone()),
-        legacy_app_server,
-    );
-    assert_eq!(
-        CoreModelAccessPrograms::from(legacy_app_server.clone()),
-        legacy_core
-    );
-    assert_eq!(
-        serde_json::to_value(legacy_app_server).expect("legacy programs should serialize"),
-        json!({
-            "cyber": ["standard", "daybreakBlue"],
-            "daybreakAvailability": "default",
-        }),
-    );
-}
-
-#[test]
-fn turn_start_cyber_access_program_uses_separate_wire_formats() {
-    for (app_server_value, core_value) in [
-        ("standard", "standard"),
-        ("daybreakBlue", "daybreak_blue"),
-        ("daybreakRed", "daybreak_red"),
-    ] {
-        let params: TurnStartParams = serde_json::from_value(json!({
-            "threadId": "thread_123",
-            "input": [],
-            "cyberAccessProgram": app_server_value,
-        }))
-        .expect("params should deserialize");
-        let core_program: codex_protocol::turn_input::CyberAccessProgram = params
-            .cyber_access_program
-            .expect("explicit program")
-            .into();
-
-        assert_eq!(
-            serde_json::to_value(params).expect("params should serialize")["cyberAccessProgram"],
-            app_server_value,
-        );
-        assert_eq!(
-            serde_json::to_value(core_program).expect("core program should serialize"),
-            json!(core_value),
-        );
-    }
 }
 
 #[test]

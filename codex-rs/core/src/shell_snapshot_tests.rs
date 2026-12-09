@@ -88,6 +88,16 @@ impl Drop for BlockingStdinPipe {
     }
 }
 
+/// The default policy keeps credential-shaped variables (`*KEY*`, `*SECRET*`, `*TOKEN*`)
+/// away from commands, which leaves the credential broker nothing to protect. The broker
+/// tests opt back in, the way a user would with `ignore_default_excludes = true`.
+fn credential_visible_policy() -> ShellEnvironmentPolicy {
+    ShellEnvironmentPolicy {
+        ignore_default_excludes: true,
+        ..ShellEnvironmentPolicy::default()
+    }
+}
+
 fn assert_posix_snapshot_sections(snapshot: &str) {
     assert!(snapshot.contains("# Snapshot file"));
     assert!(snapshot.contains("aliases "));
@@ -330,7 +340,7 @@ async fn inactive_profiles_keep_snapshots_but_active_brokers_require_sandbox() -
                         "BASH_ENV".to_string(),
                         "./.codex/startup.sh".to_string(),
                     )]),
-                    ..ShellEnvironmentPolicy::default()
+                    ..credential_visible_policy()
                 },
                 /*sandbox*/ None,
             ),
@@ -357,7 +367,7 @@ async fn inactive_profiles_keep_snapshots_but_active_brokers_require_sandbox() -
         windows_sandbox_type: SandboxType::None,
         use_legacy_landlock: false,
         permission_profile: PermissionProfileSnapshot::legacy(permission_profile),
-        shell_environment_policy: ShellEnvironmentPolicy::default(),
+        shell_environment_policy: credential_visible_policy(),
         exec_policy: None,
         mcp_policy: None,
         network_policy: None,
@@ -782,7 +792,7 @@ async fn snapshot_discovers_and_redacts_shell_initialized_credentials() -> Resul
                 "https://api.vendor.example/v2".to_string(),
             ),
         ]),
-        ..ShellEnvironmentPolicy::default()
+        ..credential_visible_policy()
     };
     let credential_broker = SnapshotCredentialBroker {
         network_proxy: network_proxy.clone(),
@@ -885,7 +895,7 @@ async fn snapshot_discovers_and_redacts_shell_initialized_credentials() -> Resul
                 EnvironmentVariablePattern::new_case_insensitive("PATH"),
                 EnvironmentVariablePattern::new_case_insensitive("EXCLUDED_PARENT_HOME"),
             ],
-            ..ShellEnvironmentPolicy::default()
+            ..credential_visible_policy()
         },
         allow_login_shell: false,
     };
@@ -990,7 +1000,7 @@ async fn snapshot_discovers_and_redacts_shell_initialized_credentials() -> Resul
     let snapshot_file = ShellSnapshotFile {
         path,
         credentials,
-        shell_environment_policy: ShellEnvironmentPolicy::default(),
+        shell_environment_policy: credential_visible_policy(),
     };
     let unset_credential_keys = snapshot_file
         .credentials
@@ -1052,7 +1062,7 @@ async fn snapshot_discovers_and_redacts_shell_initialized_credentials() -> Resul
     let explicit_vendor_policy = ShellEnvironmentPolicy {
         inherit: codex_protocol::config_types::ShellEnvironmentPolicyInherit::None,
         r#set: HashMap::from([("VENDOR_PASSWORD".to_string(), "pin_abcdefgh".to_string())]),
-        ..ShellEnvironmentPolicy::default()
+        ..credential_visible_policy()
     };
     let mut explicit_vendor_env = explicit_vendor_policy.r#set.clone();
     let explicit_vendor_context =
@@ -1148,7 +1158,7 @@ async fn snapshot_discovers_and_redacts_shell_initialized_credentials() -> Resul
                 credential_key,
             )],
             r#set: HashMap::from([(context_key.to_string(), current_host.to_string())]),
-            ..ShellEnvironmentPolicy::default()
+            ..credential_visible_policy()
         };
         let mut restored_env = create_env_from_vars([], &policy, /*thread_id*/ None);
         let context = snapshot_file.restore_credentials(&mut restored_env, &policy);
@@ -1246,7 +1256,7 @@ async fn snapshot_discovers_and_redacts_shell_initialized_credentials() -> Resul
 
     let filtered_policy = ShellEnvironmentPolicy {
         include_only: vec![EnvironmentVariablePattern::new_case_insensitive("GH_HOST")],
-        ..ShellEnvironmentPolicy::default()
+        ..credential_visible_policy()
     };
     let mut filtered_env = HashMap::new();
     let _ = snapshot_file.restore_credentials(&mut filtered_env, &filtered_policy);
@@ -1262,7 +1272,7 @@ async fn snapshot_discovers_and_redacts_shell_initialized_credentials() -> Resul
                 EnvironmentVariablePattern::new_case_insensitive("AUTH_HEADER"),
                 EnvironmentVariablePattern::new_case_insensitive("AUTH_BUNDLE"),
             ],
-            ..ShellEnvironmentPolicy::default()
+            ..credential_visible_policy()
         },
         allow_login_shell: false,
     };
@@ -1306,7 +1316,7 @@ async fn snapshot_discovers_and_redacts_shell_initialized_credentials() -> Resul
             "Bearer ghp_filtered_dummy\nunset"
         );
         let filtered_snapshot = ShellSnapshotFile {
-            shell_environment_policy: ShellEnvironmentPolicy::default(),
+            shell_environment_policy: credential_visible_policy(),
             path: partially_filtered_path,
             credentials: filtered_credentials,
         };
@@ -1417,7 +1427,7 @@ async fn snapshot_discovers_and_restores_inherited_credential_aliases() -> Resul
         network_proxy: network_proxy.clone(),
         shell_environment_policy: ShellEnvironmentPolicy {
             r#set: HashMap::from([trusted_startup]),
-            ..ShellEnvironmentPolicy::default()
+            ..credential_visible_policy()
         },
         allow_login_shell: false,
     };
@@ -1452,7 +1462,7 @@ async fn snapshot_discovers_and_restores_inherited_credential_aliases() -> Resul
     );
 
     let snapshot_file = ShellSnapshotFile {
-        shell_environment_policy: ShellEnvironmentPolicy::default(),
+        shell_environment_policy: credential_visible_policy(),
         path: inherited_path,
         credentials: inherited_credentials,
     };
@@ -1570,7 +1580,7 @@ async fn snapshot_discovers_and_restores_inherited_credential_aliases() -> Resul
         .await?;
         assert!(!snapshot.contains(real));
         let snapshot_file = ShellSnapshotFile {
-            shell_environment_policy: ShellEnvironmentPolicy::default(),
+            shell_environment_policy: credential_visible_policy(),
             path: dir.path().join("hostless-snapshot.sh").abs(),
             credentials,
         };
@@ -1628,7 +1638,7 @@ async fn snapshot_discovers_and_restores_inherited_credential_aliases() -> Resul
             .await?;
             assert!(!snapshot.contains(real));
             let snapshot_file = ShellSnapshotFile {
-                shell_environment_policy: ShellEnvironmentPolicy::default(),
+                shell_environment_policy: credential_visible_policy(),
                 path: dir.path().join("hostless-alias-snapshot.sh").abs(),
                 credentials,
             };

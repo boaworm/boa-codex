@@ -6,7 +6,6 @@ use test_case::test_case;
 enum SnapshotSandbox {
     None,
     WorkspaceWrite,
-    DenyFdPath,
 }
 
 pub(super) struct StartupProcesses(pub(super) std::path::PathBuf);
@@ -91,21 +90,16 @@ async fn shell_snapshot_preserves_successful_startup_output_and_services(
 #[test_case("bash", true, SnapshotSandbox::None; "bash_tty")]
 #[cfg_attr(target_os = "macos", test_case("zsh", false, SnapshotSandbox::None; "zsh"))]
 #[cfg_attr(target_os = "macos", test_case("zsh", true, SnapshotSandbox::None; "zsh_tty"))]
-#[test_case("bash", false, SnapshotSandbox::DenyFdPath; "blocked_descriptor_path")]
-#[cfg_attr(target_os = "macos", test_case("zsh", false, SnapshotSandbox::DenyFdPath; "zsh_blocked_descriptor_path"))]
-#[cfg_attr(target_os = "macos", test_case("zsh", true, SnapshotSandbox::DenyFdPath; "zsh_blocked_descriptor_path_tty"))]
 #[test_case("bash", false, SnapshotSandbox::WorkspaceWrite; "bash_protected_transport")]
 #[test_case("bash", true, SnapshotSandbox::WorkspaceWrite; "bash_protected_transport_tty")]
 #[cfg_attr(target_os = "macos", test_case("zsh", false, SnapshotSandbox::WorkspaceWrite; "zsh_protected_transport"))]
 #[cfg_attr(target_os = "macos", test_case("zsh", true, SnapshotSandbox::WorkspaceWrite; "zsh_protected_transport_tty"))]
-#[serial_test::serial(remote_exec_server)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shell_snapshot_concurrent_replays_keep_independent_readers(
     shell: &str,
     tty: bool,
     sandbox_mode: SnapshotSandbox,
 ) -> Result<()> {
-    let deny_fd_path = sandbox_mode == SnapshotSandbox::DenyFdPath;
     let use_sandbox = sandbox_mode != SnapshotSandbox::None;
     if use_sandbox
         && let Some(warning) = codex_sandboxing::system_bwrap_warning(
@@ -127,27 +121,21 @@ async fn shell_snapshot_concurrent_replays_keep_independent_readers(
         )?;
         ProcessContext {
             backend: environment.get_exec_backend(),
-            _server: None,
         }
     } else {
-        create_process_context(deny_fd_path).await?
+        create_process_context(/*use_remote*/ false).await?
     };
     let home = TempDir::new()?;
     let cwd = PathUri::from_host_native_path(home.path())?;
     // Keep full-size state in a function, below the 512 KiB state + environment cap.
-    // The blocked-path case still exercises the smaller environment fallback.
-    let payload_len = if deny_fd_path { 1 } else { 480 * 1024 };
+    let payload_len = 480 * 1024;
     let payload = "x".repeat(payload_len);
     let source = if shell == "bash" {
         "${BASH_SOURCE[0]}"
     } else {
         "${(%):-%x}"
     };
-    let source_check = if deny_fd_path {
-        String::new()
-    } else {
-        format!("case \"{source}\" in /dev/fd/*) ;; *) return 42 ;; esac; ")
-    };
+    let source_check = format!("case \"{source}\" in /dev/fd/*) ;; *) return 42 ;; esac; ");
     let aliases = if shell == "zsh" {
         "module_path=()\nsetopt RC_QUOTES\nalias snapshot_quoted=\"printf '%s|' 'one''two'\"\nalias eval='exit 44'\nalias case='exit 45'\n"
     } else {
@@ -181,17 +169,10 @@ async fn shell_snapshot_concurrent_replays_keep_independent_readers(
             cwd.clone().into(),
             FileSystemAccessMode::Write,
         ));
-        if deny_fd_path {
-            policy.entries.push(FileSystemSandboxEntry::new(
-                PathUri::from_host_native_path("/dev/fd")?.into(),
-                FileSystemAccessMode::Deny,
-            ));
-        } else {
-            policy.entries.push(FileSystemSandboxEntry::new(
-                PathUri::from_host_native_path(std::fs::canonicalize("/tmp")?)?.into(),
-                FileSystemAccessMode::Write,
-            ));
-        }
+        policy.entries.push(FileSystemSandboxEntry::new(
+            PathUri::from_host_native_path(std::fs::canonicalize("/tmp")?)?.into(),
+            FileSystemAccessMode::Write,
+        ));
         Some(FileSystemSandboxContext::from_permission_profile(
             PermissionProfile::from_runtime_permissions(&policy, NetworkSandboxPolicy::Restricted),
             cwd.clone(),

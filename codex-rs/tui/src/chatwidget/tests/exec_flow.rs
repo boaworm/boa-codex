@@ -1291,7 +1291,6 @@ async fn bang_shell_enter_while_task_running_submits_run_user_shell_command() {
         read_only_history: false,
         thread_settings_confirmed: true,
         primary_environment_cwd: None,
-        daybreak_enabled: false,
         windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
         thread_id,
         forked_from_id: None,
@@ -1426,6 +1425,7 @@ async fn approval_modal_exec_snapshot() -> anyhow::Result<()> {
             command: vec!["echo".into(), "hello".into(), "world".into()],
         }),
         proposed_network_policy_amendments: None,
+        permission_origins: None,
         additional_permissions: None,
         available_decisions: None,
     };
@@ -1483,6 +1483,7 @@ async fn approval_modal_exec_without_reason_snapshot() -> anyhow::Result<()> {
             command: vec!["echo".into(), "hello".into(), "world".into()],
         }),
         proposed_network_policy_amendments: None,
+        permission_origins: None,
         additional_permissions: None,
         available_decisions: None,
     };
@@ -1528,6 +1529,7 @@ async fn approval_modal_exec_multiline_prefix_hides_execpolicy_option_snapshot()
         network_approval_context: None,
         proposed_execpolicy_amendment: Some(ExecPolicyAmendment { command }),
         proposed_network_policy_amendments: None,
+        permission_origins: None,
         additional_permissions: None,
         available_decisions: None,
     };
@@ -1541,7 +1543,7 @@ async fn approval_modal_exec_multiline_prefix_hides_execpolicy_option_snapshot()
         .draw(|f| chat.render(f.area(), f.buffer_mut()))
         .expect("draw approval modal (multiline prefix)");
     let contents = terminal.backend().vt100().screen().contents();
-    assert!(!contents.contains("don't ask again"));
+    assert!(!contents.contains("commands that start with"));
     assert_chatwidget_snapshot!(
         "approval_modal_exec_multiline_prefix_no_execpolicy",
         contents

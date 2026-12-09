@@ -2,58 +2,23 @@
 
 `codex-otel` is the OpenTelemetry integration crate for Codex. It provides:
 
-- Provider wiring for log/trace/metric exporters (`codex_otel::OtelProvider`
-  and `codex_otel::provider`).
+- `codex_otel::OtelProvider`, the handle other crates hold for installed
+  telemetry providers, and `codex_otel::disable_export()`.
 - Session-scoped business event emission via `codex_otel::SessionTelemetry`.
 - Low-level metrics APIs via `codex_otel::metrics`.
 - Trace-context helpers via `codex_otel::trace_context` and crate-root re-exports.
 
+## No exporters in boa-codex
+
+The OTLP exporters (HTTP and gRPC) and the `otel.headers_helper` command runner
+are removed from this build. The `[otel]` exporter keys still parse, so existing
+config files load, but they have no effect: nothing constructs an `OtelProvider`,
+and `codex_otel::disable_export()` resets the process-global tracestate, buffered
+metrics and tracer provider at startup. The sections below that mention an OTLP
+destination describe events that are still emitted to their `tracing` targets
+but are not exported anywhere.
+
 ## Tracing and logs
-
-Create an OTEL provider from `OtelSettings`. The provider also configures
-metrics (when enabled), then attach its layers to your `tracing_subscriber`
-registry:
-
-```rust
-use codex_http_client::{HttpClientFactory, OutboundProxyPolicy};
-use codex_otel::OtelExporter;
-use codex_otel::OtelHttpProtocol;
-use codex_otel::OtelSettings;
-use codex_otel::OtelProvider;
-use tracing_subscriber::prelude::*;
-
-let settings = OtelSettings {
-    headers_helper: None,
-    http_client_factory: HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
-    environment: "dev".to_string(),
-    service_name: "codex-cli".to_string(),
-    service_version: env!("CARGO_PKG_VERSION").to_string(),
-    codex_home: std::path::PathBuf::from("/tmp"),
-    exporter: OtelExporter::OtlpHttp {
-        endpoint: "https://otlp.example.com".to_string(),
-        headers: std::collections::HashMap::new(),
-        protocol: OtelHttpProtocol::Binary,
-        tls: None,
-    },
-    trace_exporter: OtelExporter::OtlpHttp {
-        endpoint: "https://otlp.example.com".to_string(),
-        headers: std::collections::HashMap::new(),
-        protocol: OtelHttpProtocol::Binary,
-        tls: None,
-    },
-    metrics_exporter: OtelExporter::None,
-    runtime_metrics: false,
-    span_attributes: std::collections::HashMap::new(),
-    tracestate: std::collections::BTreeMap::new(),
-};
-
-if let Some(provider) = OtelProvider::try_new(&settings)? {
-    let registry = tracing_subscriber::registry()
-        .with(provider.logger_layer())
-        .with(provider.tracing_layer());
-    registry.init();
-}
-```
 
 Configured span attributes and W3C tracestate member fields are applied to
 exported trace spans and propagated trace context:
@@ -177,18 +142,10 @@ does not add content to the main model's conversation or grant it log read acces
 Cached V2 approvals do not create a synchronous assessment and are not included.
 Delivery uses the existing best-effort OTLP exporter.
 
-## Metrics (OTLP or in-memory)
+## Metrics (in-memory)
 
-Modes:
-
-- OTLP: exports metrics via the OpenTelemetry OTLP exporter (HTTP or gRPC).
-- In-memory: records via `opentelemetry_sdk::metrics::InMemoryMetricExporter` for tests/assertions; call `shutdown()` to flush.
-
-Configured OTLP metrics exporters (HTTP or gRPC) default to delta temporality. Set
-`OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=cumulative` for backends that require
-cumulative metrics. The values `delta`, `cumulative`, and `lowmemory` are case-insensitive;
-unset, empty, or unrecognized values retain the delta default. This setting does not change
-on-demand runtime snapshots.
+`MetricsClient` records via `opentelemetry_sdk::metrics::InMemoryMetricExporter`
+for tests/assertions; call `shutdown()` to flush.
 
 In-memory (tests):
 
@@ -235,7 +192,7 @@ use codex_otel::set_parent_from_w3c_trace_context;
 
 ## Shutdown
 
-- `OtelProvider::shutdown()` stops the OTEL exporter.
+- `OtelProvider::shutdown()` shuts down the installed providers.
 - `SessionTelemetry::shutdown_metrics()` flushes and shuts down the metrics provider.
 
 Both are optional because drop performs best-effort shutdown, but calling them

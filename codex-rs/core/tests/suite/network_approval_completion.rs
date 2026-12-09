@@ -7,7 +7,6 @@ use anyhow::Context;
 use anyhow::Result;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use codex_config::test_support::CloudConfigBundleFixture;
 use codex_core::TurnInputRequest;
 use codex_exec_server::ExecParams;
 use codex_network_proxy::EnvironmentNetworkPolicy;
@@ -225,11 +224,9 @@ async fn run_remote_review_cleanup(
     let mut builder = test_codex().with_exec_server_url(exec_server_url);
     if let ProxyOwner::Controller(local_binding) = proxy_owner {
         builder = builder
-            .with_cloud_config_bundle(
-                CloudConfigBundleFixture::loader_with_enterprise_requirement(format!(
-                    "[experimental_network]\nenabled = true\n{local_binding}"
-                )),
-            )
+            .with_managed_requirements(format!(
+                "[experimental_network]\nenabled = true\n{local_binding}"
+            ))
             .with_pre_build_hook(move |home| {
                 fs::write(
                     home.join("config.toml"),

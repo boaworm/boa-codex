@@ -280,7 +280,7 @@ async fn space_saves_once_retries_and_preserves_the_current_chat() -> Result<()>
         })
         .last()
         .expect("provider selection in history");
-    insta::assert_snapshot!(cell.display_lines(/*width*/ 160)[0].to_string(), @"• New chats now use OpenAI.");
+    insta::assert_snapshot!(cell.display_lines(/*width*/ 160)[0].to_string(), @"• New chats now use Local test endpoint.");
     server.shutdown().await?;
     Ok(())
 }
@@ -437,7 +437,7 @@ async fn adding_a_custom_provider_saves_to_the_server_and_preserves_the_default(
     }
     let list = render_bottom_popup(&app.chat_widget, /*width*/ 100);
     assert!(list.contains("Team gateway"));
-    assert!(list.contains("Default for new chats: openai"));
+    assert!(list.contains("Default for new chats: local-test"));
     server.shutdown().await?;
     Ok(())
 }

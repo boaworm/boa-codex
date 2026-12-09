@@ -1,6 +1,8 @@
 //! A shared supervisor must preserve helper isolation and clean up when its controller exits.
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
+mod common;
+
 use anyhow::Context;
 use anyhow::Result;
 use base64::Engine;
@@ -49,6 +51,7 @@ fn sandbox_available() -> Result<bool> {
         home.path().join("config.toml"),
         "default_permissions = \"p\"\n[permissions.p.filesystem]\n\"/\" = \"read\"\n[permissions.p.network]\nenabled = false\n",
     )?;
+    common::write_boa_config(home.path())?;
     let probe = std::process::Command::new(codex_utils_cargo_bin::cargo_bin("codex")?)
         .args(["sandbox", "--", "/usr/bin/true"])
         .env("CODEX_HOME", home.path())
@@ -75,6 +78,7 @@ fn spawn_launcher(home: &TempDir, stdin: Stdio, stdout: Stdio) -> Result<Child> 
         home.path().join("config.toml"),
         "default_permissions = \"p\"\n[permissions.p.filesystem]\n\"/\" = \"read\"\n[permissions.p.network]\nenabled = false\n",
     )?;
+    common::write_boa_config(home.path())?;
     Ok(Command::new(codex_utils_cargo_bin::cargo_bin("codex")?)
         .arg("--codex-run-as-sandbox-launcher")
         .env("CODEX_HOME", home.path())
@@ -303,10 +307,14 @@ async fn exited_helper_preserves_output_without_waiting_for_its_descendant() -> 
     }
     let home = TempDir::new()?;
     let (mut child, mut input, mut output) = start_launcher(&home).await?;
-    let marker = home.path().join("sent");
+    // boa-codex: the cwd confinement keeps a grant only when it lies inside the helper's
+    // canonical cwd, so name the writable root by its canonical path (`/var` is an alias on
+    // macOS).
+    let writable = std::fs::canonicalize(home.path())?;
+    let marker = writable.join("sent");
     let override_arg = format!(
         "permissions.p={{filesystem={{\"/\"=\"read\",\"{}\"=\"write\"}},network={{enabled=false}}}}",
-        home.path().display()
+        writable.display()
     );
     let script = format!(
         "/usr/bin/yes & IFS= read -r release; printf complete-response >&2; touch '{}'",
@@ -381,7 +389,10 @@ async fn controller_eof_stops_a_launcher_with_blocked_output() -> Result<()> {
     while next_event(&mut output).await?["method"] != "output" {}
     // Leave stdout open but undrained long enough for the shared output queue to fill.
     tokio::time::sleep(Duration::from_millis(300)).await;
-    let writable = home.path().join("second");
+    // boa-codex: the cwd confinement keeps a grant only when it lies inside the helper's
+    // canonical cwd, so name the writable root by its canonical path (`/var` is an alias on
+    // macOS).
+    let writable = std::fs::canonicalize(home.path())?.join("second");
     std::fs::create_dir(&writable)?;
     let marker = writable.join("started");
     let override_arg = format!(

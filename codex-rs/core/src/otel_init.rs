@@ -1,46 +1,20 @@
 use crate::config::Config;
-use codex_features::Feature;
-use codex_login::default_client::originator;
-use codex_otel::OtelExporter;
 use codex_otel::OtelProvider;
-use codex_otel::OtelSettings;
 use std::error::Error;
 
-/// Build an OpenTelemetry provider from the app Config.
+/// Reset process-global telemetry state for the app Config.
 ///
-/// Returns `None` when OTEL export is disabled.
+/// boa-codex has no telemetry exporters: the `[otel]` exporter keys and
+/// `otel.headers_helper` are parsed and ignored, so no provider is ever built and the
+/// result is always `None`.
 pub fn build_provider(
-    config: &Config,
-    service_version: &str,
-    service_name_override: Option<&str>,
+    _config: &Config,
+    _service_version: &str,
+    _service_name_override: Option<&str>,
     _default_analytics_enabled: bool,
 ) -> Result<Option<OtelProvider>, Box<dyn Error>> {
-    // Local patch (M1.4): telemetry export is impossible in this build. The `[otel]`
-    // exporter keys are ignored, so no provider, metrics client or exporter is ever built.
-    let exporter = OtelExporter::None;
-    let trace_exporter = OtelExporter::None;
-    let metrics_exporter = OtelExporter::None;
-
-    let originator = originator();
-    let service_name = service_name_override.unwrap_or(originator.value.as_str());
-    let runtime_metrics = config.features.enabled(Feature::RuntimeMetrics);
-
-    // Local patch (M1.4): never run an `otel.headers_helper` command.
-    let headers_helper = None;
-    OtelProvider::try_new(&OtelSettings {
-        headers_helper,
-        http_client_factory: config.http_client_factory(),
-        service_name: service_name.to_string(),
-        service_version: service_version.to_string(),
-        codex_home: config.codex_home.to_path_buf(),
-        environment: config.otel.environment.to_string(),
-        exporter,
-        trace_exporter,
-        metrics_exporter,
-        runtime_metrics,
-        span_attributes: config.otel.span_attributes.clone(),
-        tracestate: config.otel.tracestate.clone(),
-    })
+    codex_otel::disable_export()?;
+    Ok(None)
 }
 
 pub fn record_process_start(otel: Option<&OtelProvider>, originator: &str) {

@@ -3,8 +3,6 @@
 mod directory_trust;
 #[cfg(unix)]
 mod focus_palette;
-#[cfg(unix)]
-mod provider_defaults;
 mod resize_reflow;
 #[cfg(unix)]
 mod screen_reader;

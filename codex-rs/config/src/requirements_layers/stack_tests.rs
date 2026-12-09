@@ -17,14 +17,15 @@ use std::collections::BTreeMap;
 use tempfile::TempDir;
 use tempfile::tempdir;
 
+fn source(id: &str, name: &str) -> RequirementSource {
+    RequirementSource::LegacyManagedConfigTomlFromFile {
+        file: AbsolutePathBuf::try_from(std::env::temp_dir().join(format!("{name} ({id}).toml")))
+            .expect("absolute path"),
+    }
+}
+
 fn layer(id: &str, name: &str, contents: &str) -> RequirementsLayerEntry {
-    RequirementsLayerEntry::from_toml(
-        RequirementSource::EnterpriseManaged {
-            id: id.to_string(),
-            name: name.to_string(),
-        },
-        contents,
-    )
+    RequirementsLayerEntry::from_toml(source(id, name), contents)
 }
 
 fn compose(
@@ -65,40 +66,6 @@ fn expected_requirements(contents: impl AsRef<str>) -> ConfigRequirementsToml {
 fn empty_layers_compose_to_none() {
     let composed = compose(Vec::new()).expect("compose empty layers");
     assert_eq!(composed, None);
-}
-
-#[test]
-fn cloud_auth_requirements_do_not_override_local_or_discard_other_policy() {
-    let local = RequirementsLayerEntry::from_toml(
-        RequirementSource::Unknown,
-        r#"allowed_login_methods = ["api"]
-cli_auth_credentials_store = "keyring"
-chatgpt_base_url = "https://managed.example/backend-api/""#,
-    );
-    for cloud_auth in [
-        r#"allowed_login_methods = ["api", "chatgpt"]
-allowed_chatgpt_workspaces = ["other"]"#,
-        r#"allowed_login_methods = ["saml"]
-allowed_chatgpt_workspaces = "invalid"
-cli_auth_credentials_store = "invalid"
-chatgpt_base_url = false"#,
-    ] {
-        let cloud = layer(
-            "req_cloud",
-            "Cloud policy",
-            &format!("{cloud_auth}\nallow_login_shell = false"),
-        );
-        assert_eq!(
-            compose(vec![local.clone(), cloud])
-                .expect("cloud auth cannot invalidate enterprise policy"),
-            Some(expected_requirements(
-                r#"allowed_login_methods = ["api"]
-cli_auth_credentials_store = "keyring"
-chatgpt_base_url = "https://managed.example/backend-api/"
-allow_login_shell = false"#
-            ))
-        );
-    }
 }
 
 #[test]
@@ -474,9 +441,9 @@ trace_exporter = { otlp-http = { endpoint = "https://collector.example/traces", 
 metrics_exporter = { otlp-http = { endpoint = "https://collector.example/metrics", protocol = "binary" } }
 "#.replace("$HELPER", system_command),
     );
-    let cloud = layer(
-        "cloud",
-        "Cloud",
+    let legacy = layer(
+        "legacy",
+        "Legacy",
         r#"[otel]
 trace_exporter = { otlp-http = { endpoint = "https://other.example/traces", protocol = "binary" } }
 "#,
@@ -497,13 +464,13 @@ exporter = { otlp-http = { endpoint = "", protocol = "binary" } }
     for (layers, command, logs, traces, metrics) in [
         (vec![system.clone()], system_command, true, true, true),
         (
-            vec![system.clone(), cloud.clone()],
+            vec![system.clone(), legacy.clone()],
             system_command,
             true,
             false,
             true,
         ),
-        (vec![system, cloud, mdm], mdm_command, false, false, true),
+        (vec![system, legacy, mdm], mdm_command, false, false, true),
     ] {
         let otel = compose(layers)?.unwrap().otel.unwrap();
         assert_eq!(otel.headers_helper.as_deref(), Some(command));
@@ -520,28 +487,13 @@ exporter = { otlp-http = { endpoint = "", protocol = "binary" } }
 }
 
 #[test]
-fn cloud_requirements_cannot_configure_daemon_updates() {
-    for table in ["features", "feature_requirements"] {
-        let err = compose(vec![layer(
-            "cloud",
-            "Cloud",
-            &format!("[{table}]\ndaemon_updates = false"),
-        )])
-        .unwrap_err();
-        assert!(
-            matches!(err, RequirementsCompositionError::Parse { message, .. } if message.contains("local managed requirements"))
-        );
-    }
-}
-
-#[test]
-fn otel_cloud_requirements_cannot_install_or_reschedule_a_helper() {
+fn otel_legacy_requirements_cannot_install_or_reschedule_a_helper() {
     for setting in [
         "headers_helper = 'headers'",
         "headers_helper_refresh_interval_ms = 1",
     ] {
         let err =
-            compose(vec![layer("cloud", "Cloud", &format!("[otel]\n{setting}"))]).unwrap_err();
+            compose(vec![layer("legacy", "Legacy", &format!("[otel]\n{setting}"))]).unwrap_err();
         assert!(
             matches!(err, RequirementsCompositionError::Parse { message, .. } if message.contains("local managed requirements"))
         );
@@ -567,7 +519,7 @@ fn provider_auth_missing_command_is_rejected_after_composition() {
 }
 
 #[test]
-fn composition_strategy_applies_to_non_cloud_layers() {
+fn composition_strategy_applies_to_system_and_mdm_layers() {
     let mdm_source = RequirementSource::MdmManagedPreferences {
         domain: "com.openai.codex".to_string(),
         key: "requirements_toml_base64".to_string(),
@@ -669,7 +621,7 @@ deny_read = [{high_path:?}, {low_path:?}]
 }
 
 #[test]
-fn single_regular_layer_keeps_enterprise_managed_source() {
+fn single_regular_layer_keeps_its_source() {
     let composed = compose_requirements_for_hostname(
         vec![layer(
             "req_1",
@@ -687,10 +639,7 @@ allow_managed_hooks_only = true
         composed.allow_managed_hooks_only,
         Some(Sourced::new(
             /*value*/ true,
-            RequirementSource::EnterpriseManaged {
-                id: "req_1".to_string(),
-                name: "Security baseline".to_string(),
-            },
+            source("req_1", "Security baseline"),
         ))
     );
 }
@@ -788,14 +737,8 @@ fn feature_aliases_merge_with_layer_precedence() {
 
 #[test]
 fn merged_table_source_is_composite_in_priority_order() {
-    let high_source = RequirementSource::EnterpriseManaged {
-        id: "req_high".to_string(),
-        name: "High".to_string(),
-    };
-    let low_source = RequirementSource::EnterpriseManaged {
-        id: "req_low".to_string(),
-        name: "Low".to_string(),
-    };
+    let high_source = source("req_high", "High");
+    let low_source = source("req_low", "Low");
     let composed = compose_requirements_for_hostname(
         vec![
             RequirementsLayerEntry::from_toml(
@@ -2110,61 +2053,3 @@ request_headers = [{ name = "x-old", value = "old" }]"#,
     }
 }
 
-#[test]
-fn higher_priority_config_server_replaces_previous_oauth_settings() {
-    let actual = crate::compose_requirements([
-        RequirementsLayerEntry::from_toml(
-            RequirementSource::SystemRequirementsToml {
-                file: AbsolutePathBuf::from_absolute_path(
-                    std::env::temp_dir().join("requirements.toml"),
-                )
-                .unwrap(),
-            },
-            r#"
-[config_server]
-base_url = "https://old.example/settings"
-[config_server.oauth]
-authorization_url = "https://login.old.example/authorize"
-token_url = "https://login.old.example/token"
-client_id = "old-client"
-scopes = ["policy.read"]
-"#,
-        ),
-        RequirementsLayerEntry::from_toml(
-            RequirementSource::LegacyManagedConfigTomlFromMdm,
-            "[config_server]\nbase_url = 'https://new.example/settings'",
-        ),
-    ])
-    .unwrap()
-    .unwrap();
-    assert_eq!(
-        actual,
-        ConfigRequirementsWithSources {
-            config_server: Some(Sourced::new(
-                crate::ConfigServer {
-                    base_url: "https://new.example/settings".into(),
-                    oauth: None,
-                },
-                RequirementSource::LegacyManagedConfigTomlFromMdm,
-            )),
-            ..Default::default()
-        }
-    );
-}
-
-#[test]
-fn fetched_policy_cannot_change_config_server() {
-    let result = crate::compose_requirements([RequirementsLayerEntry::from_toml(
-        RequirementSource::EnterpriseManaged {
-            id: "remote".into(),
-            name: "Remote policy".into(),
-        },
-        "[config_server]\nbase_url = 'https://replacement.example/settings'",
-    )]);
-    assert!(
-        result
-            .unwrap_err()
-            .to_string()
-            .contains("only be configured in local managed requirements")
-    );
-}

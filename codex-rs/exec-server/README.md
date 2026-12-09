@@ -96,27 +96,8 @@ codex exec-server \
   --environment-id "$ENVIRONMENT_ID"
 ```
 
-AWS-hosted registries can use SigV4 for registry requests and the executor
-WebSocket handshake. Select the transport and authentication with executor
-arguments rather than `config.toml` settings:
-
-```sh
-codex exec-server \
-  --remote https://example.com \
-  --environment-id "$ENVIRONMENT_ID" \
-  --remote-transport direct \
-  --aws-sigv4 \
-  --aws-profile development \
-  --aws-region us-west-2 \
-  --aws-service bedrock-mantle
-```
-
-Noise remains the default transport. Direct requires `--aws-sigv4`, which
-conflicts with `--use-agent-identity-auth` and is not supported for Noise.
-The AWS options require `--aws-sigv4`; Direct forwarding remains unsupported.
-The AWS SDK default credential and region chains are used when `--aws-profile`
-or `--aws-region` is omitted. The signing service defaults to `execute-api`.
-Direct mode registers `direct_jsonrpc_v1` through the AWS-owned
+Noise remains the default transport. Direct forwarding remains unsupported.
+Direct mode registers `direct_jsonrpc_v1` through the
 `/cloud/environment/{environment_id}/direct/register` endpoint and carries plain
 exec-server JSON-RPC over the authenticated WebSocket. The existing Codex Noise
 registration endpoint remains unchanged. Production deployments must use TLS

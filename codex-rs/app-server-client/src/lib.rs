@@ -57,7 +57,6 @@ use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::Result as JsonRpcResult;
 use codex_app_server_protocol::ServerRequest;
 use codex_arg0::Arg0DispatchPaths;
-use codex_config::CloudConfigBundleLoader;
 use codex_config::LoaderOverrides;
 use codex_config::NoopThreadConfigLoader;
 use codex_core::config::Config;
@@ -114,8 +113,6 @@ pub struct InProcessClientStartArgs {
     pub loader_overrides: LoaderOverrides,
     /// Whether config API paths should reject unknown config fields.
     pub strict_config: bool,
-    /// Preloaded cloud config bundle provider.
-    pub cloud_config_bundle: CloudConfigBundleLoader,
     /// Policy shared with transports created by the embedder before startup.
     pub embedded_network_policy: EmbeddedNetworkPolicy,
     /// Feedback sink used by app-server/core telemetry and logs.
@@ -181,7 +178,6 @@ impl InProcessClientStartArgs {
             cli_overrides: self.cli_overrides,
             loader_overrides: self.loader_overrides,
             strict_config: self.strict_config,
-            cloud_config_bundle: self.cloud_config_bundle,
             embedded_network_policy: self.embedded_network_policy,
             thread_config_loader: Arc::new(NoopThreadConfigLoader),
             feedback: self.feedback,
@@ -297,13 +293,9 @@ impl InProcessAppServerClient {
                                 // while the request is blocked on client input.
                                 tokio::spawn(async move {
                                     // Dropping the UI's request must drop the detached runtime
-                                    // future too: its drop guard cancels verification and search.
+                                    // future too: its drop guard cancels search.
                                     let cancellable = matches!(*request,
-                                        ClientRequest::UserVerificationStatus { .. }
-                                        | ClientRequest::UserVerificationEnroll { .. }
-                                        | ClientRequest::UserVerificationDelete { .. }
-                                        | ClientRequest::UserVerificationVerify { .. }
-                                        | ClientRequest::ThreadSearch { .. }
+                                        ClientRequest::ThreadSearch { .. }
                                         | ClientRequest::ThreadSearchStream { .. });
                                     let mut response_tx = response_tx;
                                     tokio::select! {
@@ -822,7 +814,6 @@ mod tests {
             cli_overrides: Vec::new(),
             loader_overrides: LoaderOverrides::default(),
             strict_config: false,
-            cloud_config_bundle: CloudConfigBundleLoader::default(),
             embedded_network_policy: Default::default(),
             feedback: CodexFeedback::new(),
             log_db: None,
@@ -1155,7 +1146,6 @@ mod tests {
             cli_overrides: Vec::new(),
             loader_overrides: LoaderOverrides::default(),
             strict_config: false,
-            cloud_config_bundle: CloudConfigBundleLoader::default(),
             embedded_network_policy: Default::default(),
             feedback: CodexFeedback::new(),
             log_db: None,

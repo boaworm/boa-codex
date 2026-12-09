@@ -11,10 +11,9 @@ use tempfile::TempDir;
 fn permission_config_merges_legacy_fields_without_changing_sources() -> anyhow::Result<()> {
     let home = TempDir::new()?;
     let root = crate::AbsolutePathBuf::from_absolute_path(home.path())?;
-    let cloud = ConfigLayerEntry::new(
-        ConfigLayerSource::EnterpriseManaged {
-            id: "policy".into(),
-            name: "policy".into(),
+    let system = ConfigLayerEntry::new(
+        ConfigLayerSource::System {
+            file: root.join("system").join("config.toml"),
         },
         toml::from_str(&format!(
             r#"
@@ -37,11 +36,11 @@ exclude_tmpdir_env_var = true
         ConfigLayerSource::LegacyManagedConfigTomlFromMdm,
         toml::from_str("sandbox_mode = 'workspace-write'")?,
     );
-    let cloud_metadata = cloud.metadata();
+    let system_metadata = system.metadata();
     let user_metadata = user.metadata();
     let managed_metadata = managed.metadata();
     let stack = ConfigLayerStack::new(
-        vec![cloud, user, managed],
+        vec![system, user, managed],
         ConfigRequirements::default(),
         ConfigRequirementsToml::default(),
     )?;
@@ -52,7 +51,7 @@ exclude_tmpdir_env_var = true
         workspace_write,
     }) = resolve_permission_config(&stack, &config, /*sandbox_mode_override*/ None)
     else {
-        anyhow::bail!("MDM legacy selector should override the cloud profile");
+        anyhow::bail!("MDM legacy selector should override the system profile");
     };
     assert_eq!(
         translate_legacy_permissions(
@@ -77,7 +76,7 @@ exclude_tmpdir_env_var = true
         ),
         (
             Some(&managed_metadata),
-            Some(&cloud_metadata),
+            Some(&system_metadata),
             Some(&user_metadata)
         ),
     );

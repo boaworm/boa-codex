@@ -167,15 +167,17 @@ async fn creation_attaches_to_original_task_and_survives_service_restart_scenari
     let call = |tool: &'static str, arguments| {
         tools.execute(server.request_handle(), thread_id.clone(), tool, arguments)
     };
-    let mut enterprise_loader = LoaderOverrides::without_managed_config_for_tests();
-    enterprise_loader.ignore_user_config = true;
+    let mut system_loader = LoaderOverrides::without_managed_config_for_tests();
+    system_loader.ignore_user_config = true;
+    let system_config_path = home.path().join("system_config.toml");
+    std::fs::write(&system_config_path, format!("[projects.{:?}]\ntrust_level = \"untrusted\"\n", codex_config::loader::project_trust_key(&repository)))?;
+    system_loader.system_config_path = Some(system_config_path);
     for builder in [
         ConfigBuilder::default().codex_home(home.path().to_path_buf())
             .loader_overrides(LoaderOverrides::without_managed_config_for_tests())
             .cli_overrides(vec![("projects".to_owned(), toml::Value::try_from(json!({codex_config::loader::project_trust_key(&repository): {"trust_level":"untrusted"}}))?)]),
         ConfigBuilder::default().codex_home(home.path().to_path_buf())
-            .loader_overrides(enterprise_loader)
-            .cloud_config_bundle(codex_config::test_support::CloudConfigBundleFixture::loader_with_enterprise_config(format!("[projects.{:?}]\ntrust_level = \"untrusted\"\n", codex_config::loader::project_trust_key(&repository)))),
+            .loader_overrides(system_loader),
     ] {
         let restricted = tools.clone().with_source_config_builder(builder);
         let refused = restricted.execute(server.request_handle(), thread_id.clone(), "create_worktree", json!({"async":true})).await;

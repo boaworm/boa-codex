@@ -17,7 +17,6 @@ use codex_protocol::ThreadId;
 use codex_protocol::config_types::SERVICE_TIER_DEFAULT_REQUEST_VALUE;
 use codex_protocol::openai_models::ModelPreset;
 use codex_protocol::openai_models::ReasoningEffort;
-use codex_protocol::turn_input::CyberAccessProgram;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use color_eyre::eyre::Report;
 
@@ -192,7 +191,6 @@ impl AppServerSession {
         op: &AppCommand,
         intent: CloudSubmissionIntent,
         active_turn: &mut Option<String>,
-        preflight: impl FnOnce(&str) -> Result<Option<CyberAccessProgram>, String>,
         start_settings: impl FnOnce() -> TurnStartSettings<'a>,
     ) -> Result<(UserMessageAdmission, Option<CloudTurnSettings>), UserMessageSubmissionFailure>
     {
@@ -272,11 +270,6 @@ impl AppServerSession {
                 "The Cloud account changed. Reopen the conversation before sending.".into(),
             ));
         }
-        let selected_model = selection
-            .as_ref()
-            .and_then(|selection| selection.model.as_ref())
-            .map_or(model.as_str(), |selection| selection.model.as_str());
-        let program = preflight(selected_model).map_err(UserMessageSubmissionFailure::Preflight)?;
         let take_selection = |session: &mut Self| {
             selection.as_ref()?;
             let settings = session.cloud_turn_settings.lock().remove(&thread_id);
@@ -300,7 +293,6 @@ impl AppServerSession {
             service_tier.clone(),
             collaboration_mode.clone(),
             final_output_json_schema.clone(),
-            program.map(Into::into),
             selection.as_ref(),
         )
         .await

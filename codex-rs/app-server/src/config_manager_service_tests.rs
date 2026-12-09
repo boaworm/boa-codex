@@ -6,9 +6,8 @@ use codex_app_server_protocol::AppToolApproval;
 use codex_app_server_protocol::AppsConfig;
 use codex_app_server_protocol::AskForApproval;
 use codex_app_server_protocol::ConfigLayerSource as ApiConfigLayerSource;
-use codex_config::CloudConfigBundleLoader;
 use codex_config::LoaderOverrides;
-use codex_config::test_support::CloudConfigBundleFixture;
+use codex_config::test_support::loader_overrides_with_system_requirements;
 use codex_config::types::OtelExporterKind;
 use codex_http_client::HttpClientFactory;
 use codex_http_client::OutboundProxyPolicy;
@@ -254,15 +253,15 @@ fn provider_remapping_respects_lower_layer_eviction() -> Result<()> {
             )
             .unwrap();
         let mut layers = vec![ConfigLayerEntry::new(
-            ConfigLayerSource::System { file: file.clone() },
+            ConfigLayerSource::Mdm {
+                domain: "test".into(),
+                key: "test".into(),
+            },
             complete(lower_id),
         )];
         if let Some(id) = middle {
             layers.push(ConfigLayerEntry::new(
-                ConfigLayerSource::EnterpriseManaged {
-                    id: "test".into(),
-                    name: "test".into(),
-                },
+                ConfigLayerSource::System { file: file.clone() },
                 complete(id),
             ));
         }
@@ -716,7 +715,6 @@ async fn psp_feature_configures_first_party_routing() -> Result<()> {
         tmp.path().to_path_buf(),
         Vec::new(),
         LoaderOverrides::without_managed_config_for_tests(),
-        CloudConfigBundleLoader::default(),
     );
 
     let config = service
@@ -1030,7 +1028,6 @@ async fn read_includes_origins_and_layers() {
         tmp.path().to_path_buf(),
         vec![],
         LoaderOverrides::with_managed_config_path_for_tests(managed_path.clone()),
-        CloudConfigBundleLoader::default(),
     );
 
     let response = service
@@ -1109,7 +1106,6 @@ writable_roots = ["~/code"]
         tmp.path().to_path_buf(),
         vec![],
         loader_overrides,
-        CloudConfigBundleLoader::default(),
     );
 
     let response = service
@@ -1149,7 +1145,6 @@ async fn write_value_reports_override() {
         tmp.path().to_path_buf(),
         vec![],
         LoaderOverrides::with_managed_config_path_for_tests(managed_path.clone()),
-        CloudConfigBundleLoader::default(),
     );
 
     let result = service
@@ -1186,72 +1181,6 @@ async fn write_value_reports_override() {
     );
     assert_eq!(result.status, WriteStatus::Ok);
     assert!(result.overridden_metadata.is_none());
-}
-
-#[tokio::test]
-async fn provider_setup_checks_versions_and_provider_write_uses_last_write_wins() -> Result<()> {
-    let tmp = tempdir()?;
-    let service = ConfigManager::without_managed_config_for_tests(tmp.path().to_path_buf());
-    let layers = service.load_config_layers(/*cwd*/ None).await?;
-    // Local patch (M1.10 item 6): the id and field are arbitrary here; only the write
-    // versioning is under test, and `amazon-bedrock` is a retired built-in id.
-    let (write, _) = service.prepare_provider_config(
-        &layers,
-        "gateway",
-        [("name", Some("Gateway"))],
-    )?;
-
-    let user_path = tmp.path().join(CONFIG_TOML_FILE);
-    let newer_config = "model = 'newer'";
-    std::fs::write(&user_path, newer_config)?;
-    let error = service.commit_provider_config(write).await.unwrap_err();
-    assert_eq!(
-        error.write_error_code(),
-        Some(ConfigWriteErrorCode::ConfigVersionConflict)
-    );
-    assert_eq!(std::fs::read_to_string(user_path)?, newer_config);
-    // An intervening writer changes both the requested field and an omitted sibling.
-    // The patch wins for the requested field and preserves the newer sibling value.
-    std::fs::write(
-        tmp.path().join(CONFIG_TOML_FILE),
-        "model = 'before'\n[model_providers.gateway]\nname = 'Before'\nenv_key = 'BEFORE_KEY'",
-    )?;
-    let calls = std::sync::atomic::AtomicUsize::new(/*v*/ 0);
-    let config_path = tmp.path().join(CONFIG_TOML_FILE);
-    let loader = CloudConfigBundleLoader::from_getter(move || {
-        if calls.fetch_add(/*val*/ 1, std::sync::atomic::Ordering::SeqCst) == 1 {
-            std::fs::write(&config_path, "model = 'newer'\n[model_providers.gateway]\nname = 'Another writer'\nenv_key = 'OTHER_KEY'").expect("intervening config write");
-        }
-        std::future::ready(Ok(None))
-    });
-    let service = ConfigManager::new_for_tests(
-        tmp.path().to_path_buf(),
-        vec![],
-        LoaderOverrides::without_managed_config_for_tests(),
-        loader,
-    );
-    let response = service
-        .model_provider_config_write(serde_json::from_value(serde_json::json!({
-            "settings":{"type":"customGateway","providerId":"gateway","name":"Gateway", "baseUrl":"https://gateway.example.test"}
-        }))?)
-        .await?;
-    assert_eq!(
-        serde_json::to_value(response)?,
-        serde_json::json!({"provider": {
-            "id":"gateway", "name":"Gateway", "canEdit":true,
-            "baseUrl":"https://gateway.example.test",
-            "settings":{"type":"customGateway", "auth":{"mode":"environmentVariable", "envKey":"OTHER_KEY"}}
-        }})
-    );
-    let saved: serde_json::Value =
-        toml::from_str(&std::fs::read_to_string(tmp.path().join(CONFIG_TOML_FILE))?)?;
-    assert_eq!(
-        saved,
-        serde_json::json!({"model":"newer", "model_providers":{
-            "gateway":{"name":"Gateway", "base_url":"https://gateway.example.test", "env_key":"OTHER_KEY"}
-        }})
-    );
-    Ok(())
 }
 
 #[tokio::test]
@@ -1329,7 +1258,6 @@ async fn model_provider_settings_use_the_active_profile_layer() -> Result<()> {
             home.path().to_path_buf(),
             cli_overrides,
             overrides.clone(),
-            CloudConfigBundleLoader::default(),
         )
     };
     let manager = service(vec![]);
@@ -1454,7 +1382,6 @@ async fn write_value_defaults_to_selected_user_config_path() {
         tmp.path().to_path_buf(),
         vec![],
         loader_overrides,
-        CloudConfigBundleLoader::default(),
     );
     service
         .write_value(ConfigValueWriteParams {
@@ -1499,7 +1426,6 @@ async fn load_default_config_preserves_managed_requirements_and_selected_user_co
         tmp.path().to_path_buf(),
         vec![],
         loader_overrides,
-        CloudConfigBundleLoader::default(),
     );
 
     service
@@ -1540,7 +1466,6 @@ async fn managed_auth_policy_survives_unusable_requirements_file_changes() -> Re
         tmp.path().to_path_buf(),
         Vec::new(),
         LoaderOverrides::with_managed_config_path_for_tests(tmp.path().join("managed_config.toml")),
-        CloudConfigBundleLoader::default(),
     );
     let startup = service.load_latest_config(/*fallback_cwd*/ None).await?;
     let auth_manager = codex_login::AuthManager::shared_from_config(
@@ -1608,7 +1533,6 @@ url_prefix_from_env = "VENDOR_ENDPOINT"
             tmp.path().to_path_buf(),
             vec![],
             LoaderOverrides::with_managed_config_path_for_tests(managed_path),
-            CloudConfigBundleLoader::default(),
         );
         let result = service
             .write_value(ConfigValueWriteParams {
@@ -1662,7 +1586,6 @@ async fn thread_refresh_resolves_preserved_layers_before_materialization() -> Re
         Vec::new(),
         loader_overrides,
         /*strict_config*/ true,
-        CloudConfigBundleLoader::default(),
         Default::default(),
         Arc::new(codex_config::NoopThreadConfigLoader),
     );
@@ -1729,7 +1652,6 @@ async fn invalid_user_value_rejected_even_if_overridden_by_managed() {
         tmp.path().to_path_buf(),
         vec![],
         LoaderOverrides::with_managed_config_path_for_tests(managed_path.clone()),
-        CloudConfigBundleLoader::default(),
     );
 
     let error = service
@@ -1816,8 +1738,8 @@ async fn write_value_rejects_feature_requirement_conflict() {
     let service = ConfigManager::new_for_tests(
         tmp.path().to_path_buf(),
         vec![],
-        LoaderOverrides::without_managed_config_for_tests(),
-        CloudConfigBundleFixture::loader_with_enterprise_requirement(
+        loader_overrides_with_system_requirements(
+            tmp.path(),
             r#"
 [features]
 fast_mode = true
@@ -1861,8 +1783,7 @@ async fn write_value_rejects_exact_managed_requirement() {
     let service = ConfigManager::new_for_tests(
         tmp.path().to_path_buf(),
         vec![],
-        LoaderOverrides::without_managed_config_for_tests(),
-        CloudConfigBundleFixture::loader_with_enterprise_requirement("allow_login_shell = false"),
+        loader_overrides_with_system_requirements(tmp.path(), "allow_login_shell = false"),
     );
 
     let error = service
@@ -1895,8 +1816,8 @@ async fn write_value_rejects_managed_otel_values_and_preserves_unmanaged_sibling
     let service = ConfigManager::new_for_tests(
         tmp.path().to_path_buf(),
         vec![],
-        LoaderOverrides::without_managed_config_for_tests(),
-        CloudConfigBundleFixture::loader_with_enterprise_requirement(
+        loader_overrides_with_system_requirements(
+            tmp.path(),
             r#"[otel]
 tool_result = { max_bytes = 1024 }
 log_user_prompt = false
@@ -1979,8 +1900,7 @@ enabled = false
         let service = ConfigManager::new_for_tests(
             tmp.path().to_path_buf(),
             vec![],
-            LoaderOverrides::without_managed_config_for_tests(),
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(requirements),
+            loader_overrides_with_system_requirements(tmp.path(), requirements),
         );
 
         let response = service
@@ -2021,7 +1941,7 @@ headers_helper_refresh_interval_ms = 60000
 tool_result = { max_bytes = 1234 }
 log_user_prompt = true
 environment = "user"
-exporter = "statsig"
+exporter = { otlp-http = { endpoint = "http://127.0.0.1:4318/v1/logs", protocol = "json" } }
 span_attributes = { "service.name" = "user-service", "service.version" = "user-version" }
 tracestate = { managed = { tenant = "user-tenant", region = "us" }, local = { tenant = "preserved" }, empty = { tenant = "also-preserved" } }"#,
     )
@@ -2029,8 +1949,8 @@ tracestate = { managed = { tenant = "user-tenant", region = "us" }, local = { te
     let service = ConfigManager::new_for_tests(
         tmp.path().to_path_buf(),
         vec![],
-        LoaderOverrides::without_managed_config_for_tests(),
-        CloudConfigBundleFixture::loader_with_enterprise_requirement(
+        loader_overrides_with_system_requirements(
+            tmp.path(),
             r#"[otel]
 log_user_prompt = false
 exporter = "none"
@@ -2105,8 +2025,8 @@ tool_result = { max_bytes = 1234 }"#,
     let service = ConfigManager::new_for_tests(
         tmp.path().to_path_buf(),
         vec![],
-        LoaderOverrides::without_managed_config_for_tests(),
-        CloudConfigBundleFixture::loader_with_enterprise_requirement(
+        loader_overrides_with_system_requirements(
+            tmp.path(),
             r#"[otel]
 tool_result = { max_bytes = 4096 }"#,
         ),
@@ -2188,8 +2108,8 @@ async fn write_value_allows_unmanaged_setting_with_exact_requirement() {
     let service = ConfigManager::new_for_tests(
         tmp.path().to_path_buf(),
         vec![],
-        LoaderOverrides::without_managed_config_for_tests(),
-        CloudConfigBundleFixture::loader_with_enterprise_requirement(
+        loader_overrides_with_system_requirements(
+            tmp.path(),
             r#"
 allow_login_shell = false
 "#,
@@ -2234,7 +2154,6 @@ async fn read_reports_managed_overrides_user_and_session_flags() {
         tmp.path().to_path_buf(),
         cli_overrides,
         LoaderOverrides::with_managed_config_path_for_tests(managed_path.clone()),
-        CloudConfigBundleLoader::default(),
     );
 
     let response = service
@@ -2293,7 +2212,6 @@ async fn write_value_reports_managed_override() {
         tmp.path().to_path_buf(),
         vec![],
         LoaderOverrides::with_managed_config_path_for_tests(managed_path.clone()),
-        CloudConfigBundleLoader::default(),
     );
 
     let result = service
@@ -2336,7 +2254,6 @@ span_attributes = { "service.name" = "managed-service" }"#,
         tmp.path().to_path_buf(),
         vec![],
         LoaderOverrides::with_managed_config_path_for_tests(managed_path),
-        CloudConfigBundleLoader::default(),
     );
     let exporter = serde_json::json!({
         "otlp-http": {
@@ -2510,7 +2427,6 @@ async fn multi_agent_v2_boolean_layer_owns_enabled_origin_and_overrides() {
         tmp.path().to_path_buf(),
         vec![],
         LoaderOverrides::with_managed_config_path_for_tests(managed_path),
-        CloudConfigBundleLoader::default(),
     );
 
     let read = service
@@ -2570,7 +2486,6 @@ async fn structured_feature_toggle_ignores_unrelated_managed_settings() -> Resul
         tmp.path().to_path_buf(),
         vec![],
         LoaderOverrides::with_managed_config_path_for_tests(managed_path.clone()),
-        CloudConfigBundleLoader::default(),
     );
 
     service
@@ -2611,7 +2526,6 @@ async fn structured_feature_toggle_ignores_unrelated_managed_settings() -> Resul
         tmp.path().to_path_buf(),
         vec![],
         loader_overrides,
-        CloudConfigBundleLoader::default(),
     );
     profile_service
         .write_value(ConfigValueWriteParams {
@@ -3254,7 +3168,6 @@ exclude = ["AWS_*"]
             tmp.path().to_path_buf(),
             vec![],
             LoaderOverrides::with_managed_config_path_for_tests(managed_path),
-            CloudConfigBundleLoader::default(),
         );
 
         let response = service
@@ -3306,7 +3219,6 @@ async fn allowed_login_methods_follow_current_forced_workspaces() -> Result<()> 
         tmp.path().to_path_buf(),
         Vec::new(),
         LoaderOverrides::with_managed_config_path_for_tests(tmp.path().join("managed_config.toml")),
-        CloudConfigBundleLoader::default(),
     );
     let config = service.load_latest_config(/*fallback_cwd*/ None).await?;
     let auth = codex_login::AuthManager::shared_from_config(
@@ -3345,7 +3257,6 @@ async fn permission_config_reload_merges_session_layers() -> Result<()> {
         Vec::new(),
         LoaderOverrides::without_managed_config_for_tests(),
         /*strict_config*/ false,
-        CloudConfigBundleLoader::default(),
         codex_arg0::Arg0DispatchPaths::default(),
         std::sync::Arc::new(codex_config::NoopThreadConfigLoader),
     );
@@ -3394,9 +3305,9 @@ async fn permission_config_reload_merges_session_layers() -> Result<()> {
     Ok(())
 }
 
-/// Cloud storage requirements override user config and reject leaf or whole-table writes without touching the file.
+/// Managed storage requirements override user config and reject leaf or whole-table writes without touching the file.
 #[tokio::test]
-async fn cloud_desktop_storage_requirements_control_reads_and_writes() {
+async fn managed_desktop_storage_requirements_control_reads_and_writes() {
     let tmp = tempdir().expect("tempdir");
     let path = tmp.path().join(CONFIG_TOML_FILE);
     let original = "[desktop]\ndefaultProjectParent = 'user'\nprojectlessWorkspaceRoot = 'user'\nlocaleOverride = 'en-US'\n";
@@ -3404,12 +3315,14 @@ async fn cloud_desktop_storage_requirements_control_reads_and_writes() {
     let service = ConfigManager::new_for_tests(
         tmp.path().to_path_buf(),
         vec![],
-        LoaderOverrides::without_managed_config_for_tests(),
-        CloudConfigBundleFixture::loader_with_enterprise_requirement(format!(
-            "[application.storage]\ndefault_project_parent = \"{}\"\nprojectless_workspace_root = \"{}\"",
-            toml_path(tmp.path(), "projects"),
-            toml_path(tmp.path(), "chats"),
-        )),
+        loader_overrides_with_system_requirements(
+            tmp.path(),
+            format!(
+                "[application.storage]\ndefault_project_parent = \"{}\"\nprojectless_workspace_root = \"{}\"",
+                toml_path(tmp.path(), "projects"),
+                toml_path(tmp.path(), "chats"),
+            ),
+        ),
     );
     let response = service
         .read(ConfigReadParams {
@@ -3472,7 +3385,6 @@ async fn model_provider_default_set_reports_a_cli_override() -> Result<()> {
         tmp.path().to_path_buf(),
         vec![("model_provider".into(), TomlValue::String("pinned".into()))],
         LoaderOverrides::without_managed_config_for_tests(),
-        CloudConfigBundleLoader::default(),
     );
     let result = service
         .model_provider_default_set(codex_app_server_protocol::ModelProviderDefaultSetParams {
@@ -3577,7 +3489,6 @@ async fn model_provider_list_allows_user_overrides_of_system_defaults() -> Resul
             tmp.path().to_path_buf(),
             cli_overrides,
             overrides.clone(),
-            CloudConfigBundleLoader::default(),
         );
         let response = service
             .model_provider_list(ModelProviderListParams {})
@@ -3601,7 +3512,7 @@ async fn model_provider_list_allows_user_overrides_of_system_defaults() -> Resul
         assert_eq!(
             serde_json::to_value(response.data)?,
             serde_json::json!([
-                // Local patch (M1.10 item 6): the always-present row is the boa-config.json
+                // Local patch (M1.10 item 6): the always-present row is the test
                 // endpoint registered for tests, not a first-party provider.
                 {"id": "local-test", "name": "Local test endpoint", "canEdit": false,
                  "baseUrl": null, "settings": {"type": "customGateway", "auth": {"mode": "none"}}},

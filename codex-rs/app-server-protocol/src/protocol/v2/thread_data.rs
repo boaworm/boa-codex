@@ -290,13 +290,6 @@ pub struct Thread {
     pub git_info: Option<GitInfo>,
     /// Optional user-facing thread title.
     pub name: Option<String>,
-    /// Saved Daybreak choice, independent of turn execution. Null if unset.
-    #[experimental("thread.daybreakEnabled")]
-    pub daybreak_enabled: Option<bool>,
-    /// Whether the live thread joined the Daybreak propagation experiment at startup.
-    /// Null when only stored metadata is available. Older servers can omit this field.
-    #[experimental("thread.daybreakProgramPropagationEnrolled")]
-    pub daybreak_program_propagation_enrolled: Option<bool>,
     /// Only populated on `thread/resume`, `thread/fork`, and `thread/read`
     /// (when `includeTurns` is true) responses.
     /// For all other responses and notifications returning a Thread,
@@ -345,8 +338,6 @@ struct ThreadCompatibility {
     agent_role: Option<String>,
     git_info: Option<GitInfo>,
     name: Option<String>,
-    daybreak_enabled: Option<bool>,
-    daybreak_program_propagation_enrolled: Option<bool>,
     turns: Vec<Turn>,
 }
 
@@ -388,8 +379,6 @@ impl<'de> Deserialize<'de> for Thread {
             agent_role: thread.agent_role,
             git_info: thread.git_info,
             name: thread.name,
-            daybreak_enabled: thread.daybreak_enabled,
-            daybreak_program_propagation_enrolled: thread.daybreak_program_propagation_enrolled,
             turns: thread.turns,
         })
     }

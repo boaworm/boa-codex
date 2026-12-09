@@ -1,0 +1,12 @@
+# Copy into ~/.codex/config.toml and change the addresses.
+local_endpoints = ["spark", "remote"]   # optional: which to offer, and in what order
+# oss_provider = "spark"                # optional: always use this one, no picker
+
+[model_providers.spark]
+name = "spark (vLLM)"
+base_url = "http://192.168.1.143:8000/v1"
+
+[model_providers.remote]
+name = "remote (vLLM)"
+base_url = "https://remote.server.name/vllm/v1"
+env_key = "REMOTE_TOKEN"

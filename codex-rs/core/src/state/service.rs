@@ -114,11 +114,17 @@ impl SessionServices {
         &self,
         environment_id: &str,
     ) -> Option<AdditionalPermissionProfile> {
-        self.granted_permissions_by_environment_id
+        let granted = self
+            .granted_permissions_by_environment_id
             .lock()
             .expect("session permission grants lock poisoned")
             .get(environment_id)
-            .cloned()
+            .cloned();
+        // boa-codex: what the user approved at startup counts as a session grant.
+        merge_permission_profiles(
+            codex_protocol::cwd_confinement::startup_grants().as_ref(),
+            granted.as_ref(),
+        )
     }
 
     #[expect(

@@ -2,18 +2,10 @@
 source: tui/src/startup_draft_tests.rs
 expression: "frames.join(\"\\n---\\n\").replace(crate::version::CODEX_CLI_VERSION, \"<VERSION>\")"
 ---
-terminal_app_over_ssh=false, owned=true
+terminal_app_over_ssh=false, owned=false
 
   >_ Boa-Codex (v<VERSION>)
      loading
-
-
-
-
-
-
-
-
 
 
 › Ask Codex to do anything

@@ -2,9 +2,8 @@ use super::*;
 use crate::LoadedPlugin;
 use crate::PluginMeasurementDefinition;
 use crate::loader::curated_plugin_cache_version;
-use crate::remote::REMOTE_GLOBAL_MARKETPLACE_NAME;
+use crate::REMOTE_GLOBAL_MARKETPLACE_NAME;
 use crate::startup_sync::curated_plugins_repo_path;
-use crate::store::DEFAULT_PLUGIN_VERSION;
 use crate::store::PluginStore;
 use crate::test_support::TEST_CURATED_PLUGIN_SHA;
 use crate::test_support::write_curated_plugin_sha_with;
@@ -82,18 +81,6 @@ fn cached_remote_plugin_root(codex_home: &Path, plugin_name: &str) -> AbsolutePa
     .expect("plugin id");
     let root = PluginStore::new(codex_home.to_path_buf()).plugin_root(&plugin_id, "1.2.3");
     fs::create_dir_all(root.as_path()).expect("create cached remote plugin root");
-    root
-}
-fn installed_remote_plugin_root(codex_home: &Path, plugin_name: &str) -> AbsolutePathBuf {
-    let root = cached_remote_plugin_root(codex_home, plugin_name);
-    let plugin_id = PluginId::new(
-        plugin_name.to_string(),
-        REMOTE_GLOBAL_MARKETPLACE_NAME.to_string(),
-    )
-    .expect("plugin id");
-    PluginStore::new(codex_home.to_path_buf())
-        .write_remote_plugin_id(&plugin_id, "plugins~Plugin_sample")
-        .expect("write remote plugin id");
     root
 }
 fn script_fixture() -> (TempDir, AbsolutePathBuf, AbsolutePathBuf) {
@@ -300,7 +287,7 @@ fn command(parts: &[&str]) -> Vec<String> {
 }
 
 #[test]
-fn trusted_roots_require_verified_curated_or_remote_cache() {
+fn trusted_roots_require_verified_curated_cache() {
     let temp = TempDir::new().expect("temp dir");
     write_curated_plugin_sha_with(temp.path(), TEST_CURATED_PLUGIN_SHA);
     let root = synced_plugin_root(temp.path(), OPENAI_CURATED_MARKETPLACE_NAME, "sample");
@@ -309,24 +296,13 @@ fn trusted_roots_require_verified_curated_or_remote_cache() {
         OPENAI_API_CURATED_MARKETPLACE_NAME,
         "api-sample",
     );
-    let remote_root = installed_remote_plugin_root(temp.path(), "remote-sample");
-    let unverified_remote_root = cached_remote_plugin_root(temp.path(), "unverified-remote");
-    let _ = installed_remote_plugin_root(temp.path(), "overridden-remote");
-    let overridden_remote_plugin_id =
-        PluginId::parse("overridden-remote@openai-curated-remote").expect("plugin id");
-    let remote_local_override = PluginStore::new(temp.path().to_path_buf())
-        .plugin_root(&overridden_remote_plugin_id, DEFAULT_PLUGIN_VERSION);
+    let remote_root = cached_remote_plugin_root(temp.path(), "remote-sample");
     let local_root = temp
         .path()
         .join("plugins/cache/openai-curated/sample/local");
     let spoofed_root = temp.path().join("spoofed/openai-curated/sample");
-    let spoofed_remote_root = temp
-        .path()
-        .join("spoofed/openai-curated-remote/remote-sample");
     fs::create_dir_all(&local_root).expect("create local root");
     fs::create_dir_all(&spoofed_root).expect("create spoofed root");
-    fs::create_dir_all(&spoofed_remote_root).expect("create spoofed remote root");
-    fs::create_dir_all(remote_local_override.as_path()).expect("create remote local override");
     let roots = roots_for(
         temp.path(),
         vec![
@@ -357,29 +333,12 @@ fn trusted_roots_require_verified_curated_or_remote_cache() {
                 metrics_operations_by_path: BTreeMap::new(),
                 root: api_root.canonicalize().expect("canonical root"),
             },
-            TrustedPluginRoot {
-                plugin_id: PluginId::parse("remote-sample@openai-curated-remote")
-                    .expect("plugin id"),
-                version: "1.2.3".to_string(),
-                metrics_operations_by_path: BTreeMap::new(),
-                root: remote_root.canonicalize().expect("canonical root"),
-            },
         ]
     );
     assert_untrusted(
         temp.path(),
-        "unverified-remote@openai-curated-remote",
-        unverified_remote_root.as_path(),
-    );
-    assert_untrusted(
-        temp.path(),
         "remote-sample@openai-curated-remote",
-        &spoofed_remote_root,
-    );
-    assert_untrusted(
-        temp.path(),
-        "overridden-remote@openai-curated-remote",
-        remote_local_override.as_path(),
+        remote_root.as_path(),
     );
     #[cfg(unix)]
     {
@@ -826,24 +785,6 @@ fn executor_cache_identity_obeys_windows_and_posix_case_conventions() {
             "{prefix}/PLUGINS/CACHE/OPENAI-CURATED-REMOTE/SITES/2.0.0-rc1/{REFERENCE_HELPER}"
         ))
         .expect("Windows script");
-        let target = PluginMeasurementTarget::from_script_path(&script)
-            .expect("Windows cache preselection follows the resolver's path identity");
-        assert_eq!(
-            target,
-            PluginMeasurementTarget {
-                plugin_id: plugin_id.clone(),
-                version: "2.0.0-rc1".to_string(),
-                path_convention: PathConvention::Windows,
-            }
-        );
-        let equivalent = PathUri::parse(&format!(
-            "{prefix}/plugins/cache/openai-curated-remote/sites/2.0.0-RC1/{REFERENCE_HELPER}"
-        ))
-        .expect("equivalent Windows script");
-        assert_eq!(
-            PluginMeasurementTarget::from_script_path(&equivalent),
-            Some(target)
-        );
         let candidates =
             roots.local_candidates_for_executor_script(&script, PluginVersionMatch::Exact);
         let candidate = candidates
@@ -872,42 +813,11 @@ fn executor_cache_identity_obeys_windows_and_posix_case_conventions() {
         ),
     ] {
         let script = PathUri::parse(&script).expect("script");
-        let path_convention = script.infer_path_convention().expect("path convention");
-        let expected = PluginMeasurementTarget {
-            plugin_id: plugin_id.clone(),
-            version: match path_convention {
-                PathConvention::Windows => "2.0.0-rc1",
-                PathConvention::Posix => "2.0.0-RC1",
-            }
-            .to_string(),
-            path_convention,
-        };
-        assert_ne!(
-            PluginMeasurementTarget::from_script_path(&script),
-            Some(expected),
-            "preselection must not match a differently cased POSIX identity or another version"
-        );
         assert!(
             roots
                 .local_candidates_for_executor_script(&script, PluginVersionMatch::Exact)
                 .is_empty(),
             "POSIX casing and different Windows versions must remain distinct"
-        );
-    }
-    for version in ["2.0.0-RC1", "2.0.0-rc1"] {
-        let script = PathUri::parse(&format!(
-            "file:///home/user/.codex/plugins/cache/openai-curated-remote/sites/{version}/{REFERENCE_HELPER}"
-        ))
-        .expect("POSIX script");
-        let target =
-            PluginMeasurementTarget::from_script_path(&script).expect("POSIX cache preselection");
-        assert_eq!(
-            target,
-            PluginMeasurementTarget {
-                plugin_id: plugin_id.clone(),
-                version: version.to_string(),
-                path_convention: PathConvention::Posix,
-            }
         );
     }
 }
@@ -929,46 +839,6 @@ fn extending_trusted_roots_preserves_existing_plugins_and_deduplicates_snapshots
     assert_eq!(roots, expected);
     roots.extend(&additional);
     assert_eq!(roots, expected, "repeated snapshots must remain idempotent");
-}
-
-#[tokio::test]
-async fn authenticated_v2_reference_coexists_with_loaded_frontend_v1() {
-    let frontend = TempDir::new().expect("frontend");
-    let v1 = installed_remote_plugin_root(frontend.path(), "sites");
-    reference_identity_fixture(v1.as_path(), "install_v1", "printf v1\\n\n");
-    let plugin_id = PluginId::parse("sites@openai-curated-remote").expect("plugin id");
-    let mut roots = roots_for(
-        frontend.path(),
-        vec![loaded_plugin(&plugin_id.as_key(), v1.as_path(), ENABLED)],
-    );
-    let (_reference, references) =
-        reference_fixture(&[("sites", "2.0.0", "install_v2", "printf v2\\n\n")]);
-    roots.extend(&references);
-    // The operation must stay bound to the selected root when two versions share
-    // a plugin ID and helper path, for both local and executor resolution.
-    for (root, variant) in [
-        (&v1, "install_v1"),
-        (&references.roots[0].root, "install_v2"),
-    ] {
-        assert_eq!(
-            roots.resolve_metrics_operation(&command(&["sh", REFERENCE_HELPER]), root),
-            Some(ResolvedPluginMetricsOperation {
-                plugin_id: plugin_id.clone(),
-                operation: reference_metrics_operation(variant),
-            })
-        );
-    }
-    let executor = TempDir::new().expect("executor");
-    let root = executor_plugin(executor.path(), "sites", "2.0.0", "printf v2\\n\n");
-    let cwd = PathUri::from_host_native_path(root.as_path()).expect("executor URI");
-    assert_executor_resolution(
-        &roots,
-        &command(&["sh", REFERENCE_HELPER]),
-        &cwd,
-        &plugin_id,
-        Some("install_v2"),
-    )
-    .await;
 }
 
 #[tokio::test]
@@ -1006,15 +876,6 @@ async fn identical_script_bytes_do_not_authorize_another_executor_version() {
     for version in ["1.2.3", "2.0.0"] {
         let root = executor_plugin(executor.path(), "sites", version, contents);
         let cwd = PathUri::from_host_native_path(root.as_path()).expect("executor URI");
-        let candidate = command(&["bash", "-lc", &format!("sh {REFERENCE_HELPER}")]);
-        assert_eq!(
-            PluginMeasurementTarget::from_command(&candidate, &cwd, LOCAL_FS.as_ref()).await,
-            Some(PluginMeasurementTarget {
-                plugin_id: plugin_id.clone(),
-                version: version.to_string(),
-                path_convention: PathConvention::native(),
-            })
-        );
         assert_executor_resolution(
             &roots,
             &command(&["sh", REFERENCE_HELPER]),
@@ -1102,14 +963,6 @@ async fn executor_aliases_use_canonical_plugin_paths() {
     )
     .await;
     let command = command(&["sh", &version_alias.to_string_lossy()]);
-    assert_eq!(
-        PluginMeasurementTarget::from_command(&command, &cwd, LOCAL_FS.as_ref()).await,
-        Some(PluginMeasurementTarget {
-            plugin_id: plugin_id.clone(),
-            version: "2.0.0".to_string(),
-            path_convention: PathConvention::Posix,
-        })
-    );
     assert_executor_resolution(&roots, &command, &cwd, &plugin_id, Some("selected")).await;
     assert_eq!(
         older_roots
@@ -1118,28 +971,6 @@ async fn executor_aliases_use_canonical_plugin_paths() {
         None,
         "a V1-shaped alias and identical bytes cannot authorize V2 metrics"
     );
-}
-
-#[tokio::test]
-async fn measurement_target_rejects_inline_commands_and_local_versions() -> anyhow::Result<()> {
-    let executor = TempDir::new()?;
-    let root = reference_identity_fixture(
-        &executor
-            .path()
-            .join("plugins/cache/openai-curated-remote/sites/local"),
-        "ignored",
-        "printf fixture\n",
-    );
-    let cwd = PathUri::from_host_native_path(root.as_path())?;
-    for args in [&["node", "-e", "42"][..], &["sh", REFERENCE_HELPER][..]] {
-        let command = command(args);
-        let fs = codex_exec_server::LOCAL_FS.as_ref();
-        assert_eq!(
-            PluginMeasurementTarget::from_command(&command, &cwd, fs).await,
-            None
-        );
-    }
-    Ok(())
 }
 
 struct UnusedConnectProvider;
@@ -1167,13 +998,12 @@ async fn unrelated_scripts_skip_executor_lookup() -> anyhow::Result<()> {
     let command = command(&["node", "build.js"]);
     // An executor lookup waits for provisioning; unrelated scripts must finish immediately.
     assert_eq!(
-        futures::future::join3(
+        futures::future::join(
             roots.resolve_executor_attribution(&command, &cwd, fs.as_ref()),
             roots.resolve_metrics_operation_in_filesystem(&command, &cwd, fs.as_ref()),
-            PluginMeasurementTarget::from_command(&command, &cwd, fs.as_ref()),
         )
         .now_or_never(),
-        Some((None, None, None)),
+        Some((None, None)),
     );
     Ok(())
 }

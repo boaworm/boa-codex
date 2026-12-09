@@ -1416,15 +1416,12 @@ impl App {
                 );
                 // Embedded thread/start sends a provider ID alongside the selected model.
                 // Local patch (M1.10 item 6): with no server-side `model_provider` the route is
-                // the first boa-config.json endpoint; there is no built-in provider to assume.
+                // the first configured endpoint; there is no built-in provider to assume.
                 if use_server_provider {
-                    let Some(provider) = defaults.model_provider.or_else(|| {
-                        codex_model_provider_info::default_local_provider_id().map(str::to_string)
-                    }) else {
-                        self.add_agents_overview_error(format!(
-                            "no model provider is configured: create {}",
-                            codex_model_provider_info::boa_config_path_display(),
-                        ));
+                    let Some(provider) = defaults
+                        .model_provider
+                        .or_else(codex_model_provider_info::default_local_provider_id) else {
+                        self.add_agents_overview_error(codex_model_provider_info::no_provider_message());
                         return None;
                     };
                     config.model_provider_id = provider;

@@ -105,6 +105,7 @@ async fn command_approval_holds_an_elicitation_until_response(capture: bool, pro
                     /*network_approval*/ None,
                     /*proposed_execpolicy_amendment*/ None,
                     /*additional_permissions*/ None,
+                    /*permission_origins*/ None,
                     /*available_decisions*/ None,
                     /*plugin_attribution_override*/ Some(plugin_attribution),
                 )

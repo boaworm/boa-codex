@@ -14,7 +14,7 @@ use pretty_assertions::assert_eq;
 use std::time::Duration;
 
 #[tokio::test(start_paused = true)]
-async fn cloud_config_completion_does_not_wait_for_the_clipboard() {
+async fn cloud_switch_completion_does_not_wait_for_the_clipboard() {
     use crate::app::test_support::ClipboardHandoff;
     use crate::app::test_support::wait_for_cloud_switch;
 

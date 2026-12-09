@@ -1,0 +1,12 @@
+# Upstream paths that stay out of boa-codex, one glob per line (`*` also matches `/`).
+# Files and folders that were in the base release and are gone from this tree are found
+# automatically; list here what upstream may add under new names.
+.github/*
+sdk/*
+bazel/*
+*.bazel
+*.bzl
+codex-cli/*
+*windows*
+*Windows*
+*bedrock*

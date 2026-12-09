@@ -1,6 +1,5 @@
 use codex_git_utils::SanitizedGitUrl;
 use codex_git_utils::collect_git_info;
-use codex_login::CODEX_ACCESS_TOKEN_ENV_VAR;
 use codex_login::CODEX_API_KEY_ENV_VAR;
 use codex_protocol::protocol::GitInfo;
 use core_test_support::fs_wait;
@@ -8,6 +7,7 @@ use core_test_support::responses;
 use core_test_support::skip_if_no_network;
 use pretty_assertions::assert_eq;
 use std::io;
+use std::path::Path;
 #[cfg(unix)]
 use std::os::unix::process::CommandExt as _;
 use std::process::Command;
@@ -21,20 +21,10 @@ use uuid::Uuid;
 use wiremock::Mock;
 use wiremock::MockServer;
 use wiremock::ResponseTemplate;
-use wiremock::matchers::header;
 use wiremock::matchers::method;
 use wiremock::matchers::path;
 
-const PERSONAL_ACCESS_TOKEN: &str = "at-cli-test";
-const PERSONAL_ACCESS_TOKEN_AUTHORIZATION: &str = "Bearer at-cli-test";
-const PERSONAL_ACCESS_TOKEN_ACCOUNT_ID: &str = "account-pat";
-const WHOAMI_PATH: &str = "/v1/user-auth-credential/whoami";
-const CLOUD_CONFIG_BUNDLE_PATH: &str = "/backend-api/wham/config/bundle";
 const CLI_TIMEOUT: Duration = Duration::from_secs(30);
-
-fn repo_root() -> std::path::PathBuf {
-    codex_utils_cargo_bin::repo_root().expect("failed to resolve repo root")
-}
 
 fn cli_sse_response() -> String {
     responses::sse(vec![
@@ -44,48 +34,30 @@ fn cli_sse_response() -> String {
     ])
 }
 
-async fn mount_personal_access_token_startup(server: &MockServer) {
+/// boa-codex: `codex exec` uses the first `local_endpoints` entry in config.toml that answers
+/// `GET <base_url>/models` with a model (`exec/src/lib.rs`, "headless runs use the first local
+/// endpoint that serves a model"). Point that file at the mock server and serve one model.
+/// The body also carries an empty `models` list for the model-catalog client.
+async fn write_local_endpoint(server: &MockServer, codex_home: &Path) {
     Mock::given(method("GET"))
-        .and(path(WHOAMI_PATH))
-        .and(header("authorization", PERSONAL_ACCESS_TOKEN_AUTHORIZATION))
+        .and(path("/v1/models"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "email": "user@example.com",
-            "chatgpt_user_id": "user-pat",
-            "chatgpt_account_id": PERSONAL_ACCESS_TOKEN_ACCOUNT_ID,
-            "chatgpt_plan_type": "enterprise",
-            "chatgpt_account_is_fedramp": true,
+            "data": [{"id": "gpt-5.5", "object": "model"}],
+            "models": [],
         })))
-        .expect(1..)
+        .with_priority(/*p*/ 1)
         .mount(server)
         .await;
-    Mock::given(method("GET"))
-        .and(path(CLOUD_CONFIG_BUNDLE_PATH))
-        .and(header("authorization", PERSONAL_ACCESS_TOKEN_AUTHORIZATION))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
-        .expect(1)
-        .mount(server)
-        .await;
-}
-
-#[expect(clippy::unwrap_used)]
-fn personal_access_token_exec_command(server: &MockServer, home: &TempDir) -> Command {
-    let bin = codex_utils_cargo_bin::cargo_bin("codex").unwrap();
-    let mut cmd = Command::new(bin);
-    cmd.arg("exec")
-        .arg("--skip-git-repo-check")
-        .arg("-c")
-        .arg(format!("openai_base_url=\"{}/api/codex\"", server.uri()))
-        .arg("-c")
-        .arg(format!("chatgpt_base_url=\"{}/backend-api\"", server.uri()))
-        .arg("-C")
-        .arg(repo_root())
-        .arg("hello?");
-    cmd.env("CODEX_HOME", home.path())
-        .env(CODEX_ACCESS_TOKEN_ENV_VAR, PERSONAL_ACCESS_TOKEN)
-        .env("CODEX_AUTHAPI_BASE_URL", server.uri())
-        .env_remove(CODEX_API_KEY_ENV_VAR)
-        .env_remove("OPENAI_API_KEY");
-    cmd
+    std::fs::write(
+        codex_home.join("config.toml"),
+        format!(
+            "local_endpoints = [\"local-test\"]\n\
+             [model_providers.local-test]\nname = \"Local test endpoint\"\n\
+             base_url = \"{}/v1\"\n",
+            server.uri()
+        ),
+    )
+    .expect("write config.toml");
 }
 
 struct ChildProcessCleanupGuard(u32);
@@ -136,71 +108,6 @@ fn run_cli_command(command: &mut Command) -> io::Result<Output> {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn responses_mode_stream_cli_supports_personal_access_tokens() {
-    skip_if_no_network!();
-
-    let server = responses::start_sse_server().await;
-    mount_personal_access_token_startup(&server).await;
-    let resp_mock = responses::mount_sse_once(&server, cli_sse_response()).await;
-    let home = TempDir::new().unwrap();
-
-    let mut cmd = personal_access_token_exec_command(&server, &home);
-    let output = run_cli_command(&mut cmd).unwrap();
-
-    assert!(
-        output.status.success(),
-        "codex-cli exec failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let request = resp_mock.single_request();
-    assert_eq!(request.path(), "/api/codex/responses");
-    assert_eq!(
-        request.header("authorization").as_deref(),
-        Some("Bearer at-cli-test")
-    );
-    assert_eq!(
-        request.header("chatgpt-account-id").as_deref(),
-        Some(PERSONAL_ACCESS_TOKEN_ACCOUNT_ID)
-    );
-    assert_eq!(request.header("x-openai-fedramp").as_deref(), Some("true"));
-    server.verify().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn responses_mode_stream_cli_does_not_attempt_oauth_refresh_for_personal_access_tokens_after_401()
- {
-    skip_if_no_network!();
-
-    let server = responses::start_sse_server().await;
-    mount_personal_access_token_startup(&server).await;
-    Mock::given(method("POST"))
-        .and(path("/api/codex/responses"))
-        .and(header("authorization", PERSONAL_ACCESS_TOKEN_AUTHORIZATION))
-        .and(header(
-            "chatgpt-account-id",
-            PERSONAL_ACCESS_TOKEN_ACCOUNT_ID,
-        ))
-        .and(header("x-openai-fedramp", "true"))
-        .respond_with(ResponseTemplate::new(401).set_body_string("unauthorized"))
-        .expect(1..)
-        .mount(&server)
-        .await;
-    Mock::given(method("POST"))
-        .and(path("/oauth/token"))
-        .respond_with(ResponseTemplate::new(500))
-        .expect(0)
-        .mount(&server)
-        .await;
-    let home = TempDir::new().unwrap();
-
-    let mut cmd = personal_access_token_exec_command(&server, &home);
-    let output = run_cli_command(&mut cmd).unwrap();
-
-    assert!(!output.status.success());
-    server.verify().await;
-}
-
 /// Tests streaming the Responses API through the CLI using a mock server.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn responses_mode_stream_cli() {
@@ -216,18 +123,11 @@ async fn responses_mode_stream_cli() {
     let resp_mock = responses::mount_sse_once(&server, sse).await;
 
     let home = TempDir::new().unwrap();
-    let provider_override = format!(
-        "model_providers.mock={{ name = \"mock\", base_url = \"{}/v1\", env_key = \"PATH\", wire_api = \"responses\" }}",
-        server.uri()
-    );
+    write_local_endpoint(&server, home.path()).await;
     let bin = codex_utils_cargo_bin::cargo_bin("codex").unwrap();
     let mut cmd = Command::new(bin);
     cmd.arg("exec")
         .arg("--skip-git-repo-check")
-        .arg("-c")
-        .arg(&provider_override)
-        .arg("-c")
-        .arg("model_provider=\"mock\"")
         .current_dir(cwd.path())
         .arg("hello?");
     cmd.env("CODEX_HOME", home.path())
@@ -241,39 +141,6 @@ async fn responses_mode_stream_cli() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let hi_lines = stdout.lines().filter(|line| line.trim() == "hi").count();
     assert_eq!(hi_lines, 1, "Expected exactly one line with 'hi'");
-
-    let request = resp_mock.single_request();
-    assert_eq!(request.path(), "/v1/responses");
-}
-
-/// Ensures `openai_base_url` config override routes built-in openai provider requests.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn responses_mode_stream_cli_supports_openai_base_url_config_override() {
-    skip_if_no_network!();
-
-    let server = responses::start_sse_server().await;
-    let cwd = TempDir::new().unwrap();
-    let sse = responses::sse(vec![
-        responses::ev_response_created("resp-1"),
-        responses::ev_assistant_message("msg-1", "hi"),
-        responses::ev_completed("resp-1"),
-    ]);
-    let resp_mock = responses::mount_sse_once(&server, sse).await;
-
-    let home = TempDir::new().unwrap();
-    let bin = codex_utils_cargo_bin::cargo_bin("codex").unwrap();
-    let mut cmd = Command::new(bin);
-    cmd.arg("exec")
-        .arg("--skip-git-repo-check")
-        .arg("-c")
-        .arg(format!("openai_base_url=\"{}/v1\"", server.uri()))
-        .current_dir(cwd.path())
-        .arg("hello?");
-    cmd.env("CODEX_HOME", home.path())
-        .env("OPENAI_API_KEY", "dummy");
-
-    let output = run_cli_command(&mut cmd).unwrap();
-    assert!(output.status.success());
 
     let request = resp_mock.single_request();
     assert_eq!(request.path(), "/v1/responses");
@@ -303,14 +170,8 @@ async fn exec_cli_applies_model_instructions_file() {
     std::fs::write(&custom_path, marker).unwrap();
     let custom_path_str = custom_path.to_string_lossy().replace('\\', "/");
 
-    // Build a provider override that points at the mock server and instructs
-    // Codex to use the Responses API with the dummy env var.
-    let provider_override = format!(
-        "model_providers.mock={{ name = \"mock\", base_url = \"{}/v1\", env_key = \"PATH\", wire_api = \"responses\" }}",
-        server.uri()
-    );
-
     let home = TempDir::new().unwrap();
+    write_local_endpoint(&server, home.path()).await;
     let cwd = TempDir::new().unwrap();
     let bin = codex_utils_cargo_bin::cargo_bin("codex").unwrap();
     let mut cmd = Command::new(bin);
@@ -318,10 +179,6 @@ async fn exec_cli_applies_model_instructions_file() {
         .arg("--skip-git-repo-check")
         .arg("--model")
         .arg("gpt-5.5")
-        .arg("-c")
-        .arg(&provider_override)
-        .arg("-c")
-        .arg("model_provider=\"mock\"")
         .arg("-c")
         .arg(format!("model_instructions_file=\"{custom_path_str}\""))
         .current_dir(cwd.path())
@@ -365,12 +222,8 @@ async fn exec_cli_profile_applies_model_instructions_file() {
     std::fs::write(&custom_path, marker).unwrap();
     let custom_path_str = custom_path.to_string_lossy().replace('\\', "/");
 
-    let provider_override = format!(
-        "model_providers.mock={{ name = \"mock\", base_url = \"{}/v1\", env_key = \"PATH\", wire_api = \"responses\" }}",
-        server.uri()
-    );
-
     let home = TempDir::new().unwrap();
+    write_local_endpoint(&server, home.path()).await;
     std::fs::write(
         home.path().join("default.config.toml"),
         format!("model_instructions_file = \"{custom_path_str}\"\n"),
@@ -386,10 +239,6 @@ async fn exec_cli_profile_applies_model_instructions_file() {
         .arg("gpt-5.5")
         .arg("--profile")
         .arg("default")
-        .arg("-c")
-        .arg(&provider_override)
-        .arg("-c")
-        .arg("model_provider=\"mock\"")
         .current_dir(cwd.path())
         .arg("hello?\n");
     cmd.env("CODEX_HOME", home.path())
@@ -419,12 +268,11 @@ async fn responses_api_stream_cli() {
     let cwd = TempDir::new().unwrap();
 
     let home = TempDir::new().unwrap();
+    write_local_endpoint(&server, home.path()).await;
     let bin = codex_utils_cargo_bin::cargo_bin("codex").unwrap();
     let mut cmd = Command::new(bin);
     cmd.arg("exec")
         .arg("--skip-git-repo-check")
-        .arg("-c")
-        .arg(format!("openai_base_url=\"{}/v1\"", server.uri()))
         .current_dir(cwd.path())
         .arg("hello?");
     cmd.env("CODEX_HOME", home.path())
@@ -456,6 +304,7 @@ async fn integration_creates_and_checks_session_file() -> anyhow::Result<()> {
     let server = responses::start_sse_server().await;
     let resp_mock =
         responses::mount_sse_sequence(&server, vec![cli_sse_response(), cli_sse_response()]).await;
+    write_local_endpoint(&server, home.path()).await;
     let cwd = TempDir::new().unwrap();
 
     // 4. Run the codex CLI and invoke `exec`, which is what records a session.
@@ -463,8 +312,6 @@ async fn integration_creates_and_checks_session_file() -> anyhow::Result<()> {
     let mut cmd = Command::new(bin);
     cmd.arg("exec")
         .arg("--skip-git-repo-check")
-        .arg("-c")
-        .arg(format!("openai_base_url=\"{}/v1\"", server.uri()))
         .current_dir(cwd.path())
         .arg(&prompt);
     cmd.env("CODEX_HOME", home.path())
@@ -578,8 +425,6 @@ async fn integration_creates_and_checks_session_file() -> anyhow::Result<()> {
     let mut cmd2 = Command::new(bin2);
     cmd2.arg("exec")
         .arg("--skip-git-repo-check")
-        .arg("-c")
-        .arg(format!("openai_base_url=\"{}/v1\"", server.uri()))
         .current_dir(cwd.path())
         .arg(&prompt2)
         .arg("resume")

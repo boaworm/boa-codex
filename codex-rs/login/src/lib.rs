@@ -42,7 +42,6 @@ pub use auth::RequestAuthChange;
 pub use auth::UnauthorizedRecovery;
 pub use auth::default_client;
 pub use auth::enforce_login_restrictions;
-pub use auth::is_workload_identity_selected;
 pub use auth::load_auth_dot_json;
 pub use auth::logout;
 pub use auth::oauth_client_id;

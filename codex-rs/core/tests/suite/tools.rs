@@ -4,7 +4,6 @@ use std::fs;
 
 use anyhow::Context;
 use anyhow::Result;
-use codex_config::test_support::CloudConfigBundleFixture;
 use codex_core::StartThreadOptions;
 use codex_core::TurnInputRequest;
 use codex_core::config::Constrained;
@@ -883,14 +882,12 @@ async fn collect_tools(availability: CommandToolAvailability) -> Result<Vec<Stri
     let mut builder = match availability {
         CommandToolAvailability::Default => test_codex(),
         CommandToolAvailability::ManagedUnifiedExecDisabled => test_codex()
-            .with_cloud_config_bundle(
-                CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                    r#"
+            .with_managed_requirements(
+                r#"
 [features]
 unified_exec = false
 shell_tool = true
 "#,
-                ),
             ),
         CommandToolAvailability::ShellToolDisabled => test_codex().with_config(|config| {
             config

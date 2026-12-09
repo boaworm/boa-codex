@@ -15,7 +15,6 @@ use crate::diagnostics::span_for_config_path;
 use crate::diagnostics::span_for_toml_key_path;
 use crate::diagnostics::text_range_from_span;
 use crate::format_config_layer_source;
-use crate::requirements_layers::strip_cloud_auth_requirements;
 use crate::types::Tui;
 use codex_features::is_known_feature_key;
 use codex_utils_absolute_path::AbsolutePathBufGuard;
@@ -289,13 +288,12 @@ pub(crate) fn ignored_config_warning(
     // composition. Inspect their original layers, with the same path bases.
     // Normal loading remains responsible for reporting parse/type errors.
     for layer in requirements {
-        let Ok((source, mut value, base_dir)) = layer.clone().into_raw_parts() else {
+        let Ok((source, value, base_dir)) = layer.clone().into_raw_parts() else {
             continue;
         };
         let _guard = base_dir
             .as_ref()
             .map(|base_dir| AbsolutePathBufGuard::new(base_dir.as_path()));
-        strip_cloud_auth_requirements(&source, &mut value);
         // The flattened permissions deserializer consumes unknown network keys.
         // Inspect that table separately to retain the usual typo diagnostics.
         let permissions_network = value

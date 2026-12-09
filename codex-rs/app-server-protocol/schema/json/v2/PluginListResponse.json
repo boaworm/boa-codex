@@ -635,13 +635,6 @@
     }
   },
   "properties": {
-    "featuredPluginIds": {
-      "default": [],
-      "items": {
-        "type": "string"
-      },
-      "type": "array"
-    },
     "marketplaceLoadErrors": {
       "default": [],
       "items": {

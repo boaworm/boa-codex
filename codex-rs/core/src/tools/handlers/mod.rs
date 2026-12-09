@@ -4,6 +4,8 @@ mod current_time;
 mod dynamic;
 pub(crate) mod extension_tools;
 mod get_context_remaining;
+// boa-codex: the `git_remote` tool.
+pub(crate) mod git_remote;
 pub(crate) mod get_context_remaining_spec;
 mod mcp;
 mod mcp_resource;
@@ -59,6 +61,7 @@ use codex_protocol::protocol::AskForApproval;
 pub use current_time::CurrentTimeHandler;
 pub use dynamic::DynamicToolHandler;
 pub use get_context_remaining::GetContextRemainingHandler;
+pub use git_remote::GitRemoteHandler;
 pub use mcp::McpHandler;
 pub(crate) use mcp::McpHandlerDefinition;
 pub use mcp_resource::ListMcpResourceTemplatesHandler;

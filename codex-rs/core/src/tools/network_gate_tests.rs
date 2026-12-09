@@ -141,3 +141,17 @@ fn lfs_and_submodules_are_judged_by_what_they_do() {
         Some(("git send-pack".into(), true))
     );
 }
+
+// boa-codex: the prompt for a git transfer from the shell points at the broker.
+#[test]
+fn git_transfers_from_the_shell_mention_the_git_remote_tool() {
+    for script in ["git push origin main", "git pull --rebase", "git fetch origin"] {
+        let gate = classify(&shell(script)).expect("gated");
+        assert!(gate.has_git_remote_equivalent(), "{script}");
+        assert!(gate.reason().contains("git_remote"), "{script}");
+    }
+    for script in ["git clone https://example.com/a.git", "curl https://example.com"] {
+        let gate = classify(&shell(script)).expect("gated");
+        assert!(!gate.reason().contains("git_remote"), "{script}");
+    }
+}

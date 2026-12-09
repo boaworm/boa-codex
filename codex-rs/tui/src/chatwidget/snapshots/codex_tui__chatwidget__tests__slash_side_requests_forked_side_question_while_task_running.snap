@@ -8,5 +8,5 @@ expression: normalized_backend_snapshot(terminal.backend())
 "                                                                                "
 "› Ask Codex to do anything                                                      "
 "                                                                                "
-"  GPT-5.6-Sol default                                                           "
+"  GPT-5.6-Sol · 127.0.0.1                                                       "
 "  ? for shortcuts · Side starting...                                            "

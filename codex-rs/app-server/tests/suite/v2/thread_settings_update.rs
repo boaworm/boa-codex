@@ -358,12 +358,21 @@ async fn thread_settings_update_emits_notification_and_updates_future_turns() ->
     create_config_toml(codex_home.path(), &server.uri())?;
     write_models_cache(codex_home.path()).await?;
     let (_, service_tier_id) = service_tier_model_and_tier_id()?;
-    let model_id = all_model_presets()
-        .iter()
-        .find(|preset| preset.service_tiers.is_empty())
-        .context("bundled model catalog should include a model without service tiers")?
-        .id
-        .clone();
+    // boa-codex: the bundled catalog (`models-manager/models.json`) no longer has a model
+    // without service tiers; the removed `gpt-daybreak-*` entries were the only ones. One
+    // cached model has its tiers cleared instead.
+    let cache_path = codex_home.path().join("models_cache.json");
+    let mut cache: Value = serde_json::from_str(&std::fs::read_to_string(&cache_path)?)?;
+    let entry = cache["models"]
+        .as_array_mut()
+        .and_then(|models| models.last_mut())
+        .context("models cache should not be empty")?;
+    entry["service_tiers"] = json!([]);
+    let model_id = entry["slug"]
+        .as_str()
+        .context("cached model should have a slug")?
+        .to_string();
+    std::fs::write(&cache_path, serde_json::to_string_pretty(&cache)?)?;
 
     let mut mcp = TestAppServer::builder()
         .with_codex_home(codex_home.path())

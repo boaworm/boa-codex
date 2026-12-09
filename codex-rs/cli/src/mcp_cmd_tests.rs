@@ -78,6 +78,13 @@ async fn isolated_test_home(test_name: &str) -> anyhow::Result<Option<PathBuf>> 
     // Only the child receives the temporary home; the production loader resolves
     // CODEX_HOME normally and the parent test process keeps its environment.
     let home = tempfile::tempdir()?;
+    // boa-codex: a `Config` needs a model provider, and the only source is this file.
+    std::fs::write(
+        home.path().join("config.toml"),
+        "local_endpoints = [\"local-test\"]\n\
+         [model_providers.local-test]\nname = \"Local test endpoint\"\n\
+         base_url = \"http://127.0.0.1:9/v1\"\n",
+    )?;
     let output = timeout(
         Duration::from_secs(45),
         Command::new(std::env::current_exe()?)
@@ -120,7 +127,7 @@ async fn config_with_application_network(
     )?;
     let requirements_path = home.join("requirements.toml");
     std::fs::write(&requirements_path, requirements)?;
-    crate::cloud_config::load_config(
+    crate::config_load::load_config(
         &codex_utils_cli::CliConfigOverrides::default(),
         codex_core::config::LoaderOverrides {
             system_config_path: Some(home.join("absent-system-config.toml")),

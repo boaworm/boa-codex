@@ -406,7 +406,7 @@ async fn notice_follows_threads_and_clears_on_account_change() {
     previous.start_usage_notice_read(/*request_id*/ 1);
     previous.on_rolling_rate_limit_snapshot(low.clone());
     let (mut chat, _, _, _) = make_chatwidget_manual_with_sender().await;
-    chat.inherit_backend_banner_state(&mut previous);
+    chat.inherit_account_usage_state(&mut previous);
     chat.apply_usage_notice_read(/*request_id*/ 1);
     chat.on_rate_limit_snapshot(Some(snapshot(/*used_percent*/ 10)));
     let mut other = snapshot(/*used_percent*/ 99);

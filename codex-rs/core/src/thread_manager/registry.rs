@@ -5,8 +5,6 @@
 use crate::CodexThread;
 use crate::ConfigRefreshOutcome;
 use crate::config::Config;
-use codex_config::CloudConfigBundleBinding;
-use codex_config::CloudConfigBundleBindingStatus;
 use codex_config::GuardianPolicySnapshot;
 use codex_protocol::ThreadId;
 use futures::future::BoxFuture;
@@ -78,17 +76,10 @@ impl ThreadRegistry {
         config: &mut Config,
         loader: Option<&dyn GuardianPolicyLoader>,
     ) -> std::io::Result<()> {
-        let stale_binding = config.guardian_policy_revision != 0
-            && config
-                .config_layer_stack
-                .guardian_policy_binding()
-                .is_some_and(|binding| {
-                    binding.read().status != CloudConfigBundleBindingStatus::Current
-                });
         let refresh_crossed_load =
             self.state.read().await.published_guardian_revision > config.guardian_policy_revision;
         let untracked = config.guardian_policy_revision == 0 && loader.is_some();
-        if untracked || stale_binding || refresh_crossed_load {
+        if untracked || refresh_crossed_load {
             let snapshot = self.load_startup_guardian_policy(loader).await?;
             config.apply_guardian_policy(&snapshot)?;
         }
@@ -102,15 +93,7 @@ impl ThreadRegistry {
         let unavailable = || std::io::Error::other("Guardian policy source changed");
         let loader = loader.ok_or_else(unavailable)?;
         let revision = self.reserve_guardian_policy_revision().await?;
-        let snapshot = loader.load_guardian_policy_snapshot(revision).await?;
-        if snapshot
-            .binding
-            .as_ref()
-            .is_some_and(|binding| binding.read().status != CloudConfigBundleBindingStatus::Current)
-        {
-            return Err(unavailable());
-        }
-        Ok(snapshot)
+        loader.load_guardian_policy_snapshot(revision).await
     }
 
     pub(super) async fn refresh_guardian_policy(
@@ -135,18 +118,6 @@ impl ThreadRegistry {
         let mut snapshot = loader.load_guardian_policy_snapshot(revision).await?;
         let pending = {
             let mut state = self.state.write().await;
-            let binding = snapshot
-                .binding
-                .as_ref()
-                .map(CloudConfigBundleBinding::read);
-            if binding
-                .as_ref()
-                .is_some_and(|guard| guard.status != CloudConfigBundleBindingStatus::Current)
-            {
-                return Err(std::io::Error::other(
-                    "Guardian policy source changed before publication",
-                ));
-            }
             // A startup may have reserved a revision while the refresh was reading.
             snapshot.revision = state.reserve_guardian_policy_revision()?;
             state.published_guardian_revision = snapshot.revision;

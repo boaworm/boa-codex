@@ -1,6 +1,7 @@
 use crate::harness::attributes_to_map;
 use crate::harness::build_metrics_with_defaults;
 use crate::harness::find_metric;
+use crate::harness::global_metrics_guard;
 use crate::harness::latest_metrics;
 use codex_api::AgentIdentityTelemetry;
 use codex_otel::AuthEnvTelemetryMetadata;
@@ -397,6 +398,8 @@ fn suppressing_sse_delta_logs_preserves_errors_completions_and_metrics() -> code
 
 #[test]
 fn otel_export_routing_policy_routes_prompt_and_guardian_payloads() {
+    // This session records through the process-global metrics client.
+    let _guard = global_metrics_guard();
     let log_exporter = InMemoryLogExporter::default();
     let logger_provider = SdkLoggerProvider::builder()
         .with_simple_exporter(log_exporter.clone())
@@ -581,6 +584,8 @@ fn otel_export_routing_policy_routes_prompt_and_guardian_payloads() {
 
 #[test]
 fn otel_export_routing_policy_routes_tool_result_log_and_trace_events() {
+    // This session records through the process-global metrics client.
+    let _guard = global_metrics_guard();
     let output = "secret output\nsecond line\n".repeat(100);
     let root_id = ThreadId::new();
     let child_id = ThreadId::new();
@@ -824,6 +829,8 @@ fn otel_export_routing_policy_routes_tool_result_log_and_trace_events() {
 
 #[test]
 fn otel_export_routing_policy_routes_auth_recovery_log_and_trace_events() {
+    // This session records through the process-global metrics client.
+    let _guard = global_metrics_guard();
     let log_exporter = InMemoryLogExporter::default();
     let logger_provider = SdkLoggerProvider::builder()
         .with_simple_exporter(log_exporter.clone())
@@ -970,6 +977,8 @@ fn otel_export_routing_policy_routes_auth_recovery_log_and_trace_events() {
 
 #[test]
 fn otel_export_routing_policy_routes_api_request_auth_observability() {
+    // This session records through the process-global metrics client.
+    let _guard = global_metrics_guard();
     let log_exporter = InMemoryLogExporter::default();
     let logger_provider = SdkLoggerProvider::builder()
         .with_simple_exporter(log_exporter.clone())
@@ -1454,6 +1463,8 @@ fn otel_export_routing_policy_routes_websocket_connect_auth_observability() {
 
 #[test]
 fn otel_export_routing_policy_routes_websocket_request_transport_observability() {
+    // This session records through the process-global metrics client.
+    let _guard = global_metrics_guard();
     let log_exporter = InMemoryLogExporter::default();
     let logger_provider = SdkLoggerProvider::builder()
         .with_simple_exporter(log_exporter.clone())

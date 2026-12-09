@@ -20,7 +20,6 @@ use crate::config_update::format_config_error;
 use crate::external_agent_config_migration::flow::ExternalAgentConfigMigrationFlowOutcome;
 use crate::pager_overlay::TranscriptHistoryState;
 use crate::session_resume::cwds_differ;
-use crate::status::StatusAccountDisplay;
 use codex_app_server_client::AppServerEvent;
 use codex_app_server_protocol::ThreadGoalStatus;
 use codex_app_server_protocol::ThreadStatus;
@@ -228,13 +227,6 @@ impl App {
             event => (event, None),
         };
         match event {
-            AppEvent::UserVerificationApproved { thread_id, server_name, request_id } => {
-                Box::pin(self.start_user_verification(app_server, thread_id, server_name, request_id)).await?;
-            }
-            AppEvent::UserVerificationFinished { thread_id, server_name, request_id, attempt_id, result } => {
-                // Keep this RPC future out of the event loop's stack frame.
-                Box::pin(self.finish_user_verification(app_server, thread_id, server_name, request_id, attempt_id, result)).await?;
-            }
             AppEvent::ReviewMisalignment(review) => {
                 self.open_misalignment_review(tui, review);
             }
@@ -756,7 +748,6 @@ impl App {
                     self.refresh_in_memory_config_from_disk_best_effort("forking the thread")
                         .await;
                     let mut fork_config = self.config.clone();
-                    fork_config.daybreak_enabled = self.chat_widget.daybreak_enabled;
                     fork_config.model_provider_id.clone_from(&self.chat_widget.config_ref().model_provider_id);
                     fork_config.model = Some(self.chat_widget.current_model().to_string());
                     fork_config.model_reasoning_effort =
@@ -1342,7 +1333,7 @@ impl App {
                     });
                 }
             }
-            AppEvent::CodexOp(mut op) => {
+            AppEvent::CodexOp(op) => {
                 if let AppCommand::OverrideTurnContext {
                     cwd,
                     approval_policy,
@@ -1359,15 +1350,6 @@ impl App {
                     && self.reject_pending_permission_change()
                 {
                     return Ok(AppRunControl::Continue);
-                }
-                if self.active_thread_id == self.chat_widget.thread_id() {
-                    if matches!(&op, AppCommand::UserTurn { .. })
-                        && self.chat_widget.defer_pending_turn_for_luna_reserve()
-                    {
-                        return Ok(AppRunControl::Continue);
-                    }
-                    self.chat_widget
-                        .apply_reserve_fallback_to_pending_turn(&mut op);
                 }
                 let is_user_turn = matches!(&op, AppCommand::UserTurn { .. });
                 if is_user_turn {
@@ -1575,17 +1557,6 @@ impl App {
             AppEvent::OpenPluginsList { cwd, response } => {
                 self.chat_widget.open_plugins_list(cwd, response);
             }
-            AppEvent::PluginRemoteSectionsLoaded {
-                cwd,
-                marketplaces,
-                section_errors,
-            } => {
-                self.chat_widget.on_plugin_remote_sections_loaded(
-                    cwd,
-                    marketplaces,
-                    section_errors,
-                );
-            }
             AppEvent::HooksLoaded { target, result } => {
                 self.chat_widget.on_hooks_loaded(target, result);
             }
@@ -1709,14 +1680,12 @@ impl App {
                 {
                     self.fetch_plugins_list(app_server, cwd.clone());
                     if should_refresh_plugin_detail {
-                        let (marketplace_path, remote_marketplace_name) =
-                            location.into_request_params();
+                        let marketplace_path = location.into_request_params();
                         self.fetch_plugin_detail(
                             app_server,
                             cwd,
                             PluginReadParams {
                                 marketplace_path,
-                                remote_marketplace_name,
                                 plugin_name,
                             },
                         );
@@ -1911,17 +1880,6 @@ impl App {
                     self.refresh_rate_limits(app_server, origin);
                 }
             }
-            AppEvent::ApplyBackendBannerFallback { thread_id } => {
-                if self.active_thread_id == Some(thread_id)
-                    && self.chat_widget.thread_id() == Some(thread_id)
-                {
-                    self.apply_backend_banner_fallback(app_server).await;
-                    if !self.rate_limit_refresh_state.has_pending_recovery() {
-                        self.chat_widget.finish_rate_limit_recovery();
-                    }
-                    self.refresh_rate_limits(app_server, RateLimitRefreshOrigin::Periodic);
-                }
-            }
             AppEvent::RestoreBackgroundTerminals(thread_id) => {
                 if self.chat_widget.thread_id() == Some(thread_id) {
                     let request_id = self.chat_widget.begin_background_terminal_restore();
@@ -2007,8 +1965,6 @@ impl App {
                     let snapshots = if accepted
                     {
                         self.chat_widget.apply_usage_notice_read(request_id);
-                        self.chat_widget.update_backend_banner(&response);
-                        self.apply_backend_banner_fallback(app_server).await;
                         let snapshots = app_server_rate_limit_snapshots(response);
                         // The account can outlive the popup or chat that requested this read.
                         for snapshot in &snapshots {
@@ -2198,23 +2154,7 @@ impl App {
                     app_server.fetch_models(request_id, self.app_event_tx.clone());
                 }
             }
-            AppEvent::ModelsLoaded { request_id, result: Ok(models) }
-                if self.chat_widget.model_popup_request_is_current(request_id)
-                    && self.chat_widget.status_account_display() == Some(&StatusAccountDisplay::ApiKey) =>
-            {
-                let checked = app_server.constrain_api_key_models(
-                    self.chat_widget.config_ref(),
-                    self.chat_widget.thread_id(),
-                    /*requirements*/ None,
-                    models,
-                );
-                let tx = self.app_event_tx.clone();
-                tokio::spawn(async move {
-                    tx.send(AppEvent::ApiKeyCompatModelsLoaded { request_id, result: Ok(checked.await) });
-                });
-            }
-            AppEvent::ModelsLoaded { request_id, result }
-            | AppEvent::ApiKeyCompatModelsLoaded { request_id, result } => {
+            AppEvent::ModelsLoaded { request_id, result } => {
                 let result = match app_server.request_handle() {
                     _ => result,
                 };
@@ -2396,20 +2336,6 @@ impl App {
             AppEvent::PersistModelSelection { model, effort } => {
                 self.persist_default_model_selection(app_server.request_handle(), model, effort)
                     .await;
-            }
-            AppEvent::PersistDaybreakSelection { thread_id, enabled } => {
-                Box::pin(self.persist_daybreak_selection(app_server, thread_id, enabled)).await;
-            }
-            AppEvent::DisableUnavailableDaybreak { thread_id, model } => {
-                if self.chat_widget.current_model() == model
-                    && self.chat_widget.should_disable_daybreak(&model)
-                    && Box::pin(self.persist_daybreak_selection(app_server, thread_id, /*enabled*/ false)).await
-                {
-                    self.chat_widget.add_info_message(
-                        format!("Daybreak has been turned off for new turns because it is not available for {model} with your current account and server. Prior cybersecurity context in this thread may cause a refusal. You can switch back to a model where you have Daybreak access and use /daybreak to re-enable it."),
-                        /*hint*/ None,
-                    );
-                }
             }
             AppEvent::SelectSessionModel { model, effort, service_tier } => {
                 self.app_event_tx.send(AppEvent::FollowTranscript);
@@ -3241,14 +3167,6 @@ impl App {
             AppEvent::ManageSkillsClosed => {
                 self.chat_widget.handle_manage_skills_closed();
             }
-            AppEvent::FullScreenUserVerificationRequest(request) => {
-                let _ = tui.enter_alt_screen();
-                self.overlay = Some(Overlay::new_static_with_renderables(
-                    vec![crate::bottom_pane::user_verification::prompt_header(&request)],
-                    "U S E R  V E R I F I C A T I O N".to_string(),
-                    self.keymap.pager.clone(),
-                ));
-            }
             AppEvent::FullScreenApprovalRequest(request) => match request {
                 ApprovalRequest::ApplyPatch(request) => {
                     let _ = tui.enter_alt_screen();
@@ -3283,14 +3201,11 @@ impl App {
                         lines.push(Line::from(vec!["Reason: ".into(), reason.italic()]));
                         lines.push(Line::from(""));
                     }
-                    if let Some(rule_line) =
-                        crate::bottom_pane::format_requested_permissions_rule(&request.permissions)
-                    {
-                        lines.push(Line::from(vec![
-                            "Permission rule: ".into(),
-                            rule_line.cyan(),
-                        ]));
-                    }
+                    // boa-codex: the same block as the prompt.
+                    lines.extend(crate::bottom_pane::requested_permissions_lines(
+                        &request.permissions,
+                        request.permission_origins.as_ref(),
+                    ));
                     self.overlay = Some(Overlay::new_static_with_renderables(
                         vec![Box::new(Paragraph::new(lines).wrap(Wrap { trim: false }))],
                         "P E R M I S S I O N S".to_string(),

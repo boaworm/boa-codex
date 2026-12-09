@@ -104,11 +104,11 @@ pub enum Feature {
     AnalyticsPlanHistory,
     /// Discover model catalogs for OpenAI API-key authentication.
     ApiKeyModelDiscovery,
-    /// Forward explicit programs with builtin OpenAI API keys.
+    /// Removed compatibility flag for the deleted Daybreak access-program forwarding.
     ApiKeyCyberAccessPrograms,
-    /// Enable Daybreak controls and automatic access-program selection in CLI clients.
+    /// Removed compatibility flag for the deleted Daybreak controls.
     CliDaybreak,
-    /// Capture the saved Daybreak choice for a native helper and its turns.
+    /// Removed compatibility flag for the deleted Daybreak helper propagation.
     DaybreakProgramPropagation,
     /// Restrict CLI resume of attributed local threads to their creator.
     CliResumeAccountCheck,
@@ -367,11 +367,11 @@ pub enum Feature {
     BrowserUseExternal,
     /// Removed compatibility flag for the desktop Computer Use gate.
     ComputerUse,
-    /// Enable the PS-backed remote plugin catalog.
+    /// Removed compatibility flag for the deleted remote plugin catalog.
     RemotePlugin,
     /// Removed compatibility flag for plugin discovery prefetch.
     PluginDiscoveryPrefetch,
-    /// Enable remote plugin sharing flows.
+    /// Removed compatibility flag for the deleted remote plugin sharing flows.
     PluginSharing,
     /// Removed compatibility flag retained as a no-op.
     ExternalMigration,
@@ -1613,19 +1613,19 @@ pub const FEATURES: &[FeatureSpec] = &[
     FeatureSpec {
         id: Feature::CliDaybreak,
         key: "cli_daybreak",
-        stage: Stage::Stable,
-        default_enabled: true,
+        stage: Stage::Removed,
+        default_enabled: false,
     },
     FeatureSpec {
         id: Feature::ApiKeyCyberAccessPrograms,
         key: "api_key_cyber_access_programs",
-        stage: Stage::Stable,
-        default_enabled: true,
+        stage: Stage::Removed,
+        default_enabled: false,
     },
     FeatureSpec {
         id: Feature::DaybreakProgramPropagation,
         key: "daybreak_program_propagation",
-        stage: Stage::UnderDevelopment,
+        stage: Stage::Removed,
         default_enabled: false,
     },
     FeatureSpec {
@@ -2005,8 +2005,8 @@ pub const FEATURES: &[FeatureSpec] = &[
     FeatureSpec {
         id: Feature::RemotePlugin,
         key: "remote_plugin",
-        stage: Stage::Stable,
-        default_enabled: true,
+        stage: Stage::Removed,
+        default_enabled: false,
     },
     FeatureSpec {
         id: Feature::PluginDiscoveryPrefetch,
@@ -2017,8 +2017,8 @@ pub const FEATURES: &[FeatureSpec] = &[
     FeatureSpec {
         id: Feature::PluginSharing,
         key: "plugin_sharing",
-        stage: Stage::Stable,
-        default_enabled: true,
+        stage: Stage::Removed,
+        default_enabled: false,
     },
     FeatureSpec {
         id: Feature::ExternalMigration,

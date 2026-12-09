@@ -508,10 +508,8 @@ mod tests {
     use super::*;
     use codex_protocol::protocol::TurnContextItem;
     use codex_rollout::RolloutLine;
-    use http::HeaderMap;
     use pretty_assertions::assert_eq;
 
-    #[tokio::test]
     #[test]
     fn feedback_tags_drop_unverified_client_prompt_tags() {
         let mut upload_tags = BTreeMap::from([
@@ -728,7 +726,6 @@ mod tests {
                     collaboration_mode: None,
                     multi_agent_version: None,
                     realtime_active: None,
-                    cyber_access_program: None,
                     effort: effort.clone(),
                     summary: Some(ReasoningSummary::Auto),
                 }),

@@ -5,7 +5,6 @@ use std::time::Duration;
 
 use anyhow::Context;
 use anyhow::Result;
-use codex_config::test_support::CloudConfigBundleFixture;
 use codex_core::config::Constrained;
 use codex_extension_api::ApprovalReviewContributor;
 use codex_extension_api::ExtensionFuture;
@@ -379,9 +378,7 @@ async fn required_model_bypasses_extension_approval_when_guardian_v2_is_disabled
             )
             .expect("Guardian v2 configuration should be written");
         })
-        .with_cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(requirements),
-        )
+        .with_managed_requirements(requirements)
         .with_config(|config| {
             config.approvals_reviewer = ApprovalsReviewer::AutoReview;
             config.permissions.approval_policy = Constrained::allow_any(AskForApproval::OnRequest);
@@ -661,7 +658,6 @@ fn remote_model_with_auto_review_override(slug: &str, review_model: &str) -> Mod
         additional_speed_tiers: Vec::new(),
         service_tiers: Vec::new(),
         default_service_tier: None,
-        available_access_programs: None,
         upgrade: None,
         model_messages: None,
         include_skills_usage_instructions: false,

@@ -18,9 +18,6 @@ pub(crate) fn config_layer_source_to_api(source: ConfigLayerSource) -> ApiConfig
         }
         ConfigLayerSource::Mdm { domain, key } => ApiConfigLayerSource::Mdm { domain, key },
         ConfigLayerSource::System { file } => ApiConfigLayerSource::System { file },
-        ConfigLayerSource::EnterpriseManaged { id, name } => {
-            ApiConfigLayerSource::EnterpriseManaged { id, name }
-        }
         ConfigLayerSource::User { file, profile } => ApiConfigLayerSource::User { file, profile },
         ConfigLayerSource::Project { dot_codex_folder } => {
             ApiConfigLayerSource::Project { dot_codex_folder }

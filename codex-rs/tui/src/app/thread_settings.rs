@@ -20,6 +20,36 @@ use codex_protocol::models::PermissionProfile;
 use codex_protocol::openai_models::MODEL_SPECIALTY_CYBER;
 
 impl App {
+    pub(super) async fn update_luna_reserve_reasoning(
+        &mut self,
+        app_server: &mut AppServerSession,
+        thread_id: ThreadId,
+        effort: Option<codex_protocol::openai_models::ReasoningEffort>,
+    ) {
+        // A picker left open during recovery or a task switch must not affect the new model.
+        if self.active_thread_id != Some(thread_id)
+            || self.chat_widget.thread_id() != Some(thread_id)
+            || self.chat_widget.current_model() != crate::model_catalog::LUNA_RESERVE_MODEL
+        {
+            return;
+        }
+        self.app_event_tx.send(AppEvent::FollowTranscript);
+        let mut mode = self.chat_widget.effective_collaboration_mode();
+        mode.settings.reasoning_effort = effort.clone();
+        let params = ThreadSettingsUpdateParams {
+            thread_id: thread_id.to_string(),
+            effort: effort.clone(),
+            collaboration_mode: Some(mode.clone()),
+            ..ThreadSettingsUpdateParams::default()
+        };
+        if self.send_thread_settings_update(app_server, params).await {
+            self.chat_widget.set_reasoning_effort(effort.clone());
+            if mode.mode == ModeKind::Plan {
+                self.chat_widget.set_plan_mode_reasoning_effort(effort);
+            }
+        }
+    }
+
     pub(super) async fn sync_active_thread_model_setting(
         &mut self,
         app_server: &mut AppServerSession,

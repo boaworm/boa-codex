@@ -102,9 +102,6 @@ impl ChatWidget {
         self.read_only_history = session.read_only_history;
         self.thread_settings_confirmed = session.thread_settings_confirmed;
         self.sync_context_window_visibility();
-        self.daybreak_enabled = self.config.features.enabled(Feature::CliDaybreak)
-            && session.daybreak_enabled
-            && !matches!(display, SessionConfiguredDisplay::SideConversation);
         self.bottom_pane
             .set_queue_submissions(/*queue_submissions*/ false);
         if previous_thread_id != self.thread_id {
@@ -113,9 +110,6 @@ impl ChatWidget {
             {
                 self.refresh_account_scoped_models();
             }
-            self.backend_banner_notice_model = None;
-            self.automatic_model_switch_state =
-                backend_banners::AutomaticModelSwitchState::default();
             self.review.recent_auto_review_denials = RecentAutoReviewDenials::default();
             self.clear_thread_usage_state();
         }
@@ -143,7 +137,6 @@ impl ChatWidget {
         {
             self.app_event_tx.send(AppEvent::Provider(event));
         }
-        self.set_daybreak_enabled(self.daybreak_enabled);
         self.current_workspace_roots
             .clone_from(&session.runtime_workspace_roots);
         crate::session_state::sync_local_workspace_roots(
@@ -219,19 +212,6 @@ impl ChatWidget {
             .set_active_reasoning_effort_baseline(effort.as_ref());
         self.refresh_model_display();
         self.refresh_status_surfaces();
-        if previous_thread_id != self.thread_id
-            && self.should_prefetch_rate_limits()
-            && (self.current_model() == crate::model_catalog::LUNA_RESERVE_MODEL
-                || self.backend_banner_fallback().is_some())
-        {
-            // Reconcile this task with retained account state before sending its initial/queued
-            // prompt. Do not wait for the next usage poll after /new, /resume or a thread switch.
-            self.hold_rate_limit_recovery();
-            self.app_event_tx
-                .send(AppEvent::ApplyBackendBannerFallback {
-                    thread_id: session.thread_id,
-                });
-        }
         self.sync_service_tier_commands();
         self.sync_worktrees_enabled();
         self.sync_plugins_command_enabled();
@@ -255,10 +235,6 @@ impl ChatWidget {
         {
             self.transcript.active_cell = None;
             self.bump_active_cell_revision();
-        }
-        // Emit notices after replacing or removing the placeholder header.
-        if self.daybreak_enabled && previous_thread_id != self.thread_id {
-            self.add_info_message("Daybreak is on for new turns.".into(), /*hint*/ None);
         }
         self.transcript.committed_turn_response = None;
         self.refresh_skills_for_current_cwd(/*force_reload*/ true);

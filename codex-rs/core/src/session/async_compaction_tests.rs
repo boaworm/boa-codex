@@ -227,6 +227,14 @@ async fn cancelled_turn_skips_launch_but_preserves_existing_work(trigger: Compac
 #[tokio::test]
 async fn root_only_controls_child_eligibility(root_only: bool) {
     let (_, mut turn) = crate::session::tests::make_session_and_context().await;
+    // Remote compaction is off by default for every provider this fork can configure;
+    // a provider opts in through its capabilities.
+    let mut provider = turn.provider.info().clone();
+    provider.capabilities = Some(codex_model_provider_info::ModelProviderCapabilities {
+        remote_compaction: Some(RemoteCompactionSupport::V2),
+        ..Default::default()
+    });
+    turn.provider = codex_model_provider::create_model_provider(provider, /*auth_manager*/ None);
     let features = &mut Arc::make_mut(&mut turn.config).features;
     features.enable(Feature::AsyncCompaction).unwrap();
     features

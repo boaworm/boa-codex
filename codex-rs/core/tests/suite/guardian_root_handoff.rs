@@ -73,6 +73,13 @@ pub(crate) async fn handoff_scenario(native_history: bool) -> Result<Vec<Respons
                     .expect("enable multi-agent feature");
             }
             if native_history {
+                // Native Guardian agent history is gated on the `openai` provider id
+                // (core/src/config/mod.rs, `guardian_native_multi_agent_history_enabled`); the
+                // boa-codex harness default is `local-test`. Keep the mock transport under it.
+                config.model_provider_id = "openai".to_owned();
+                config
+                    .model_providers
+                    .insert("openai".to_owned(), config.model_provider.clone());
                 config
                     .features
                     .enable(Feature::GuardianNativeMultiAgentHistory)

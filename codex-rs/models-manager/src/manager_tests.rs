@@ -8,20 +8,13 @@ use crate::cache::ModelsCacheFuture;
 use chrono::Utc;
 use codex_http_client::HttpClientFactory;
 use codex_http_client::OutboundProxyPolicy;
-use codex_login::AuthCredentialsStoreMode;
-use codex_login::AuthKeyringBackendKind;
 use codex_login::AuthManager;
 use codex_login::CodexAuth;
 use codex_login::ExternalAuth;
 use codex_login::ExternalAuthRefreshContext;
-use codex_login::TokenData;
-use codex_protocol::auth::AuthMode;
 use codex_protocol::error::CodexErr;
-use codex_protocol::openai_models::DaybreakAvailability;
-use codex_protocol::openai_models::ModelAccessPrograms;
 use codex_protocol::openai_models::ModelOrigin;
 use codex_protocol::openai_models::ModelsResponse;
-use codex_protocol::turn_input::CyberAccessProgram;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 use std::collections::VecDeque;
@@ -372,13 +365,7 @@ async fn file_cache_implements_models_cache_contract() {
         fetched_at: Utc::now(),
         etag: Some("file-etag".to_string()),
         client_version: Some(client_version.clone()),
-        models: vec![ModelInfo {
-            available_access_programs: Some(ModelAccessPrograms {
-                daybreak_availability: DaybreakAvailability::EnrollmentRequired,
-                cyber: vec![CyberAccessProgram::Standard],
-            }),
-            ..remote_model("file-cached", "File Cached", /*priority*/ 0)
-        }],
+        models: vec![remote_model("file-cached", "File Cached", /*priority*/ 0)],
     };
 
     cache.store(&entry).await.expect("cache store succeeds");
@@ -650,46 +637,6 @@ async fn injected_cache_ttl_refresh_preserves_cached_payload() {
         Some(crate::client_version_to_whole())
     );
     assert_eq!(stored_entries[0].models, cached_models);
-}
-
-async fn chatgpt_auth_tokens_for_tests(codex_home: &Path) -> CodexAuth {
-    let auth_dot_json = codex_login::AuthDotJson {
-        auth_mode: Some(AuthMode::ChatgptAuthTokens),
-        openai_api_key: None,
-        tokens: Some(TokenData {
-            id_token: codex_login::token_data::parse_chatgpt_jwt_claims(
-                "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.\
-eyJlbWFpbCI6InVzZXJAZXhhbXBsZS5jb20iLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9wbGFuX3R5cGUiOiJwcm8iLCJjaGF0Z3B0X3VzZXJfaWQiOiJ1c2VyLWlkIiwiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjb3VudC1pZCJ9fQ.\
-c2ln",
-            )
-            .expect("fake id token should parse"),
-            access_token: "Access Token".to_string(),
-            refresh_token: "test".to_string(),
-            oauth_provenance: None,
-            login_owner_id: None,
-            account_id: Some("account_id".to_string()),
-        }),
-        last_refresh: Some(Utc::now()),
-        agent_identity: None,
-        personal_access_token: None,
-    };
-    std::fs::create_dir_all(codex_home).expect("codex home should be created");
-    std::fs::write(
-        codex_home.join("auth.json"),
-        serde_json::to_string(&auth_dot_json).expect("auth should serialize"),
-    )
-    .expect("auth.json should be written");
-
-    CodexAuth::from_auth_storage(
-        codex_home,
-        AuthCredentialsStoreMode::File,
-        /*chatgpt_base_url*/ None,
-        AuthKeyringBackendKind::default(),
-        &codex_login::test_support::transport_default_auth_route_config(),
-    )
-    .await
-    .expect("auth should load")
-    .expect("auth should be present")
 }
 
 #[tokio::test]
@@ -1417,26 +1364,14 @@ async fn refresh_available_models_uses_cache_when_fresh() {
 }
 
 #[tokio::test]
-async fn online_refresh_updates_access_programs_with_unchanged_etag() {
+async fn online_refresh_updates_models_with_unchanged_etag() {
     let codex_home = tempdir().expect("temp dir");
-    let granted_model = ModelInfo {
-        available_access_programs: Some(ModelAccessPrograms {
-            daybreak_availability: Default::default(),
-            cyber: vec![
-                CyberAccessProgram::Standard,
-                CyberAccessProgram::DaybreakBlue,
-            ],
-        }),
-        ..remote_model("access-programs", "Access Programs", /*priority*/ 0)
+    let first_model = remote_model("stable-etag", "First", /*priority*/ 0);
+    let second_model = ModelInfo {
+        display_name: "Second".to_string(),
+        ..first_model.clone()
     };
-    let revoked_model = ModelInfo {
-        available_access_programs: Some(ModelAccessPrograms {
-            cyber: Vec::new(),
-            daybreak_availability: Default::default(),
-        }),
-        ..granted_model.clone()
-    };
-    let responses = vec![vec![granted_model.clone()], vec![revoked_model.clone()]];
+    let responses = vec![vec![first_model.clone()], vec![second_model.clone()]];
     let endpoint = Arc::new(TestModelsEndpoint {
         uses_codex_backend: true,
         responses: Mutex::new(responses.into_iter().map(Ok).collect()),
@@ -1445,8 +1380,8 @@ async fn online_refresh_updates_access_programs_with_unchanged_etag() {
     });
     let manager = openai_manager_for_tests(codex_home.path().to_path_buf(), endpoint.clone());
 
-    // Caller-specific access can change without changing the catalog ETag.
-    for model in [granted_model, revoked_model] {
+    // Model metadata can change without changing the catalog ETag.
+    for model in [first_model, second_model] {
         let mut expected = ModelPreset::from(model.clone());
         expected.is_default = true;
         assert_eq!(
@@ -1461,7 +1396,7 @@ async fn online_refresh_updates_access_programs_with_unchanged_etag() {
             Some("stable-catalog-etag")
         );
 
-        // A new manager must read the latest access metadata from the disk cache.
+        // A new manager must read the latest metadata from the disk cache.
         let cache_endpoint = TestModelsEndpoint::new(Vec::new());
         let cache_manager =
             openai_manager_for_tests(codex_home.path().to_path_buf(), cache_endpoint.clone());
@@ -1815,42 +1750,6 @@ async fn refresh_available_models_uses_cached_chatgpt_when_external_api_key_is_u
         endpoint.fetch_count(),
         1,
         "endpoint should fetch models when unresolved external API key falls back to ChatGPT auth"
-    );
-}
-
-#[tokio::test]
-async fn refresh_available_models_fetches_with_chatgpt_auth_tokens() {
-    let dynamic_slug = "dynamic-model-only-for-test-chatgpt-auth-tokens";
-    let codex_home = tempdir().expect("temp dir");
-    let endpoint = TestModelsEndpoint::new(vec![vec![remote_model(
-        dynamic_slug,
-        "ChatGPT Auth Tokens",
-        /*priority*/ 1,
-    )]]);
-    let auth = chatgpt_auth_tokens_for_tests(codex_home.path()).await;
-    let manager = openai_manager_for_tests_with_auth(
-        codex_home.path().to_path_buf(),
-        endpoint.clone(),
-        Some(AuthManager::from_auth_for_testing(auth)),
-    );
-
-    manager
-        .refresh_available_models(RefreshStrategy::Online, &DEFAULT_HTTP_CLIENT_FACTORY)
-        .await
-        .expect("refresh should fetch with ChatGPT auth tokens");
-
-    assert!(
-        manager
-            .get_remote_models()
-            .await
-            .iter()
-            .any(|candidate| candidate.slug == dynamic_slug),
-        "remote refresh should include models fetched with ChatGPT auth tokens"
-    );
-    assert_eq!(
-        endpoint.fetch_count(),
-        1,
-        "endpoint should fetch models with ChatGPT auth tokens"
     );
 }
 

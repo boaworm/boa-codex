@@ -37,10 +37,8 @@ pub fn create_env(
     let mut env = shell_environment::create_env(policy, thread_id.as_deref());
     // boa-codex: the bearer token of a model endpoint is for Codex, never for the commands
     // the model runs, whatever the variable is called and whatever the policy says.
-    for endpoint in codex_model_provider_info::local_endpoints() {
-        if let Some(env_key) = &endpoint.env_key {
-            env.remove(env_key);
-        }
+    for env_key in codex_model_provider_info::endpoint_token_vars() {
+        env.remove(&env_key);
     }
     env
 }

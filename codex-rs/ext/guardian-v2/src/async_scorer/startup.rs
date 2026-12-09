@@ -6,7 +6,6 @@ use std::sync::Arc;
 use codex_core::GuardianInferenceContext;
 use codex_core::SharedModelsManager;
 use codex_core::config::Config;
-use codex_core::cyber_access_program::ApiKeyCyberAccessPrograms;
 use codex_extension_api::ThreadOriginator;
 use codex_extension_api::ThreadStartInput;
 use codex_features::Feature;
@@ -116,13 +115,10 @@ pub(super) fn valid_implicit_decisions_key(key: &str) -> bool {
 pub(super) async fn sampler_config(
     input: &ThreadStartInput<'_, Config>,
 ) -> anyhow::Result<LunaSamplerConfig> {
-    let inherit_parent_cyber_access_program =
-        codex_core::RequiredCyberAccessPrograms::for_thread(input.thread_store).is_none();
     let inference = GuardianInferenceContext::for_config(input.config, input.thread_store)?;
-    let (provider_id, provider, http_client_factory, service_tier, guardian_catalog) =
+    let (provider, http_client_factory, service_tier, guardian_catalog) =
         if let Some(inference) = inference {
             (
-                inference.provider_id.clone(),
                 Arc::clone(&inference.provider),
                 inference.http_client_factory.clone(),
                 inference.service_tier.clone(),
@@ -135,7 +131,6 @@ pub(super) async fn sampler_config(
                 .get::<ProviderAuthContext>()
                 .expect("Core installs provider auth before starting Guardian");
             (
-                input.config.model_provider_id.clone(),
                 auth.model_provider(input.config.model_provider.clone()),
                 input.config.http_client_factory(),
                 input.config.service_tier.clone(),
@@ -161,12 +156,6 @@ pub(super) async fn sampler_config(
             });
     let luna_compaction_hash = luna_model.and_then(|model| model.comp_hash.clone());
     Ok(LunaSamplerConfig {
-        api_key_cyber_access_programs: ApiKeyCyberAccessPrograms::for_provider(
-            provider.info(),
-            &provider_id,
-            &input.config.features,
-        ),
-        inherit_parent_cyber_access_program,
         workspace_routing: input
             .thread_store
             .get_or_init(|| input.config.workspace_routing_context())

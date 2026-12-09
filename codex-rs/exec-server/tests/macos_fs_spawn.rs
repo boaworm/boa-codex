@@ -3,6 +3,9 @@
 
 #![cfg(target_os = "macos")]
 
+mod common;
+#[path = "common/file_system.rs"]
+mod support;
 
 use std::io;
 use std::os::unix::fs::symlink;

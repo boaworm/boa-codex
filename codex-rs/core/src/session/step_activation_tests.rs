@@ -1029,9 +1029,9 @@ async fn delayed_activation_rechecks_live_managed_authorization(
 
     // Refresh only a live constraint, leaving the admitted settings and the
     // legacy model-authority classifications unchanged.
-    let source = RequirementSource::EnterpriseManaged {
-        id: "refreshed-policy".to_string(),
-        name: "Refreshed policy".to_string(),
+    let source = RequirementSource::MdmManagedPreferences {
+        domain: "com.openai.codex".to_string(),
+        key: "refreshed-policy".to_string(),
     };
     let sourced = match change {
         ManagedAuthorizationChange::ApprovalPolicy => {

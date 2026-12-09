@@ -93,7 +93,12 @@ pub fn app_server_json_shutdown_event(
 ) -> Result<Value> {
     std::fs::write(
         codex_home.join("config.toml"),
-        "[features]\nplugins = false\n",
+        // boa-codex: the server refuses to start without a provider; same unroutable endpoint as
+        // `TestAppServer` writes.
+        "local_endpoints = [\"local-test\"]\n\
+         [features]\nplugins = false\n\
+         [model_providers.local-test]\nname = \"Local test endpoint\"\n\
+         base_url = \"http://127.0.0.1:9/v1\"\n",
     )?;
     let output = Command::new(codex_utils_cargo_bin::cargo_bin(binary)?)
         .stdin(Stdio::null())

@@ -1210,8 +1210,6 @@ async fn known_thread_started_preserves_session_without_reading_unmaterialized_r
             section: None,
             section_entered_at: None,
             project_id: None,
-            daybreak_enabled: None,
-            daybreak_program_propagation_enrolled: None,
             history_mode: Default::default(),
             model_provider: "notification-provider".to_string(),
             model: None,
@@ -1397,6 +1395,7 @@ async fn startup_thread_started_discards_another_threads_buffered_events() {
             command: None,
             cwd: None,
             command_actions: None,
+            permission_origins: None,
             additional_permissions: None,
             proposed_execpolicy_amendment: None,
             proposed_network_policy_amendments: None,
@@ -1891,7 +1890,7 @@ async fn check_provider_resume_retries(reopen_via: ProviderResumeRoute) -> Resul
                     "2025-01-05T13-00-00",
                     "2025-01-05T13:00:00Z",
                     "Other chat",
-                    Some("openai"),
+                    Some("local-test"),
                     /*git_info*/ None,
                 )
                 .expect("other chat"),
@@ -1907,7 +1906,7 @@ async fn check_provider_resume_retries(reopen_via: ProviderResumeRoute) -> Resul
         let saved_definition = if provider_configured { definition } else { "" };
         std::fs::write(
             home.join("config.toml"),
-            format!("model_provider = 'ollama'\n{config}{saved_definition}"),
+            format!("model_provider = 'local-test'\n{config}{saved_definition}"),
         )?;
         match reopen_via {
             ProviderResumeRoute::Overview => {

@@ -93,9 +93,10 @@ async fn create_and_patch_gateway_providers_without_changing_the_default() -> Re
             .find(|p| p["id"] == "team-gateway"),
         Some(&expected)
     );
-    // Local patch (M1.10 item 6): with no `boa-config.json` endpoint and no `model_provider`
-    // key there is no default to report; the app-server binary under test has no built-in.
-    assert_eq!(after["defaultProviderId"], "");
+    // boa-codex: the server does not start without a provider (`core/src/config/mod.rs`,
+    // "no model provider is configured"), so `TestAppServer` writes a `local-test` endpoint
+    // into config.toml, and that endpoint stays the default.
+    assert_eq!(after["defaultProviderId"], "local-test");
     let persisted: Value = toml::from_str(&before)?;
     assert_eq!(
         persisted["model_providers"]["team-gateway"],
@@ -164,7 +165,7 @@ async fn custom_provider_edits_preserve_other_fields_and_respect_policy() -> Res
             json!({"name": "Renamed"}),
             "configValidationError",
         ),
-        // Local patch (M1.10 item 6): `ollama` is only a provider when `boa-config.json`
+        // Local patch (M1.10 item 6): `ollama` is only a provider when `config.toml`
         // lists it, so here it is simply an unknown id.
         ("ollama", json!({}), "configPathNotFound"),
         // Retired built-in ids stay rejected even though no `[model_providers.gcp]` exists.

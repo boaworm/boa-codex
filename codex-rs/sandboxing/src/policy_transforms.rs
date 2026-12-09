@@ -557,10 +557,33 @@ fn merge_file_system_policy_with_additional_permissions(
     file_system_policy: &FileSystemSandboxPolicy,
     additional_permissions: &FileSystemPermissions,
 ) -> FileSystemSandboxPolicy {
+    merge_file_system_policy_with_grants(
+        file_system_policy,
+        additional_permissions,
+        codex_protocol::cwd_confinement::active().is_some(),
+    )
+}
+
+/// boa-codex: every grant on top of a policy goes through here: session grants, turn
+/// grants and a command's own additional permissions. Under the cwd confinement a write
+/// grant on a git directory keeps that directory's `config` and `hooks` read-only, as
+/// they are inside the launch directory.
+fn merge_file_system_policy_with_grants(
+    file_system_policy: &FileSystemSandboxPolicy,
+    additional_permissions: &FileSystemPermissions,
+    confined: bool,
+) -> FileSystemSandboxPolicy {
     match file_system_policy.kind {
         FileSystemSandboxKind::Restricted => {
             let mut merged_policy = file_system_policy.clone();
-            for entry in &additional_permissions.entries {
+            let git_read_only = if confined {
+                codex_protocol::cwd_confinement::git_read_only_entries(
+                    &additional_permissions.entries,
+                )
+            } else {
+                Vec::new()
+            };
+            for entry in additional_permissions.entries.iter().chain(&git_read_only) {
                 if !merged_policy.entries.contains(entry) {
                     merged_policy.entries.push(entry.clone());
                 }

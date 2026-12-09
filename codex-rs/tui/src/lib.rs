@@ -9,8 +9,6 @@ use crate::legacy_core::config::ConfigBuilder;
 use crate::legacy_core::config::ConfigOverrides;
 use crate::legacy_core::config::ConfigTomlLoadResult;
 use crate::legacy_core::config::load_config_toml_with_layer_stack;
-#[cfg(test)]
-use crate::legacy_core::config::resolve_bootstrap_http_client_factory;
 use crate::legacy_core::config::resolve_oss_provider;
 use crate::legacy_core::config::resolve_profile_v2_config_path;
 use crate::session_resume::ResolveCwdOutcome;
@@ -39,7 +37,6 @@ use codex_app_server_protocol::ThreadListCwdFilter;
 use codex_app_server_protocol::ThreadListParams;
 use codex_app_server_protocol::ThreadSortKey as AppServerThreadSortKey;
 use codex_app_server_protocol::ThreadSourceKind;
-use codex_config::CloudConfigBundleLoader;
 use codex_config::ConfigLoadError;
 use codex_config::LoaderOverrides;
 use codex_config::format_config_error_with_source;
@@ -50,7 +47,6 @@ use codex_features::Feature;
 use codex_login::default_client::originator;
 use codex_login::default_client::set_default_client_residency_requirement;
 use codex_login::enforce_login_restrictions;
-use codex_login::is_workload_identity_selected;
 use codex_protocol::ThreadId;
 use codex_protocol::config_types::AltScreenMode;
 use codex_protocol::config_types::SandboxMode;
@@ -98,7 +94,6 @@ mod app_server_approval_conversions;
 mod app_server_session;
 mod approval_events;
 mod async_question_reply;
-mod backend_banners;
 mod backend_id;
 mod bottom_pane;
 mod branch_summary;
@@ -115,7 +110,6 @@ mod config_panel;
 mod config_update;
 mod copy_input_guard;
 pub(crate) mod custom_terminal;
-mod daybreak;
 mod experimental_features;
 mod image_decode;
 mod markdown_copy;
@@ -175,6 +169,7 @@ pub(crate) mod onboarding;
 mod oss_selection;
 mod pager_overlay;
 mod approval_ledger;
+mod git_dir_question;
 mod parent_items;
 mod projectless;
 pub(crate) mod public_widgets;
@@ -273,7 +268,6 @@ async fn start_embedded_app_server(
     cli_kv_overrides: Vec<(String, toml::Value)>,
     loader_overrides: LoaderOverrides,
     strict_config: bool,
-    cloud_config_bundle: CloudConfigBundleLoader,
     feedback: codex_feedback::CodexFeedback,
     log_db: Option<log_db::LogDbLayer>,
     state_db: Option<StateDbHandle>,
@@ -287,7 +281,6 @@ async fn start_embedded_app_server(
         cli_kv_overrides,
         loader_overrides,
         strict_config,
-        cloud_config_bundle,
         feedback,
         log_db,
         state_db,
@@ -349,7 +342,6 @@ async fn start_app_server(
     cli_kv_overrides: Vec<(String, toml::Value)>,
     loader_overrides: LoaderOverrides,
     strict_config: bool,
-    cloud_config_bundle: CloudConfigBundleLoader,
     feedback: codex_feedback::CodexFeedback,
     log_db: Option<log_db::LogDbLayer>,
     state_db: Option<StateDbHandle>,
@@ -362,7 +354,6 @@ async fn start_app_server(
         cli_kv_overrides,
         loader_overrides,
         strict_config,
-        cloud_config_bundle,
         feedback,
         log_db,
         state_db,
@@ -390,7 +381,6 @@ pub(crate) async fn start_app_server_for_picker(
         cli_kv_overrides,
         loader_overrides,
         /*strict_config*/ false,
-        CloudConfigBundleLoader::default(),
         codex_feedback::CodexFeedback::new(),
         /*log_db*/ None,
         state_db,
@@ -418,7 +408,6 @@ pub(crate) async fn start_embedded_app_server_for_picker(
         Vec::new(),
         LoaderOverrides::without_managed_config_for_tests(),
         /*strict_config*/ false,
-        CloudConfigBundleLoader::default(),
         codex_feedback::CodexFeedback::new(),
         /*log_db*/ None,
         state_db,
@@ -441,7 +430,6 @@ async fn start_embedded_app_server_with<F, Fut>(
     cli_kv_overrides: Vec<(String, toml::Value)>,
     loader_overrides: LoaderOverrides,
     strict_config: bool,
-    cloud_config_bundle: CloudConfigBundleLoader,
     feedback: codex_feedback::CodexFeedback,
     log_db: Option<log_db::LogDbLayer>,
     state_db: Option<StateDbHandle>,
@@ -470,7 +458,6 @@ where
         cli_overrides: cli_kv_overrides,
         loader_overrides,
         strict_config,
-        cloud_config_bundle,
         embedded_network_policy,
         feedback,
         log_db,
@@ -814,16 +801,6 @@ fn latest_session_cwd_filter<'a>(
     }
 }
 
-/// Local patch: no cloud config bundles (OpenAI-managed configuration) are ever fetched.
-async fn cloud_config_bundle_for_app_server_target(
-    _app_server_target: &AppServerTarget,
-    _bootstrap_config: &ConfigTomlLoadResult,
-    _codex_home: &Path,
-    _embedded_network_policy: &codex_app_server_client::EmbeddedNetworkPolicy,
-) -> std::io::Result<CloudConfigBundleLoader> {
-    Ok(CloudConfigBundleLoader::default())
-}
-
 /// Restore terminal modes before a fatal startup exit bypasses destructor cleanup.
 fn restore_terminal_before_fatal_exit() {
     if crossterm::terminal::is_raw_mode_enabled().unwrap_or(false) {
@@ -898,7 +875,6 @@ async fn run_ratatui_app(
     manually_selected_oss_provider: Option<String>,
     overrides: ConfigOverrides,
     cli_kv_overrides: Vec<(String, toml::Value)>,
-    cloud_config_bundle: CloudConfigBundleLoader,
     feedback: codex_feedback::CodexFeedback,
     log_db: Option<log_db::LogDbLayer>,
     state_db: Option<StateDbHandle>,
@@ -940,16 +916,13 @@ async fn run_ratatui_app(
     // Initialize high-fidelity session event logging if enabled.
     session_log::maybe_init(&initial_config);
 
-    let connect = async |config: &Config,
-                         bundle: &CloudConfigBundleLoader,
-                         state_db: Option<StateDbHandle>| {
+    let connect = async |config: &Config, state_db: Option<StateDbHandle>| {
         start_app_server(
             arg0_paths.clone(),
             config.clone(),
             cli_kv_overrides.clone(),
             loader_overrides.clone(),
             strict_config,
-            bundle.clone(),
             feedback.clone(),
             log_db.clone(),
             state_db,
@@ -959,10 +932,7 @@ async fn run_ratatui_app(
         .await
     };
     let startup_app_server = startup_draft
-        .run_until(
-            &mut tui,
-            connect(&initial_config, &cloud_config_bundle, state_db.clone()),
-        )
+        .run_until(&mut tui, connect(&initial_config, state_db.clone()))
         .await;
     let mut app_server_session = match startup_app_server {
         Ok(Ok(app_server)) => {
@@ -1348,7 +1318,6 @@ async fn run_ratatui_app(
                         cli_kv_overrides.clone(),
                         overrides.clone(),
                         loader_overrides.clone(),
-                        cloud_config_bundle.clone(),
                         strict_config,
                         fallback_cwd,
                         managed_worktree.as_ref(),
@@ -1364,7 +1333,6 @@ async fn run_ratatui_app(
                         cli_kv_overrides.clone(),
                         overrides.clone(),
                         loader_overrides.clone(),
-                        cloud_config_bundle.clone(),
                         strict_config,
                     ),
                 )
@@ -1395,10 +1363,7 @@ async fn run_ratatui_app(
     let mut app_server = match app_server {
         Some(app_server) => app_server,
         None => match startup_draft
-            .run_until(
-                &mut tui,
-                connect(&config, &cloud_config_bundle, state_db.clone()),
-            )
+            .run_until(&mut tui, connect(&config, state_db.clone()))
             .await
         {
             Ok(Ok(app_server)) => {
@@ -1475,7 +1440,6 @@ async fn run_ratatui_app(
                 cli_kv_overrides.clone(),
                 overrides.clone(),
                 loader_overrides.clone(),
-                cloud_config_bundle.clone(),
                 strict_config,
                 Some(config.cwd.to_path_buf()),
                 managed_worktree.as_ref(),
@@ -1493,7 +1457,6 @@ async fn run_ratatui_app(
                     cli_kv_overrides.clone(),
                     loader_overrides.clone(),
                     strict_config,
-                    cloud_config_bundle.clone(),
                     feedback.clone(),
                     log_db.clone(),
                     state_db.clone(),
@@ -1514,7 +1477,6 @@ async fn run_ratatui_app(
                     cli_kv_overrides.clone(),
                     overrides.clone(),
                     loader_overrides.clone(),
-                    cloud_config_bundle.clone(),
                     strict_config,
                     Some(current_cwd.to_path_buf()),
                     managed_worktree.as_ref(),
@@ -1541,7 +1503,6 @@ async fn run_ratatui_app(
             cli_kv_overrides.clone(),
             overrides.clone(),
             loader_overrides.clone(),
-            cloud_config_bundle.clone(),
             strict_config,
             Some(config.cwd.to_path_buf()),
             managed_worktree.as_ref(),
@@ -1552,6 +1513,9 @@ async fn run_ratatui_app(
         }
     }
     config.install_cwd_confinement();
+    // boa-codex: a git directory above the launch directory is asked about once. The
+    // answer is a session grant, read by every command; no reload is needed.
+    git_dir_question::ask(&mut tui, &config).await?;
 
     // Count launches that reach final config resolution, regardless of screen policy.
     if config.analytics_enabled != Some(false)
@@ -1686,7 +1650,6 @@ async fn run_ratatui_app(
         cli_kv_overrides.clone(),
         overrides.clone(),
         loader_overrides.clone(),
-        cloud_config_bundle,
         prompt,
         images,
         session_selection,
@@ -1778,14 +1741,12 @@ async fn load_config_or_exit(
     cli_kv_overrides: Vec<(String, toml::Value)>,
     overrides: ConfigOverrides,
     loader_overrides: LoaderOverrides,
-    cloud_config_bundle: CloudConfigBundleLoader,
     strict_config: bool,
 ) -> Config {
     load_config_or_exit_with_fallback_cwd(
         cli_kv_overrides,
         overrides,
         loader_overrides,
-        cloud_config_bundle,
         strict_config,
         /*fallback_cwd*/ None,
         /*worktree*/ None,
@@ -1798,7 +1759,6 @@ async fn load_config_or_exit_with_fallback_cwd(
     cli_kv_overrides: Vec<(String, toml::Value)>,
     overrides: ConfigOverrides,
     loader_overrides: LoaderOverrides,
-    cloud_config_bundle: CloudConfigBundleLoader,
     strict_config: bool,
     fallback_cwd: Option<PathBuf>,
     worktree: Option<&ManagedTuiWorktree>,
@@ -1808,7 +1768,6 @@ async fn load_config_or_exit_with_fallback_cwd(
         cli_kv_overrides,
         overrides,
         loader_overrides,
-        cloud_config_bundle,
         strict_config,
         fallback_cwd,
         worktree,
@@ -1832,7 +1791,6 @@ async fn load_config_with_worktree_source_policy(
     cli_kv_overrides: Vec<(String, toml::Value)>,
     overrides: ConfigOverrides,
     loader_overrides: LoaderOverrides,
-    cloud_config_bundle: CloudConfigBundleLoader,
     strict_config: bool,
     fallback_cwd: Option<PathBuf>,
     worktree: Option<&ManagedTuiWorktree>,
@@ -1842,7 +1800,6 @@ async fn load_config_with_worktree_source_policy(
         .harness_overrides(overrides.clone())
         .loader_overrides(loader_overrides.clone())
         .strict_config(strict_config)
-        .cloud_config_bundle(cloud_config_bundle.clone())
         .fallback_cwd(fallback_cwd)
         .build()
         .await
@@ -1853,7 +1810,6 @@ async fn load_config_with_worktree_source_policy(
                 &cli_kv_overrides,
                 &overrides,
                 &loader_overrides,
-                &cloud_config_bundle,
                 strict_config,
             )
             .await?;
@@ -1868,7 +1824,6 @@ async fn load_bootstrap_config_or_exit(
     cli_kv_overrides: Vec<(String, codex_config::TomlValue)>,
     loader_overrides: LoaderOverrides,
     strict_config: bool,
-    cloud_config_bundle: CloudConfigBundleLoader,
 ) -> ConfigTomlLoadResult {
     match load_config_toml_with_layer_stack(
         codex_home,
@@ -1877,7 +1832,6 @@ async fn load_bootstrap_config_or_exit(
         codex_config::ConfigLoadOptions {
             loader_overrides,
             strict_config,
-            cloud_config_bundle,
         },
     )
     .await

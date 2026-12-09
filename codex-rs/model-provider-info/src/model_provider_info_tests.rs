@@ -252,14 +252,13 @@ fn credentials_are_not_sent_in_clear_beyond_the_local_network() {
         assert!(sends_credentials_in_clear(public), "{public}");
     }
 
-    let endpoint = |base_url: &str, env_key: &str| {
-        format!(
-            r#"{{"endpoints":[{{"id":"a","name":"A","base_url":"{base_url}"{env_key}}}]}}"#
-        )
+    let provider = |base_url: &str, env_key: Option<&str>| ModelProviderInfo {
+        env_key: env_key.map(str::to_string),
+        ..create_oss_provider_with_base_url(base_url, WireApi::Responses)
     };
-    assert!(parse_boa_config(&endpoint("http://example.com/v1", "")).is_ok());
-    assert!(parse_boa_config(&endpoint("http://example.com/v1", r#","env_key":"T""#)).is_err());
-    assert!(parse_boa_config(&endpoint("http://192.168.1.2/v1", r#","env_key":"T""#)).is_ok());
+    assert!(provider("http://example.com/v1", None).validate().is_ok());
+    assert!(provider("http://example.com/v1", Some("T")).validate().is_err());
+    assert!(provider("http://192.168.1.2/v1", Some("T")).validate().is_ok());
 }
 
 #[test]
@@ -405,108 +404,46 @@ model_catalog_url = "https://gateway.example/codex/catalog?token=catalog-secret"
 }
 
 #[test]
-fn cyber_access_program_capability_uses_provider_identity_and_explicit_overrides() {
-    for provider_id in [
-        OPENAI_PROVIDER_ID,
-        "proxy",
-        AMAZON_BEDROCK_PROVIDER_ID,
-        GCP_PROVIDER_ID,
-    ] {
-        for configured in [None, Some(false), Some(true)] {
-            // A custom provider cannot gain the default by copying OpenAI's display name.
-            let config = match configured {
-                Some(enabled) => format!(
-                    "name = \"OpenAI\"\n[capabilities]\ncyber_access_programs = {enabled}\n"
-                ),
-                None => "name = \"OpenAI\"\n".to_owned(),
-            };
-            let provider: ModelProviderInfo = toml::from_str(&config).unwrap();
-            assert_eq!(
-                provider.supports_cyber_access_programs(provider_id),
-                configured.unwrap_or(provider_id == OPENAI_PROVIDER_ID),
-            );
-            let round_trip: ModelProviderInfo =
-                toml::from_str(&toml::to_string(&provider).unwrap()).unwrap();
-            assert_eq!(round_trip, provider);
-        }
+fn endpoints_follow_local_endpoints_else_the_sorted_ids() {
+    let mut providers = HashMap::new();
+    for id in ["spark", "remote"] {
+        providers.insert(
+            id.to_string(),
+            create_oss_provider_with_base_url("http://127.0.0.1:8000/v1", WireApi::Responses),
+        );
     }
+    providers.insert("no-address".to_string(), ModelProviderInfo::default());
+    assert_eq!(endpoint_ids(&providers, None), vec!["remote", "spark"]);
+    let listed = vec!["spark".to_string()];
+    assert_eq!(endpoint_ids(&providers, Some(&listed)), listed);
 }
 
 #[test]
-fn boa_config_parses_endpoints() {
-    let endpoints = parse_boa_config(
-        r#"{"endpoints": [
-            {"id": "remote", "name": "remote (vLLM)", "base_url": "https://remote.server.name/vllm/v1"},
-            {"id": "spark", "name": "spark (vLLM)", "base_url": "http://192.168.1.143:8000/v1", "env_key": "SPARK_KEY"}
-        ]}"#,
-    )
-    .expect("valid config");
+fn an_old_boa_config_is_turned_into_toml() {
+    let toml = boa_config_as_toml(
+        r#"{"endpoints": [{"id": "spark", "name": "spark (vLLM)",
+            "base_url": "http://192.168.1.143:8000/v1", "env_key": "SPARK_KEY"}]}"#,
+    );
     assert_eq!(
-        endpoints,
-        vec![
-            LocalEndpoint {
-                id: "remote".to_string(),
-                name: "remote (vLLM)".to_string(),
-                base_url: "https://remote.server.name/vllm/v1".to_string(),
-                env_key: None,
-            },
-            LocalEndpoint {
-                id: "spark".to_string(),
-                name: "spark (vLLM)".to_string(),
-                base_url: "http://192.168.1.143:8000/v1".to_string(),
-                env_key: Some("SPARK_KEY".to_string()),
-            },
-        ]
-    );
-    let provider = create_local_endpoint_provider(&endpoints[1]);
-    assert_eq!(provider.base_url.as_deref(), Some("http://192.168.1.143:8000/v1"));
-    assert_eq!(provider.env_key.as_deref(), Some("SPARK_KEY"));
-}
-
-#[test]
-fn boa_config_rejects_bad_input() {
-    assert!(parse_boa_config("not json").is_err());
-    assert!(parse_boa_config(r#"{"endpoints": [{"id": "a", "name": "a"}]}"#).is_err());
-    assert!(parse_boa_config(r#"{"endpoints": [{"id": "", "name": "a", "base_url": "x"}]}"#).is_err());
-    assert!(
-        parse_boa_config(
-            r#"{"endpoints": [{"id": "a", "name": "a", "base_url": "x"}, {"id": "a", "name": "b", "base_url": "y"}]}"#
+        toml.as_deref(),
+        Some(
+            "[model_providers.spark]\nname = \"spark (vLLM)\"\nbase_url = \"http://192.168.1.143:8000/v1\"\nenv_key = \"SPARK_KEY\"\n\n"
         )
-        .is_err()
     );
-    assert!(parse_boa_config(r#"{"endpoint": []}"#).is_err());
-    assert_eq!(parse_boa_config("{}"), Ok(Vec::new()));
+    assert_eq!(boa_config_as_toml("not json"), None);
 }
 
-// Local patch (M1.10 item 6): the default provider list is exactly the endpoints from
-// boa-config.json (or the set a test binary registers). No first-party or cloud provider.
+// No provider is built in, apart from the one a test binary registers.
 #[test]
-fn built_in_model_providers_contains_only_local_endpoints() {
+fn built_in_model_providers_contains_only_the_test_endpoint() {
     set_test_local_endpoints();
 
     assert_eq!(
         built_in_model_providers().into_keys().collect::<Vec<_>>(),
         vec![TEST_LOCAL_ENDPOINT_ID.to_string()],
     );
-    assert_eq!(default_local_provider_id(), Some(TEST_LOCAL_ENDPOINT_ID));
-    assert!(local_endpoints_error().is_none());
-}
-
-#[test]
-fn parse_boa_config_rejects_reserved_endpoint_names() {
-    for name in [
-        "OpenAI",
-        "Amazon Bedrock",
-        "Amazon Bedrock Runtime",
-        "Google Cloud Vertex AI",
-    ] {
-        let text = format!(
-            r#"{{"endpoints":[{{"id":"box","name":"{name}",
-"base_url":"http://127.0.0.1:8000/v1"}}]}}"#
-        );
-        let err = parse_boa_config(&text)
-            .expect_err("a local endpoint may not borrow a built-in provider name");
-
-        assert!(err.contains("is reserved"), "unexpected error for `{name}`: {err}");
-    }
+    assert_eq!(
+        default_local_provider_id(),
+        Some(TEST_LOCAL_ENDPOINT_ID.to_string())
+    );
 }

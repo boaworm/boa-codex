@@ -69,7 +69,11 @@ async fn app_server(
 
 async fn managed_server() -> Result<(TempDir, TestAppServer)> {
     app_server(
-        MockResponsesConfig::new("http://localhost/unused").with_approval_policy("on-request"),
+        // boa-codex: these tests ask for full access, which only exists once
+        // `allow_outside_writes` lifts the cwd confinement (`protocol/src/cwd_confinement.rs`).
+        MockResponsesConfig::new("http://localhost/unused")
+            .with_approval_policy("on-request")
+            .enable_feature(codex_features::Feature::AllowOutsideWrites),
         REQUIREMENTS,
     )
     .await

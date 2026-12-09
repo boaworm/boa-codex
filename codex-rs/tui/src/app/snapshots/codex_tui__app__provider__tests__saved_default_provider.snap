@@ -7,7 +7,7 @@ expression: "render_bottom_popup(&app.chat_widget, 100)"
 
 
 › 1. ● Example Gateway                    gateway
-  2. ○ OpenAI                             openai
+  2. ○ Local test endpoint                local-test
   3. Create a custom provider or gateway
 
   New chats now use Example Gateway.

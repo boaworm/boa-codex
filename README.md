@@ -19,21 +19,26 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
 ## What is different from upstream
 
 - **Local endpoints only.** At startup Codex probes the endpoints listed in
-  `~/.codex/boa-config.json` (`GET <base_url>/models`), shows a picker with each
+  `~/.codex/config.toml` (`GET <base_url>/models`), shows a picker with each
   endpoint's status, served model and context length, and uses the model the server
   reports. Upstream's built-in providers are gone: the provider list is exactly the
-  endpoints in that file plus your own `[model_providers.<id>]` blocks (see
-  "Custom providers in `config.toml`").
+  `[model_providers.<id>]` blocks in that file (see "Configure your endpoints").
 - **Asks before leaving the launch directory.** Model-driven commands, patches and
   image reads have full read and write access in the directory Codex was started in
   (plus any `--add-dir`), including `.git`, so commands can commit. Two things inside
   `.git` stay read-only, because git runs what they say: `.git/config` and `.git/hooks`.
   A command that changes them (`git remote add`, `git config`, a branch that tracks a
-  remote) asks first. Reading or writing anywhere else asks
+  remote) asks first. The same two stay read-only in a git directory you approve
+  elsewhere: a write approval for a `.git` folder (or a bare repository, or a folder
+  with a `.git` in it) does not cover its `config` and `hooks`, unless you approve
+  exactly that path. Hooks or configuration that do not exist yet are not protected,
+  and repositories nested deeper in an approved folder are not looked for.
+  Reading or writing anywhere else asks
   you, path by path; approving a directory covers what is below it. Approvals last
   until `/clear`, a new session or a restart. Readable without asking: the OS
   runtime, installed software (on macOS also `/Library/Developer`, `/opt/homebrew`,
-  `/usr/local`), `~/.codex`, `~/.rustup` and `~/.cargo`. Hidden inside those: cargo's
+  `/usr/local`), `~/.codex`, `~/.rustup`, `~/.cargo` and git's own configuration
+  (below). Hidden inside those: cargo's
   `credentials` files, and in `~/.codex` the files `auth.json`, `.env`,
   `.credentials.json`, `history.jsonl` and the saved sessions. Tokens written into
   `~/.cargo/config.toml` or `~/.codex/config.toml` are **not** hidden; cargo and Codex
@@ -62,6 +67,37 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
   reads) and `--enable allow_outside_writes` (reads and writes; upstream sandbox
   and approval behaviour) are off by default; a project's `.codex/config.toml`
   cannot set them. MCP servers, hooks and your own `!` commands are not confined.
+- **Git's configuration is readable, unless it holds a secret.** So that git has your
+  identity and cargo finds your ignore file, commands can read: `$GIT_CONFIG_GLOBAL` if
+  set, else `~/.gitconfig`; `$XDG_CONFIG_HOME/git/config` (default `~/.config/git/`) with
+  the `ignore` and `attributes` next to it; the files named by `core.excludesFile` and
+  `core.attributesFile`; and files pulled in with `[include] path = ...`, one level deep
+  (`includeIf` is not followed). Only regular files inside your home. Each configuration
+  file is checked once, at startup, and is **not** made readable if it has: an
+  `extraheader` key; a URL with a password or token in it (`https://user:secret@host`, or
+  a single userinfo of 20 characters or more); `helper = store` under `[credential]`; or
+  a key whose name contains `password`, `token` or `secret`. A file that is held back is
+  named in a startup warning together with the rule, never the value, and nothing it
+  points to is followed. Ignore and attributes files are not checked. Nothing here is
+  writable. `--enable allow_outside_reads` makes the check moot.
+- **One question about a git directory outside the launch directory.** Started in a
+  subfolder of a repository, or in a linked worktree or submodule (where `.git` is a file
+  pointing elsewhere), git cannot write the repository's git directory and every commit
+  would ask. The TUI asks once at startup, and again on `/clear` or `/new`, naming the
+  paths: yes (git may write the git directory, and commands may read the rest of the
+  repository), git directory only, or no. The answer is a session approval, shown in
+  `/approvals` and in later prompts as allowed earlier; `config` and `hooks` stay
+  read-only as above. A repository whose top folder holds your home is never offered for
+  reading. `codex exec` and `codex app-server` never ask and grant nothing.
+- **The approval prompt shows what is new.** The permissions a command runs with are
+  listed one per line under `Permissions:`, grouped into network, `read:`, `write:` and
+  `deny read:`, each with where it comes from: `NEW` (green, bold: asked for now and not
+  allowed yet), `this command only` (what goes with an approved network command: the
+  network, the ssh login files, cargo's caches), `allowed earlier this session`, or
+  `allowed by default` (dimmed). New entries come first. More than six already-allowed
+  entries in a group are folded into `… and N already allowed`; new and this-command
+  entries are always listed. This changes the display only. Clients that do not send
+  origins get the same block without tags.
 - **Commands have no network until you say so.** Model-driven commands run without
   network access, whatever the profile (or `--yolo`) says. A command Codex recognises as
   needing it (`curl`, `wget`, `ssh`, `gh`, `npx`, `npm`/`pnpm`/`yarn` install and similar,
@@ -78,6 +114,8 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
   `reset`, ...) is not asked about. Recognition is by name: a script that pushes or a
   program Codex does not know simply fails to connect, and the model has to ask. `codex exec`
   and other non-interactive clients cannot answer the push/pull question, so it is denied.
+  For push, fetch and pull the model has the `git_remote` tool instead, see "Git push and
+  fetch" below; the prompt for those commands from the shell says so.
   `--enable allow_outside_writes` lifts all of this.
 - **Approvals are per command and directory, and you can see them.** "Yes, and don't ask
   again" remembers a program and its subcommand in the directory it ran in: `ls` also
@@ -143,6 +181,73 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
   alone: joining them back into one string literal re-arms the scanner. The one
   redaction test whose fixtures were the original trigger was removed.
 
+## Git push and fetch
+
+Confined commands cannot reach your credential helper, the keychain, `~/.azure` or your
+ssh keys, so a `git push` from the shell to an HTTPS remote (Azure DevOps, GitHub) ends
+in a list of broad permission requests. While the confinement is active the model has a
+tool for this instead, `git_remote`, and Codex itself does the network half of git:
+
+- **The tool.** `git_remote` takes an operation (`fetch` or `push`), the name of a remote
+  that already exists in the repository, and a branch. A push sends one local branch
+  (`refs/heads/<branch>`), optionally under another name on the remote and optionally
+  with `--force-with-lease`; a fetch takes an optional branch and `prune`. There is no
+  plain force, no delete, no tags, no refspec and no extra flag, and names are held to
+  ASCII letters, digits and `._/-`. A `git pull` is a brokered fetch followed by
+  `git merge` or `git rebase` in the shell, which needs no network. Nothing else happens
+  after a transfer: no merge, no checkout.
+- **What you see.** The ordinary command prompt, with a reason line such as
+  `Push branch feature/x to origin  (https://dev.azure.com/org/Project/_git/Repo). Runs
+  outside the sandbox, with your git credentials.` and the exact git command or commands
+  below it. The URL is the one in the repository's configuration, without login or
+  password; a forced push says `force-with-lease`. No permissions are listed, because
+  none are asked for: no credential, token or extra access enters the sandbox, and the
+  model gets back only git's output (at most 16 KiB, credentials in URLs redacted) and the
+  exit code. A push asks every time and cannot be remembered, whatever the approval
+  settings; a fetch can be remembered for the session, for that repository, remote and
+  URL. Under an approval policy where nobody can be asked (`never`) the tool refuses.
+- **Where it runs.** In Codex, outside the sandbox, as you: your `git` from Codex's own
+  `PATH`, your environment without any `GIT_*` variable (plus `GIT_TERMINAL_PROMPT=0`,
+  `GIT_OPTIONAL_LOCKS=0`, `LC_ALL=C`), no terminal and no input, in the top of the
+  worktree, for at most ten minutes per command. Your global and system git configuration
+  apply, which is where the credential helper lives. If git has to sign in first, run
+  the same command once in your own terminal; prompts are off here.
+- **Hardening.** Every command starts with `-c core.hooksPath=/dev/null -c
+  core.fsmonitor=false -c gc.auto=0 -c maintenance.auto=false -c protocol.ext.allow=never
+  -c protocol.file.allow=never -c submodule.recurse=false -c fetch.recurseSubmodules=false
+  -c push.recurseSubmodules=no -c advice.detachedHead=false -c color.ui=false` and
+  `--git-dir=<the repository that was checked>`, so no hook of the repository runs and
+  git cannot pick another repository. The git directory must be in the launch directory
+  or one you approved for writing. Only `https://`, `ssh://` and `user@host:path` remotes
+  are used.
+- **When it refuses.** The repository's own configuration (`.git/config`, and
+  `config.worktree`) is the one input you did not write, so the tool refuses when it has
+  a key that makes git run a program or send the connection elsewhere: `core.sshCommand`,
+  `core.gitProxy`, `core.askPass`, `core.hooksPath`, `core.alternateRefsCommand`,
+  `core.fsmonitor` other than false; anything under `credential`, `url` (`insteadOf`,
+  `pushInsteadOf`), `include`, `includeIf`, `protocol`, `filter`, `ssh`, `alias`, `hook`
+  or `bundle`; under `http` everything except `postBuffer`, `version`, `lowSpeedLimit`,
+  `lowSpeedTime`, `maxRequests`, `minSessions` and `sslVerify = true` (so proxies, extra
+  headers, `sslVerify = false`, cookie files and certificate overrides refuse);
+  `remote.*.uploadpack`, `receivepack`, `proxy`, `proxyAuthMethod`, `vcs`, `lfsurl` and
+  `lfspushurl`; `gpg.*program` and `gpg.*command`; `fetch.bundleURI` and
+  `transfer.bundleURI`; and under `lfs` everything except `repositoryformatversion`,
+  `access`, `locksverify`, `fetchinclude`, `fetchexclude`, `allowincompletepush` and
+  `skipdownloaderrors`. A configuration file git would not parse, a bare repository, a
+  remote with several URLs, and for a push a missing local branch or an
+  `objects/info/alternates` file refuse as well. The message names the keys, never their
+  values. Remove them, or use a normal `git push` in the shell, which still works and
+  asks as before.
+- **Git LFS.** With hooks off the LFS `pre-push` hook does not run, so when the
+  repository uses LFS (an `lfs` folder in the git directory, or `filter=lfs` in the top
+  `.gitattributes`) the tool runs `git lfs push <remote> refs/heads/<branch>` before the
+  push and stops if that fails, and `git lfs fetch <remote>` after a fetch, where a
+  failure is reported but does not fail the fetch. Both are shown in the prompt. Without
+  `git lfs` installed a push is refused and a fetch says so. A `.lfsconfig` (in the
+  worktree, the index or `HEAD`) that sets anything but the `lfs` keys allowed above,
+  such as `lfs.url`, also refuses the push and skips the LFS half of a fetch: that file is
+  part of the working tree and could send the objects to another server.
+
 ## Build
 
 System packages (Ubuntu / Debian names):
@@ -181,42 +286,36 @@ cargo build --release --offline --config ../../cargo-vendor.toml -p codex-cli --
 
 ## Configure your endpoints
 
-**Required before the first start:** create `~/.codex/boa-config.json`. Without it Codex
-fails at startup. Copy the example and edit it:
+**Required before the first start:** at least one server in `~/.codex/config.toml`
+(`$CODEX_HOME/config.toml` if that is set). Without one Codex stops and prints what to add.
+`config.example.toml` has this:
 
-```bash
-mkdir -p ~/.codex
-cp boa-config.example.json ~/.codex/boa-config.json
+```toml
+local_endpoints = ["spark", "remote"]   # optional: which to offer, and in what order
+# oss_provider = "spark"                # optional: always use this one, no picker
+
+[model_providers.spark]
+name = "spark (vLLM)"
+base_url = "http://192.168.1.143:8000/v1"
+
+[model_providers.remote]
+name = "remote (vLLM)"
+base_url = "https://remote.server.name/vllm/v1"
+env_key = "REMOTE_TOKEN"
 ```
 
-```json
-{
-  "endpoints": [
-    { "id": "remote", "name": "remote (vLLM)", "base_url": "https://remote.server.name/vllm/v1" },
-    { "id": "spark",  "name": "spark (vLLM)",  "base_url": "http://192.168.1.143:8000/v1" }
-  ]
-}
-```
+Top-level keys such as `local_endpoints` must come before the first `[...]` line.
 
 | Field | Meaning |
 |---|---|
-| `id` | Provider id (used by `--local-provider` and `oss_provider`) |
-| `name` | Label shown in the picker |
-| `base_url` | OpenAI-compatible base URL, including `/v1` |
-| `env_key` | Optional: name of an environment variable holding a bearer token |
+| `<id>` in `[model_providers.<id>]` | Provider id (used by `--local-provider`, `oss_provider` and `local_endpoints`) |
+| `name` | Label shown in the picker (required) |
+| `base_url` | OpenAI-compatible base URL, including `/v1` (required: there is no default server) |
+| `env_key` | Optional: name of an environment variable holding a bearer token. Commands run by the model do not get this variable. |
 
-The file lives in `$CODEX_HOME` if that is set, otherwise `~/.codex`. Without it Codex
-exits with a message saying where to create it (the one alternative is described under
-"Custom providers in `config.toml`").
-
-The server must implement the **Responses API** (`POST /v1/responses`); vLLM does.
-
-Optional settings in `~/.codex/config.toml`:
-
-```toml
-local_endpoints = ["spark", "remote"]   # which endpoints to probe, in display order
-oss_provider = "spark"                  # always use this one, no picker
-```
+Without `local_endpoints` every provider with a `base_url` is offered, sorted by id. A
+project's own `.codex/config.toml` cannot define providers. The server must implement the
+**Responses API** (`POST /v1/responses`); vLLM does.
 
 `codex --local-provider <id>` also skips the picker. `codex exec` (non-interactive)
 uses the first endpoint that is serving a model.
@@ -225,25 +324,10 @@ In the picker: arrow keys (or `j`/`k`, or `1`-`9`) and Enter to choose, `r` to p
 again, Esc or `q` to quit.
 Endpoints that are down are listed but cannot be selected.
 
-## Custom providers in `config.toml`
+Earlier versions listed endpoints in `boa-config.json`. That file is no longer read; if it
+is there and no provider is configured, the startup message shows it converted to TOML.
 
-User-defined providers still work. The TUI and `codex exec` can run without
-`boa-config.json` only if `config.toml` both defines the provider and names it in
-`local_endpoints` or `oss_provider`; a `[model_providers.<id>]` block alone is not enough:
-
-```toml
-oss_provider = "box"
-
-[model_providers.box]
-name = "Box (vLLM)"          # required, and must not be one of the reserved names below
-base_url = "http://192.168.1.143:8000/v1"   # required: there is no default server
-env_key = "VLLM_API_KEY"
-```
-
-With neither `boa-config.json` nor a `[model_providers.<id>]` block selected by
-`model_provider` there is no provider, and nothing runs: anything that loads a configuration — the TUI, `codex exec`,
-`codex app-server`, `codex mcp`, `codex plugin …`, `codex debug …`,
-`codex migrate-*` — fails at load and prints the path to create.
+## Provider rules
 
 The rules that come with deleting upstream's built-in providers:
 
@@ -254,7 +338,7 @@ The rules that come with deleting upstream's built-in providers:
   the provider **display name**, so a block named `OpenAI`, `Amazon Bedrock`,
   `Amazon Bedrock Runtime` or `Google Cloud Vertex AI` was one config block away from
   `api.openai.com`, AWS SigV4 or Vertex. Those four names are still rejected in
-  `[model_providers.<id>].name` and as a `boa-config.json` endpoint name, and they stay
+  `[model_providers.<id>].name`, and they stay
   rejected now that the Bedrock and Vertex stacks are deleted, so an old config cannot
   start looking like a working provider.
 - The Amazon Bedrock and Vertex AI stacks are deleted: no `gcloud`, no

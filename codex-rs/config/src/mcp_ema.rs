@@ -202,7 +202,6 @@ impl McpEnterpriseManagedAuthConfig {
                     source,
                     ConfigLayerSource::Mdm { .. }
                         | ConfigLayerSource::System { .. }
-                        | ConfigLayerSource::EnterpriseManaged { .. }
                         | ConfigLayerSource::LegacyManagedConfigTomlFromFile { .. }
                         | ConfigLayerSource::LegacyManagedConfigTomlFromMdm
                 )

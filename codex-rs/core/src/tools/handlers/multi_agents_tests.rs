@@ -762,6 +762,7 @@ service_tier = "turbo"
 
     let role_name = "tiered-role".to_string();
     let mut config = (*turn.config).clone();
+    config.model_catalog = Some(service_tier_test_catalog());
     config.service_tier = Some(ServiceTier::Fast.request_value().to_string());
     config.agent_roles.insert(
         role_name.clone(),
@@ -827,6 +828,7 @@ async fn spawn_agent_full_history_fork_inherits_root_service_tier() {
         .with_model("gpt-5.5".to_string(), &session.services.models_manager)
         .await;
     let mut config = (*turn.config).clone();
+    config.model_catalog = Some(service_tier_test_catalog());
     config.service_tier = Some(ServiceTier::Fast.request_value().to_string());
     turn.config = Arc::new(config);
     let manager = thread_manager();
@@ -884,6 +886,7 @@ async fn multi_agent_v2_full_history_fork_inherits_root_service_tier() {
         .with_model("gpt-5.5".to_string(), &session.services.models_manager)
         .await;
     let mut config = (*turn.config).clone();
+    config.model_catalog = Some(service_tier_test_catalog());
     config.service_tier = Some(ServiceTier::Fast.request_value().to_string());
     config
         .features

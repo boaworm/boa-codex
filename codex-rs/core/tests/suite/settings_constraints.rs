@@ -1,5 +1,4 @@
 use anyhow::Result;
-use codex_config::test_support::CloudConfigBundleFixture;
 use codex_core::CodexThread;
 use codex_core::TurnInputRequest;
 use codex_core::TurnInputSubmission;
@@ -140,11 +139,7 @@ async fn protected_model_startup_preserves_legacy_permission_behavior() -> Resul
         let case = format!("{profile:?}");
         let result = test_codex()
             .with_model(PROTECTED_MODEL)
-            .with_cloud_config_bundle(
-                CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                    "[auto_review]\nrequired_on_models = [\"gpt-5.2\"]\n",
-                ),
-            )
+            .with_managed_requirements("[auto_review]\nrequired_on_models = [\"gpt-5.2\"]\n")
             .with_config(move |config| {
                 config.workspace_roots = vec![config.cwd.clone()];
                 config
@@ -325,11 +320,7 @@ async fn protected_model_settings_use_the_proposed_permissions(
     });
     let test = test_codex()
         .with_model(INITIAL_MODEL)
-        .with_cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                "[auto_review]\nrequired_on_models = [\"gpt-5.2\"]\n",
-            ),
-        )
+        .with_managed_requirements("[auto_review]\nrequired_on_models = [\"gpt-5.2\"]\n")
         .with_config(move |config| {
             config.model_catalog = Some(ModelsResponse {
                 models: vec![model_info_from_slug(INITIAL_MODEL), protected],

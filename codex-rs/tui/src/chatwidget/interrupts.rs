@@ -204,6 +204,7 @@ mod tests {
             network_approval_context: None,
             proposed_execpolicy_amendment: None,
             proposed_network_policy_amendments: None,
+            permission_origins: None,
             additional_permissions: None,
             available_decisions: None,
         }

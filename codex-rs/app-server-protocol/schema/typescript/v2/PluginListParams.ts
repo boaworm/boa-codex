@@ -11,11 +11,11 @@ export type PluginListParams = {
  */
 cwds?: Array<AbsolutePathBuf> | null,
 /**
- * Optional marketplace kind filter. When omitted, only local marketplaces are queried, plus
- * the default remote catalog when enabled by feature flag.
+ * Optional marketplace kind filter. When omitted, local marketplaces are queried. Only the
+ * `local` kind returns marketplaces; the other kinds are accepted and return nothing.
  */
 marketplaceKinds?: Array<PluginListMarketplaceKind> | null,
 /**
- * Whether the client requests a fresh remote plugin catalog fetch.
+ * Whether the client requests a refresh of the installed plugin cache before listing.
  */
 forceRefetch?: boolean, };

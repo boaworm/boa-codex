@@ -1,5 +1,4 @@
 use anyhow::Ok;
-use codex_config::test_support::CloudConfigBundleFixture;
 use codex_features::Feature;
 use codex_protocol::protocol::DeprecationNoticeEvent;
 use codex_protocol::protocol::EventMsg;
@@ -155,11 +154,7 @@ unified_exec_zsh_fork = true
             )
             .expect("write legacy configuration");
         })
-        .with_cloud_config_bundle(
-            CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                "[features]\nshell_zsh_fork = true\nunified_exec_zsh_fork = true\n",
-            ),
-        );
+        .with_managed_requirements("[features]\nshell_zsh_fork = true\nunified_exec_zsh_fork = true\n");
     let test = builder.build_with_auto_env(&server).await?;
 
     for feature in ["shell_zsh_fork", "unified_exec_zsh_fork"] {

@@ -16,7 +16,7 @@ use crate::tools::context::ToolCallSource;
 use crate::tools::context::ToolInvocation;
 use crate::tools::context::ToolPayload;
 use codex_config::ScopedSkillsConfig;
-use codex_config::test_support::CloudConfigBundleFixture;
+use codex_config::test_support::loader_overrides_with_system_requirements;
 use codex_exec_server::ExecServerError;
 use codex_exec_server::RemoteEnvironmentOptions;
 use codex_execpolicy::Decision;
@@ -64,7 +64,8 @@ async fn prepare_child_retains_loaded_exec_policy_requirements_after_mcp_refresh
     let builder =
         || ConfigBuilder::without_managed_config_for_tests().codex_home(home.path().to_path_buf());
     let mut config = builder()
-        .cloud_config_bundle(CloudConfigBundleFixture::loader_with_enterprise_requirement(
+        .loader_overrides(loader_overrides_with_system_requirements(
+            home.path(),
             "[[rules.prefix_rules]]\npattern = [{ token = 'managed-command' }]\ndecision = 'forbidden'",
         ))
         .build()

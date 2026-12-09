@@ -7,7 +7,6 @@ use super::fingerprint::record_origins;
 use super::fingerprint::version_for_toml;
 use super::key_aliases::normalize_key_aliases;
 use super::merge::merge_toml_values;
-use crate::CloudConfigBundleLoader;
 use crate::ConfigLayer;
 use crate::ConfigLayerMetadata;
 use crate::ConfigLayerSource;
@@ -29,7 +28,6 @@ use toml::Value as TomlValue;
 pub struct ConfigLoadOptions {
     pub loader_overrides: LoaderOverrides,
     pub strict_config: bool,
-    pub cloud_config_bundle: CloudConfigBundleLoader,
 }
 
 impl From<LoaderOverrides> for ConfigLoadOptions {
@@ -37,7 +35,6 @@ impl From<LoaderOverrides> for ConfigLoadOptions {
         Self {
             loader_overrides,
             strict_config: false,
-            cloud_config_bundle: CloudConfigBundleLoader::default(),
         }
     }
 }
@@ -228,7 +225,6 @@ impl ConfigLayerEntry {
             ConfigLayerSource::PackagedDefaults { .. } => None,
             ConfigLayerSource::Mdm { .. } => None,
             ConfigLayerSource::System { file } => file.parent(),
-            ConfigLayerSource::EnterpriseManaged { .. } => None,
             ConfigLayerSource::User { file, .. } => file.parent(),
             ConfigLayerSource::Project { dot_codex_folder } => Some(dot_codex_folder.clone()),
             ConfigLayerSource::SessionFlags => None,
@@ -252,12 +248,8 @@ impl ConfigLayerEntry {
 
 #[derive(Debug, Clone, Default)]
 pub struct ConfigLayerStack {
-    /// Runtime-only EMA authority; it does not change the configuration's contents.
-    cloud_config_binding: Option<crate::CloudConfigBundleBinding>,
     /// Runtime-only cancellation inherited by config snapshots and pending EMA startups.
     mcp_ema_cancellation: crate::McpEmaCancellation,
-    /// Identifies the service that supplied the loaded configuration, for comparison with the configured service.
-    applied_config_server: Option<std::sync::Arc<crate::ConfigServer>>,
     /// Cached TOML projection derived only from `requirements_toml`.
     /// Construction validates provider definitions and reports serialization errors,
     /// so `effective_config()` can replace complete entries without a fallible conversion.
@@ -268,8 +260,6 @@ pub struct ConfigLayerStack {
     layers: Vec<Arc<ConfigLayerEntry>>,
     /// Guardian's fallback layers apart from the retained user and session layers.
     guardian_config: Option<Arc<[GuardianFallbackLayer]>>,
-    /// Runtime source validity for the independently published Guardian snapshot.
-    guardian_binding: Option<crate::CloudConfigBundleBinding>,
 
     /// Constraints that must be enforced when deriving a [Config] from the
     /// layers.
@@ -296,13 +286,10 @@ pub struct ConfigLayerStack {
 impl PartialEq for ConfigLayerStack {
     fn eq(&self, other: &Self) -> bool {
         let Self {
-            cloud_config_binding: _,
             mcp_ema_cancellation: _,
-            applied_config_server,
             model_provider_requirements,
             layers,
             guardian_config,
-            guardian_binding: _,
             requirements,
             requirements_toml,
             ignore_user_and_project_exec_policy_rules,
@@ -310,8 +297,7 @@ impl PartialEq for ConfigLayerStack {
             is_projectless,
             project_trust,
         } = self;
-        applied_config_server == &other.applied_config_server
-            && model_provider_requirements == &other.model_provider_requirements
+        model_provider_requirements == &other.model_provider_requirements
             && guardian_config == &other.guardian_config
             && layers == &other.layers
             && requirements == &other.requirements
@@ -334,8 +320,7 @@ fn is_user_or_session_layer(source: &ConfigLayerSource) -> bool {
 fn is_managed_guardian_layer(source: &ConfigLayerSource) -> bool {
     matches!(
         source,
-        ConfigLayerSource::EnterpriseManaged { .. }
-            | ConfigLayerSource::LegacyManagedConfigTomlFromFile { .. }
+        ConfigLayerSource::LegacyManagedConfigTomlFromFile { .. }
             | ConfigLayerSource::LegacyManagedConfigTomlFromMdm
     )
 }
@@ -352,12 +337,9 @@ impl ConfigLayerStack {
             &requirements_toml,
         )?);
         let stack = Self {
-            cloud_config_binding: None,
             mcp_ema_cancellation: crate::McpEmaCancellation::default(),
-            applied_config_server: None,
             model_provider_requirements,
             guardian_config: None,
-            guardian_binding: None,
             layers: layers.into_iter().map(Arc::new).collect(),
             requirements,
             requirements_toml: Box::new(requirements_toml),
@@ -404,18 +386,6 @@ impl ConfigLayerStack {
         self.ignore_user_and_project_exec_policy_rules
     }
 
-    pub fn with_cloud_config_binding(
-        mut self,
-        binding: Option<crate::CloudConfigBundleBinding>,
-    ) -> Self {
-        self.cloud_config_binding = binding;
-        self
-    }
-
-    pub fn cloud_config_binding(&self) -> Option<&crate::CloudConfigBundleBinding> {
-        self.cloud_config_binding.as_ref()
-    }
-
     pub fn with_mcp_ema_cancellation(mut self, cancellation: crate::McpEmaCancellation) -> Self {
         self.mcp_ema_cancellation = cancellation;
         self
@@ -425,30 +395,7 @@ impl ConfigLayerStack {
         &self.mcp_ema_cancellation
     }
 
-    pub fn with_applied_config_server(
-        mut self,
-        service_config: Option<crate::ConfigServer>,
-    ) -> Self {
-        self.applied_config_server = service_config.map(std::sync::Arc::new);
-        self
-    }
-
-    pub fn applied_config_server(&self) -> Option<&crate::ConfigServer> {
-        self.applied_config_server.as_deref()
-    }
-
-    /// Require configuration from the configured service before starting a session.
-    pub fn ensure_config_server_applied(&self) -> std::io::Result<()> {
-        if self.requirements_toml.config_server.as_ref() != self.applied_config_server() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "Required managed configuration has not been loaded; authenticate and reload configuration before starting a session",
-            ));
-        }
-        Ok(())
-    }
-
-    /// Replaces only Guardian requirements, managed fallbacks, and source validity.
+    /// Replaces only Guardian requirements and managed fallbacks.
     pub fn apply_guardian_policy(&mut self, snapshot: &crate::GuardianPolicySnapshot) {
         copy_guardian_requirements(
             &mut self.requirements,
@@ -473,16 +420,6 @@ impl ConfigLayerStack {
         };
         fallbacks.extend_from_slice(&snapshot.managed_config);
         self.guardian_config = Some(fallbacks.into());
-        self.guardian_binding = snapshot.binding.clone();
-    }
-
-    /// Source of the Guardian publication, or the full startup load before its first publication.
-    pub fn guardian_policy_binding(&self) -> Option<&crate::CloudConfigBundleBinding> {
-        if self.guardian_config.is_some() {
-            self.guardian_binding.as_ref()
-        } else {
-            self.cloud_config_binding.as_ref()
-        }
     }
 
     /// Retains Guardian policy when a separate runtime refresh rebuilds the stack.
@@ -500,7 +437,6 @@ impl ConfigLayerStack {
                 .filter_map(GuardianFallbackLayer::project)
                 .collect()
         }));
-        self.guardian_binding = current.guardian_policy_binding().cloned();
     }
 
     /// Resolves policy text after merging refreshed and retained layers in precedence order.
@@ -658,12 +594,9 @@ impl ConfigLayerStack {
         }
         Ok(Self {
             layers,
-            cloud_config_binding: self.cloud_config_binding.clone(),
             mcp_ema_cancellation: self.mcp_ema_cancellation.clone(),
-            applied_config_server: self.applied_config_server.clone(),
             model_provider_requirements: self.model_provider_requirements.clone(),
             guardian_config: self.guardian_config.clone(),
-            guardian_binding: self.guardian_binding.clone(),
             requirements: self.requirements.clone(),
             requirements_toml: self.requirements_toml.clone(),
             ignore_user_and_project_exec_policy_rules: self
@@ -764,12 +697,9 @@ impl ConfigLayerStack {
         }
         Self {
             layers,
-            cloud_config_binding: self.cloud_config_binding.clone(),
             mcp_ema_cancellation: self.mcp_ema_cancellation.clone(),
-            applied_config_server: self.applied_config_server.clone(),
             model_provider_requirements: self.model_provider_requirements.clone(),
             guardian_config: self.guardian_config.clone(),
-            guardian_binding: self.guardian_binding.clone(),
             requirements: self.requirements.clone(),
             requirements_toml: self.requirements_toml.clone(),
             ignore_user_and_project_exec_policy_rules: self

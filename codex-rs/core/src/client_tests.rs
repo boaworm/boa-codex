@@ -1,6 +1,3 @@
-#[path = "client_runtime_auth_tests.rs"]
-mod runtime_auth_tests;
-
 use super::AuthRequestTelemetryContext;
 use super::ModelClient;
 use super::NonIncrementalReason;
@@ -12,19 +9,16 @@ use super::X_CODEX_PARENT_THREAD_ID_HEADER;
 use super::X_CODEX_TURN_METADATA_HEADER;
 use super::X_CODEX_WINDOW_ID_HEADER;
 use super::X_OPENAI_SUBAGENT_HEADER;
-use super::sampling_result_destination;
 use crate::AttestationContext;
 use crate::AttestationProvider;
 use crate::GenerateAttestationFuture;
 use crate::responses_metadata::CodexResponsesMetadata;
 use crate::test_support::TestCodexResponsesRequestKind;
 use crate::test_support::responses_metadata as test_responses_metadata;
-use base64::Engine;
 use codex_api::AgentIdentityTelemetry;
 use codex_api::ApiError;
 use codex_api::ResponseEvent;
 use codex_api::TransportError;
-use codex_features::RuntimeAuthMode;
 use codex_history::HistoryInitialization;
 use codex_http_client::HttpClientFactory;
 use codex_http_client::OutboundProxyPolicy;
@@ -73,10 +67,6 @@ use codex_rollout_trace::RawTraceEventPayload;
 use codex_rollout_trace::RolloutTrace;
 use codex_rollout_trace::TraceWriter;
 use codex_rollout_trace::replay_bundle;
-use codex_runtime_agent_instance::AgentHostAuthorization;
-use codex_runtime_agent_instance::RuntimeAuthManager;
-use codex_runtime_agent_instance::RuntimeRegistrationMetadata;
-use codex_runtime_agent_instance::RuntimeRole;
 use codex_thread_context_ids::ThreadContextIds;
 use codex_thread_context_ids_test_support::thread_context_ids;
 use codex_tools::JsonSchema;
@@ -152,138 +142,9 @@ fn test_model_provider() -> SharedModelProvider {
     test_model_client(SessionSource::Cli).state.provider.clone()
 }
 
-#[test_case::test_case(None; "credential_auth")]
-#[test_case::test_case(Some(RuntimeAuthMode::DualHeader); "dual_header")]
-#[test_case::test_case(Some(RuntimeAuthMode::AssertionOnly); "assertion_only")]
-#[tokio::test]
-async fn workspace_routed_http_rejects_redirects_without_a_routing_header(
-    runtime_mode: Option<RuntimeAuthMode>,
-) {
-    use codex_client::HttpTransport;
-    use codex_login::WorkspaceRouting;
-    use codex_login::WorkspaceRoutingRequest;
-    use codex_login::auth::WorkspaceRoutingResolver;
-
-    struct Routing(Option<&'static str>);
-    impl WorkspaceRoutingResolver for Routing {
-        fn resolve(
-            &self,
-            _request: WorkspaceRoutingRequest,
-        ) -> Pin<
-            Box<
-                dyn std::future::Future<Output = std::io::Result<Option<WorkspaceRouting>>>
-                    + Send
-                    + '_,
-            >,
-        > {
-            Box::pin(async move {
-                Ok(self.0.map(|override_value| WorkspaceRouting {
-                    chatgpt_account_id: "account_id".into(),
-                    backend_origin: "https://gov.chatgpt.com".into(),
-                    account_routing_override: override_value.into(),
-                }))
-            })
-        }
-    }
-
-    for routing_override in [Some("NO_CONSTRAINT"), Some("us_cr"), None] {
-        let origin = MockServer::start().await;
-        let destination = MockServer::start().await;
-        Mock::given(method("POST"))
-            .respond_with(
-                ResponseTemplate::new(/*status*/ 307)
-                    .insert_header("location", format!("{}/responses", destination.uri())),
-            )
-            .mount(&origin)
-            .await;
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(/*status*/ 200))
-            .mount(&destination)
-            .await;
-        let manager =
-            AuthManager::from_auth_for_testing(CodexAuth::create_dummy_chatgpt_auth_for_testing());
-        let resolver: Arc<dyn WorkspaceRoutingResolver> = Arc::new(Routing(routing_override));
-        manager.set_workspace_routing_resolver(Arc::downgrade(&resolver));
-        let registration = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/register"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "runtime_agent_instance_id": "runtime-a",
-                "agent_host_id": "host-a",
-                "actor": {"kind": "chatgpt", "user_id": "user-a", "account_id": "account_id"},
-            })))
-            .mount(&registration)
-            .await;
-        let runtime = Arc::new(RuntimeAuthManager::new(
-            manager.clone(),
-            AgentHostAuthorization::InstallationId {
-                installation_id: uuid::Uuid::nil(),
-            },
-            RuntimeRegistrationMetadata {
-                harness: None,
-                harness_version: None,
-                role: RuntimeRole::OrchestratorAndExecutor,
-            },
-            format!("{}/register", registration.uri()).parse().unwrap(),
-        ));
-        let mut client = test_model_client(SessionSource::Exec);
-        Arc::get_mut(&mut client.state).unwrap().provider =
-            codex_model_provider::ProviderAuthContext {
-                credentials: manager,
-                runtime_auth: runtime_mode.map(|mode| (runtime, mode)),
-            }
-            .model_provider(ModelProviderInfo::create_openai_provider(
-                /*base_url*/ None,
-            ));
-        let mut setup = client
-            .current_client_setup(super::ClientRouting::Workspace)
-            .await
-            .unwrap();
-        if routing_override.is_some() {
-            assert_eq!(
-                setup.api_provider.base_url,
-                "https://gov.chatgpt.com/backend-api/codex"
-            );
-        }
-        // Exercise the resolved route's redirect policy against loopback HTTP servers.
-        setup.api_provider.base_url = origin.uri();
-        let transport = setup.http_transport("/responses").unwrap();
-        let request = setup
-            .api_provider
-            .build_request(http::Method::POST, "/responses")
-            .with_json(&json!({"input": "workspace content"}));
-        let result = transport.execute(request).await;
-        let reject_redirects = routing_override.is_some();
-        if reject_redirects {
-            assert!(
-                matches!(
-                    result,
-                    Err(TransportError::Http {
-                        retry_after: None,
-                        status: http::StatusCode::TEMPORARY_REDIRECT,
-                        ..
-                    })
-                ),
-                "workspace redirect must be rejected: {routing_override:?}"
-            );
-        } else {
-            assert_eq!(result.unwrap().status, http::StatusCode::OK);
-        }
-        assert_eq!(
-            destination.received_requests().await.unwrap().len(),
-            usize::from(!reject_redirects)
-        );
-    }
-}
-
 #[derive(Debug)]
 enum SetupRefresh {
     Command(PathBuf),
-    ChatGpt {
-        home: PathBuf,
-        token: String,
-        workspace: String,
-    },
 }
 
 #[derive(Debug)]
@@ -323,16 +184,6 @@ impl ModelProvider for SetupRefreshProvider {
                         .refresh_token_from_authority()
                         .await
                         .expect("refresh command token");
-                }
-                SetupRefresh::ChatGpt {
-                    home,
-                    token,
-                    workspace,
-                } => {
-                    codex_login::auth::login_with_chatgpt_auth_tokens(
-                        home, token, workspace, /*chatgpt_plan_type*/ None,
-                    )?;
-                    manager.reload().await;
                 }
             }
             self.inner.api_provider().await
@@ -400,98 +251,6 @@ async fn client_setup_accepts_command_credential_refresh() {
             ),
         );
         assert_ne!(setup.auth_owner, client.auth_owner());
-    }
-}
-
-#[tokio::test]
-async fn client_setup_rebuilds_chatgpt_refresh_but_rejects_account_switches() {
-    for (user, workspace, expected_calls) in [
-        ("user-a", "workspace-a", 2),
-        ("user-b", "workspace-a", 1),
-        ("user-a", "workspace-b", 1),
-    ] {
-        let token = |user: &str, revision: &str| {
-            let claims =
-                json!({"jti": revision, "https://api.openai.com/auth": {"chatgpt_user_id": user}});
-            let payload =
-                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string());
-            format!("header.{payload}.signature")
-        };
-        let home = TempDir::new().unwrap();
-        let initial = CodexAuth::from_external_chatgpt_tokens(
-            &token("user-a", "initial"),
-            "workspace-a",
-            /*chatgpt_plan_type*/ None,
-        )
-        .unwrap();
-        let manager =
-            AuthManager::from_auth_for_testing_with_home(initial, home.path().to_path_buf());
-        let refreshed_token = token(user, "refreshed");
-        let mut info = test_model_provider().info().clone();
-        info.requires_openai_auth = true;
-        let provider = Arc::new(SetupRefreshProvider {
-            inner: create_model_provider(info, Some(manager.clone())),
-            refresh: SetupRefresh::ChatGpt {
-                home: home.path().to_path_buf(),
-                token: refreshed_token.clone(),
-                workspace: workspace.into(),
-            },
-            setup_calls: AtomicUsize::new(/*v*/ 0),
-        });
-        let mut client = test_model_client(SessionSource::Exec);
-        Arc::get_mut(&mut client.state).unwrap().provider = provider.clone();
-        let result = client
-            .current_client_setup(super::ClientRouting::ConfiguredProvider)
-            .await;
-        if expected_calls == 2 {
-            let mut setup = result.unwrap();
-            let mut headers = http::HeaderMap::new();
-            setup.api_auth.add_auth_headers(&mut headers).unwrap();
-            assert_eq!(
-                headers.get(http::header::AUTHORIZATION).unwrap(),
-                &format!("Bearer {refreshed_token}")
-            );
-            let empty = http::HeaderMap::new();
-            // A configured provider using the same ChatGPT credentials cannot receive results.
-            assert_eq!(
-                sampling_result_destination(&setup, /*include_internal*/ true, &empty),
-                None
-            );
-            setup.api_provider.base_url = codex_model_provider_info::CHATGPT_CODEX_BASE_URL.into();
-            for (internal, response_headers, owner) in [
-                (true, &empty, setup.auth_owner.clone()),
-                (false, &empty, None),
-                (true, &headers, None),
-            ] {
-                assert_eq!(
-                    sampling_result_destination(&setup, internal, response_headers)
-                        .map(|destination| destination.owner),
-                    owner
-                );
-            }
-            setup.api_provider.headers.insert(
-                "openai-organization",
-                http::HeaderValue::from_static("another-organization"),
-            );
-            assert_eq!(
-                sampling_result_destination(&setup, /*include_internal*/ true, &empty),
-                None,
-            );
-            assert_eq!(setup.auth.unwrap().get_token().unwrap(), refreshed_token);
-            assert_eq!(
-                (setup.auth_revision, setup.auth_owner),
-                (
-                    Some(*manager.auth_change_receiver().borrow()),
-                    Some(manager.auth_owner())
-                )
-            );
-        } else {
-            assert_eq!(
-                result.err().expect("account switch must fail").to_string(),
-                "account changed while preparing model request"
-            );
-        }
-        assert_eq!(provider.setup_calls.load(Ordering::SeqCst), expected_calls);
     }
 }
 

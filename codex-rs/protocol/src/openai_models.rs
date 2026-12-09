@@ -33,7 +33,6 @@ use crate::config_types::ServiceTier;
 use crate::config_types::Verbosity;
 use crate::protocol::MultiAgentVersion;
 
-mod access_programs;
 mod incremental_tools;
 pub use incremental_tools::IncrementalToolMessages;
 #[path = "openai_models/memento_v2.rs"]
@@ -57,9 +56,6 @@ mod guardian_v2;
 #[path = "openai_models/reasoning_effort.rs"]
 mod reasoning_effort;
 
-pub use access_programs::DaybreakAvailability;
-pub use access_programs::ModelAccessPrograms;
-pub use access_programs::SavedDaybreakChoice;
 pub use guardian_v2::AsyncClassifierMode;
 pub use guardian_v2::GuardianV2ModelConfig;
 pub use guardian_v2::GuardianV2TranscriptModelConfig;
@@ -275,9 +271,6 @@ pub struct ModelPreset {
     /// Catalog default service tier id for this model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_service_tier: Option<String>,
-    /// Caller-specific explicit access programs, when discovery resolved them.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub available_access_programs: Option<ModelAccessPrograms>,
     /// Whether this is the default model for new users.
     pub is_default: bool,
     /// recommended upgrade model
@@ -444,8 +437,6 @@ pub struct ModelInfo {
     pub service_tiers: Vec<ModelServiceTier>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_service_tier: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub available_access_programs: Option<ModelAccessPrograms>,
     pub availability_nux: Option<ModelAvailabilityNux>,
     pub upgrade: Option<ModelInfoUpgrade>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1107,7 +1098,6 @@ impl From<ModelInfo> for ModelPreset {
             additional_speed_tiers: info.additional_speed_tiers,
             service_tiers: info.service_tiers,
             default_service_tier: info.default_service_tier,
-            available_access_programs: info.available_access_programs,
             is_default: false, // default is the highest priority available model
             upgrade: info.upgrade.as_ref().map(|upgrade| ModelUpgrade {
                 id: upgrade.model.clone(),
@@ -1219,7 +1209,6 @@ mod tests {
             additional_speed_tiers: Vec::new(),
             service_tiers: Vec::new(),
             default_service_tier: None,
-            available_access_programs: None,
             availability_nux: None,
             upgrade: None,
             model_messages: spec,
@@ -2224,80 +2213,17 @@ mod tests {
     }
 
     #[test]
-    fn model_access_programs_preserve_explicit_selection_availability() {
-        use crate::turn_input::CyberAccessProgram;
+    fn model_info_ignores_removed_access_program_metadata() {
+        let expected = test_model(/*spec*/ None);
+        let mut value = serde_json::to_value(&expected).unwrap();
+        value["available_access_programs"] = serde_json::json!({
+            "cyber": ["standard", "daybreak_blue"],
+            "daybreak_availability": "available",
+        });
 
-        for (metadata, expected) in [
-            (None, None),
-            (Some(serde_json::Value::Null), None),
-            (
-                Some(serde_json::json!({ "cyber": [] })),
-                Some(ModelAccessPrograms {
-                    cyber: vec![],
-                    daybreak_availability: Default::default(),
-                }),
-            ),
-            (
-                Some(serde_json::json!({
-                    "cyber": ["standard", "daybreak_blue", "future_program", "daybreak_red"]
-                })),
-                Some(ModelAccessPrograms {
-                    daybreak_availability: Default::default(),
-                    cyber: vec![
-                        CyberAccessProgram::Standard,
-                        CyberAccessProgram::DaybreakBlue,
-                        CyberAccessProgram::DaybreakRed,
-                    ],
-                }),
-            ),
-        ]
-        .into_iter()
-        .chain(
-            [
-                (
-                    serde_json::json!("available"),
-                    DaybreakAvailability::Available,
-                ),
-                (
-                    serde_json::json!("enrollment_required"),
-                    DaybreakAvailability::EnrollmentRequired,
-                ),
-                (
-                    serde_json::json!("unavailable_for_model"),
-                    DaybreakAvailability::UnavailableForModel,
-                ),
-                (serde_json::json!("default"), DaybreakAvailability::Default),
-                (
-                    serde_json::json!("future_status"),
-                    DaybreakAvailability::Default,
-                ),
-            ]
-            .into_iter()
-            .map(|(availability, expected_availability)| {
-                (
-                    Some(serde_json::json!({
-                        "cyber": ["standard", "daybreak_blue", "future_program", "daybreak_red"],
-                        "daybreak_availability": availability,
-                    })),
-                    Some(ModelAccessPrograms {
-                        cyber: vec![
-                            CyberAccessProgram::Standard,
-                            CyberAccessProgram::DaybreakBlue,
-                            CyberAccessProgram::DaybreakRed,
-                        ],
-                        daybreak_availability: expected_availability,
-                    }),
-                )
-            }),
-        ) {
-            let mut value = serde_json::to_value(test_model(/*spec*/ None)).unwrap();
-            if let Some(metadata) = metadata {
-                value["available_access_programs"] = metadata;
-            }
-            let model: ModelInfo = serde_json::from_value(value).unwrap();
-            assert_eq!(model.available_access_programs, expected);
-            assert_eq!(ModelPreset::from(model).available_access_programs, expected);
-        }
+        let model: ModelInfo = serde_json::from_value(value).unwrap();
+
+        assert_eq!(model, expected);
     }
 
     #[test]

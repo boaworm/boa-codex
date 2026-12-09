@@ -1,6 +1,6 @@
 # `codex-config` loader
 
-This module is the canonical place to **load and describe Codex configuration layers** (user config, CLI/session overrides, cloud-managed config, managed config, and MDM-managed preferences) and to produce:
+This module is the canonical place to **load and describe Codex configuration layers** (user config, CLI/session overrides, managed config, and MDM-managed preferences) and to produce:
 
 - An **effective merged** TOML config.
 - **Per-key origins** metadata (which layer “wins” for a given key).
@@ -31,8 +31,7 @@ Precedence is **top overrides bottom**:
 4. `Project` config (`.codex/config.toml`)
 5. `User` profile config, when present
 6. `User` config (`config.toml`)
-7. `EnterpriseManaged` cloud-managed config bundle layers
-8. `System` config (`/etc/codex/config.toml` or the Windows system config path)
+7. `System` config (`/etc/codex/config.toml` or the Windows system config path)
 
 `ConfigLayerStack` stores layers in the opposite order internally: lowest
 precedence first, highest precedence last, so later layers override earlier
@@ -43,7 +42,7 @@ Project-root discovery and project trust use the applicable non-project layers,
 including legacy managed-file and MDM config at their normal precedence. The
 managed layers remain above project and session layers in the final stack.
 Executor-local reads use their own system, base-user, and legacy managed sources;
-they do not include cloud config, selected profiles, or session flags.
+they do not include selected profiles or session flags.
 
 Layers with a `disabled_reason` are still surfaced for UI, but are ignored when
 computing the effective config and origins metadata. This is what

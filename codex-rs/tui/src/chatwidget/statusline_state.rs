@@ -16,7 +16,6 @@ use codex_protocol::models::PermissionProfile;
 use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::permissions::NetworkSandboxPolicy;
 use codex_protocol::protocol::AskForApproval;
-use codex_protocol::turn_input::CyberAccessProgram;
 use serde::Serialize;
 use strum_macros::Display;
 
@@ -119,9 +118,6 @@ pub(super) enum StatuslineStateRunState {
     ts(export_to = "statusline.d.ts", rename = "Model", optional_fields)
 )]
 struct StatuslineStateModel {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(inline))]
-    access_program: Option<CyberAccessProgram>,
     display_name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     id: Option<String>,
@@ -273,14 +269,6 @@ impl ChatWidget {
             state: self.status_line_run_state(),
         };
         let model = StatuslineStateModel {
-            access_program: crate::daybreak::program_for_turn(
-                &self.model_catalog.models,
-                selected_model,
-                self.daybreak_account_eligible(),
-                self.daybreak_enabled && !self.side_conversation_active(),
-            )
-            .ok()
-            .flatten(),
             display_name: self.model_display_name().to_owned(),
             id: (!selected_model.is_empty()).then(|| selected_model.to_owned()),
             provider: self.config.model_provider_id.clone(),

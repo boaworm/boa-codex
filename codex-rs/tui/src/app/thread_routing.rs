@@ -379,6 +379,7 @@ impl App {
                         )
                     }),
                     network_approval_context,
+                    permission_origins: params.permission_origins.clone(),
                     additional_permissions,
                     cwd: params.cwd.as_ref().map(|cwd| cwd.as_str().to_string()),
                 };
@@ -438,19 +439,6 @@ impl App {
                                 message: message.clone(),
                             }),
                         )),
-                        codex_app_server_protocol::McpServerElicitationRequest::UserVerification {
-                            title, description, ..
-                        } => Some(ThreadInteractiveRequest::UserVerification {
-                            thread_id,
-                            request: crate::bottom_pane::user_verification::UserVerificationRequest {
-                                thread_label,
-                                server_name: params.server_name.clone(),
-                                environment_id: params.environment_id.clone(),
-                                request_id: request_id.clone(),
-                                title: title.clone(),
-                                description: description.clone(),
-                            },
-                        }),
                         codex_app_server_protocol::McpServerElicitationRequest::OpenAiForm {
                             ..
                         }
@@ -485,6 +473,7 @@ impl App {
                         call_id: params.item_id.clone(),
                         environment_id: params.environment_id.clone(),
                         reason: params.reason.clone(),
+                        permission_origins: params.permission_origins.clone(),
                         permissions,
                     }),
                 ))
@@ -508,10 +497,6 @@ impl App {
                 if self.startup_protected_input_boundary && !self.chat_widget.has_active_modal() {
                     self.startup_pending_protected_request = true;
                 }
-            }
-            ThreadInteractiveRequest::UserVerification { thread_id, request } => {
-                self.chat_widget
-                    .push_user_verification_request(thread_id, request);
             }
             ThreadInteractiveRequest::McpServerElicitation(request) => {
                 self.chat_widget
@@ -1347,7 +1332,6 @@ impl App {
         session.thread_id = thread_id;
         // The primary session supplies defaults. The new thread supplies its own fork parent.
         session.set_fork_parent(notification.thread.forked_from_id.as_deref());
-        session.daybreak_enabled = notification.thread.daybreak_enabled.unwrap_or(false);
         session.windows_sandbox_host = crate::windows_sandbox::host_from_environments(
             notification.thread.environments.as_deref(),
         );
@@ -1971,7 +1955,6 @@ impl App {
         };
 
         match &params.request {
-            codex_app_server_protocol::McpServerElicitationRequest::UserVerification { .. } => true,
             codex_app_server_protocol::McpServerElicitationRequest::Form { .. } => true,
             codex_app_server_protocol::McpServerElicitationRequest::OpenAiForm { .. }
             | codex_app_server_protocol::McpServerElicitationRequest::OpenAiElicitationForm {

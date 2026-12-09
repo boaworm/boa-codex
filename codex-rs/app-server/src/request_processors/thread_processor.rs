@@ -54,7 +54,6 @@ use codex_protocol::mcp::ClientMcpExtensions;
 use codex_protocol::mcp::plain_output_text;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_thread_store::LocalHistoryAccount;
-use codex_thread_store::PendingDaybreakPreference;
 use codex_thread_store::PersistContext;
 use codex_thread_store::StoredThreadSearchResult;
 use codex_thread_store::ThreadSearchObserver;
@@ -1339,8 +1338,6 @@ impl ThreadRequestProcessor {
             session_start_source,
             thread_source,
             project_id,
-            daybreak_enabled,
-            daybreak_program_propagation_enrolled,
             environments,
         } = params;
         if matches!(
@@ -1419,8 +1416,6 @@ impl ThreadRequestProcessor {
                 session_start_source,
                 thread_source.map(Into::into),
                 project_id,
-                daybreak_enabled,
-                daybreak_program_propagation_enrolled,
                 environment_requests,
                 service_name,
                 allow_provider_model_fallback,
@@ -1502,8 +1497,6 @@ impl ThreadRequestProcessor {
         session_start_source: Option<codex_app_server_protocol::ThreadStartSource>,
         thread_source: Option<codex_protocol::protocol::ThreadSource>,
         project_id: Option<String>,
-        daybreak_enabled: Option<bool>,
-        daybreak_program_propagation_enrolled: Option<bool>,
         environment_requests: Option<Vec<TurnEnvironmentRequest>>,
         service_name: Option<String>,
         allow_provider_model_fallback: bool,
@@ -1517,11 +1510,6 @@ impl ThreadRequestProcessor {
             .load_with_overrides(config_overrides.clone(), typesafe_overrides.clone())
             .await
             .map_err(|err| config_load_error(&err))?;
-        if config.ephemeral && daybreak_enabled.is_some() {
-            return Err(invalid_request(
-                "daybreakEnabled is not supported for ephemeral threads",
-            ));
-        }
         // Project-local config can launch host processes, so only the effective
         // permissions after managed constraints can imply project trust.
         let effective_permission_profile = config.permissions.effective_permission_profile();
@@ -1651,7 +1639,6 @@ impl ThreadRequestProcessor {
                 thread_store.as_ref(),
                 StoreThreadMetadataPatch {
                     project_id: project_id.clone().map(Some),
-                    daybreak_enabled,
                     ..Default::default()
                 },
                 "thread/start",
@@ -1685,8 +1672,6 @@ impl ThreadRequestProcessor {
                 parent_trace: request_trace,
                 environments: Some(environment_requests),
                 thread_extension_init,
-                prevent_daybreak_program_propagation_enrollment:
-                    daybreak_program_propagation_enrolled == Some(false),
                 client_mcp_extensions,
                 ..start_options
             })
@@ -1739,7 +1724,6 @@ impl ThreadRequestProcessor {
             .await;
         let mut thread = build_thread_from_loaded_snapshot(&thread, &config_snapshot)?;
         thread.project_id = project_id.clone();
-        thread.daybreak_enabled = daybreak_enabled;
 
         // Auto-attach a thread listener when starting a thread.
         log_listener_attach_result(
@@ -2093,7 +2077,6 @@ impl ThreadRequestProcessor {
             thread_id,
             project_id,
             git_info,
-            daybreak_enabled,
         } = params;
         let thread_uuid = ThreadId::from_string(&thread_id)
             .map_err(|err| invalid_request(format!("invalid thread id: {err}")))?;
@@ -2116,7 +2099,7 @@ impl ThreadRequestProcessor {
             }
         }
 
-        if git_info.is_none() && project_id.is_none() && daybreak_enabled.is_none() {
+        if git_info.is_none() && project_id.is_none() {
             return Err(invalid_request(
                 "thread metadata update must include at least one field",
             ));
@@ -2194,7 +2177,6 @@ impl ThreadRequestProcessor {
             let patch = StoreThreadMetadataPatch {
                 git_info,
                 project_id: project_update.clone(),
-                daybreak_enabled,
                 ..Default::default()
             };
             let updated_thread = self
@@ -2224,7 +2206,7 @@ impl ThreadRequestProcessor {
         if let Ok(loaded_thread) = self.thread_manager.get_thread(thread_uuid).await {
             thread.session_id = loaded_thread.startup_metadata().session_id.to_string();
             let config_snapshot = loaded_thread.config_snapshot().await;
-            apply_live_thread_settings(&mut thread, &loaded_thread, &config_snapshot);
+            apply_live_thread_settings(&mut thread, &config_snapshot);
         }
         self.attach_thread_name(thread_uuid, &mut thread).await;
         thread.status = resolve_thread_status(
@@ -2282,7 +2264,7 @@ impl ThreadRequestProcessor {
 
         if let Ok(loaded_thread) = self.thread_manager.get_thread(thread_id).await {
             let config_snapshot = loaded_thread.config_snapshot().await;
-            apply_live_thread_settings(&mut thread, &loaded_thread, &config_snapshot);
+            apply_live_thread_settings(&mut thread, &config_snapshot);
         }
         thread.status = resolve_thread_status(
             self.thread_watch_manager
@@ -3264,14 +3246,6 @@ impl ThreadRequestProcessor {
         thread_id: ThreadId,
         include_turns: bool,
     ) -> Result<Thread, ThreadReadViewError> {
-        let pending_preference =
-            PendingDaybreakPreference::read(self.thread_store.as_ref(), thread_id)
-                .await
-                .map_err(|err| {
-                    ThreadReadViewError::Internal(format!(
-                        "failed to read pending thread metadata: {err}"
-                    ))
-                })?;
         let loaded_thread = self.thread_manager.get_thread(thread_id).await.ok();
         let mut thread = if let Some(loaded_thread) = loaded_thread.as_ref() {
             self.load_live_thread_view(thread_id, include_turns, loaded_thread)
@@ -3283,8 +3257,6 @@ impl ThreadRequestProcessor {
                     ThreadReadViewError::InvalidRequest(format!("thread not loaded: {thread_id}"))
                 })?
         };
-
-        thread.daybreak_enabled = pending_preference.resolve(thread.daybreak_enabled);
 
         let has_live_in_progress_turn = if let Some(loaded_thread) = loaded_thread.as_ref() {
             matches!(loaded_thread.agent_status().await, AgentStatus::Running)
@@ -3399,7 +3371,7 @@ impl ThreadRequestProcessor {
                 loaded_thread.multi_agent_version(),
                 &config_snapshot.session_source,
             ));
-            apply_live_thread_settings(&mut thread, loaded_thread, &config_snapshot);
+            apply_live_thread_settings(&mut thread, &config_snapshot);
             if !include_turns {
                 if let Some(title) = display_thread_title(
                     thread.history_mode,
@@ -5017,7 +4989,7 @@ impl ThreadRequestProcessor {
             )?;
             thread_summary.session_id = existing_thread.startup_metadata().session_id.to_string();
             thread_summary.thread_source = config_snapshot.thread_source.clone().map(Into::into);
-            apply_live_thread_settings(&mut thread_summary, &existing_thread, &config_snapshot);
+            apply_live_thread_settings(&mut thread_summary, &config_snapshot);
             thread_summary.can_accept_direct_input = Some(can_accept_direct_input(
                 existing_thread.multi_agent_version(),
                 &config_snapshot.session_source,
@@ -5392,7 +5364,7 @@ impl ThreadRequestProcessor {
             )),
         };
         let mut thread = thread?;
-        apply_live_thread_settings(&mut thread, loaded_thread, &config_snapshot);
+        apply_live_thread_settings(&mut thread, &config_snapshot);
         thread.can_accept_direct_input = Some(can_accept_direct_input);
         thread.id = thread_id.to_string();
         thread.session_id = session_id;
@@ -5872,7 +5844,6 @@ impl ThreadRequestProcessor {
                 StoreThreadMetadataPatch {
                     preview: (!inherited_preview.is_empty()).then(|| inherited_preview.clone()),
                     project_id: inherited_project_id.clone().map(Some),
-                    daybreak_enabled: source_thread.daybreak_enabled,
                     ..Default::default()
                 },
                 "thread/fork",
@@ -6058,7 +6029,7 @@ impl ThreadRequestProcessor {
         ));
         thread.session_id = session_configured.session_id.to_string();
         thread.thread_source = config_snapshot.thread_source.clone().map(Into::into);
-        apply_live_thread_settings(&mut thread, &forked_thread, &config_snapshot);
+        apply_live_thread_settings(&mut thread, &config_snapshot);
         if thread.path.is_none() {
             thread.project_id = inherited_project_id.clone();
         }
@@ -6958,8 +6929,6 @@ fn thread_from_stored_thread(
         thread_source: thread.thread_source.map(Into::into),
         git_info,
         name: thread.name,
-        daybreak_enabled: thread.daybreak_enabled,
-        daybreak_program_propagation_enrolled: None,
         turns: Vec::new(),
     };
     Ok((thread, history))
@@ -7147,10 +7116,6 @@ fn build_thread_from_loaded_snapshot(
         thread_source: config_snapshot.thread_source.clone().map(Into::into),
         git_info: None,
         name: None,
-        daybreak_enabled: None,
-        daybreak_program_propagation_enrolled: Some(
-            loaded_thread.daybreak_program_propagation_enrolled(),
-        ),
         turns: Vec::new(),
     })
 }

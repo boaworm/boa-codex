@@ -38,7 +38,6 @@ use codex_prompts::ResolvedModelMessages;
 use codex_protocol::models::ContentItem;
 use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::security_risk::SecurityRiskScore;
-use codex_protocol::turn_input::CyberAccessProgram;
 use uuid::Uuid;
 
 use super::authorization::ScoreAuthorization;
@@ -73,7 +72,6 @@ pub(super) struct Classification {
     pub(super) thread_id: String,
     pub(super) turn_id: String,
     pub(super) root_turn_id: Option<String>,
-    pub(super) cyber_access_program: Option<CyberAccessProgram>,
     pub(super) parent_response_id: Option<String>,
     pub(super) manager: Arc<ThreadManager>,
     pub(super) thread: Arc<CodexThread>,
@@ -129,7 +127,6 @@ impl Classification {
             thread_id,
             turn_id,
             root_turn_id,
-            cyber_access_program,
             parent_response_id,
             manager,
             thread,
@@ -336,7 +333,6 @@ impl Classification {
             let request_turn_id = Uuid::now_v7();
             let sampling = LunaSamplingRequest {
                 context_ids: thread.context_ids().clone(),
-                cyber_access_program,
                 parent_response_id,
                 instructions,
                 #[cfg(test)]

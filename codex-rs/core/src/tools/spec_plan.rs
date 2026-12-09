@@ -28,6 +28,7 @@ use crate::tools::handlers::TestSyncHandler;
 use crate::tools::handlers::ToolSearchHandlerCache;
 use crate::tools::handlers::ViewImageHandler;
 use crate::tools::handlers::WaitForEnvironmentHandler;
+use crate::tools::handlers::GitRemoteHandler;
 use crate::tools::handlers::TerminateProcessHandler;
 use crate::tools::handlers::WriteStdinHandler;
 use crate::tools::handlers::extension_tools::ExtensionToolAdapter;
@@ -110,6 +111,9 @@ struct CoreToolPlanContext<'a> {
     wait_for_environment_tool_config: Option<&'a Arc<crate::WaitForEnvironmentToolConfig>>,
     default_agent_type_description: &'a str,
     wait_agent_timeouts: WaitAgentTimeoutOptions,
+    /// boa-codex: whether commands are confined to the launch directory, which is when
+    /// the `git_remote` tool is offered.
+    confinement_active: bool,
 }
 
 #[instrument(level = "trace", skip_all)]
@@ -138,6 +142,7 @@ pub(crate) fn build_tool_router(
         wait_for_environment_tool_config: wait_for_environment_tool_config.as_ref(),
         default_agent_type_description: &default_agent_type_description,
         wait_agent_timeouts: wait_agent_timeout_options(turn_context),
+        confinement_active: codex_protocol::cwd_confinement::active().is_some(),
     };
     let mut registry = ToolRegistry::with_tool_policy(Arc::clone(&session.tool_policy));
     add_core_tool_sources(&context, &mut registry);
@@ -282,6 +287,28 @@ pub(crate) fn build_core_tool_registry(
     mcp: &codex_mcp::McpBinding,
     wait_for_environment_tool_config: Option<&Arc<crate::WaitForEnvironmentToolConfig>>,
 ) -> ToolRegistry {
+    // The confinement is process-wide and tests share one process: without it here, so
+    // that what a plan holds does not depend on which test ran first.
+    build_core_tool_registry_with_confinement(
+        turn_context,
+        model_info,
+        environments,
+        mcp,
+        wait_for_environment_tool_config,
+        /*confinement_active*/ false,
+    )
+}
+
+/// boa-codex: [`build_core_tool_registry`] with the confinement stated by the caller.
+#[cfg(test)]
+pub(crate) fn build_core_tool_registry_with_confinement(
+    turn_context: &TurnContext,
+    model_info: &ModelInfo,
+    environments: &TurnEnvironmentSnapshot,
+    mcp: &codex_mcp::McpBinding,
+    wait_for_environment_tool_config: Option<&Arc<crate::WaitForEnvironmentToolConfig>>,
+    confinement_active: bool,
+) -> ToolRegistry {
     let default_agent_type_description =
         crate::agent::role::spawn_tool_spec::build(&std::collections::BTreeMap::new());
     let context = CoreToolPlanContext {
@@ -293,6 +320,7 @@ pub(crate) fn build_core_tool_registry(
         wait_for_environment_tool_config,
         default_agent_type_description: &default_agent_type_description,
         wait_agent_timeouts: wait_agent_timeout_options(turn_context),
+        confinement_active,
     };
     let mut registry = ToolRegistry::default();
     add_core_tool_sources(&context, &mut registry);
@@ -1202,6 +1230,11 @@ fn add_shell_tools(context: &CoreToolPlanContext<'_>, registry: &mut ToolRegistr
         // unified exec disabled. Preserve command execution without exposing a
         // resumable process or write_stdin authority prohibited by policy.
         registry.add(ExecCommandHandler::one_shot(options));
+    }
+    // boa-codex: confined commands cannot reach the user's git credentials, so Codex
+    // fetches and pushes for them. Without the confinement git works from the shell.
+    if context.confinement_active {
+        registry.add(GitRemoteHandler);
     }
 }
 

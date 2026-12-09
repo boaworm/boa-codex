@@ -47,7 +47,7 @@ async fn latest_directory_uses_turn_context_and_preserves_fallback() -> anyhow::
 }
 
 #[tokio::test]
-async fn refreshed_bundle_rechecks_source_during_config_reload() -> anyhow::Result<()> {
+async fn refreshed_system_config_rechecks_source_during_config_reload() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let source = dir.path().join("source");
     let nested = source.join(".codex");
@@ -86,24 +86,26 @@ async fn refreshed_bundle_rechecks_source_during_config_reload() -> anyhow::Resu
         Vec::new(),
         overrides.clone(),
         loader_overrides.clone(),
-        CloudConfigBundleLoader::default(),
         /*strict_config*/ false,
         /*fallback_cwd*/ None,
         Some(&worktree),
     )
     .await?;
-    let refreshed =
-        codex_config::test_support::CloudConfigBundleFixture::loader_with_enterprise_config(
-            format!(
-                "[projects.{}]\ntrust_level = \"untrusted\"\n",
-                serde_json::to_string(&codex_config::loader::project_trust_key(&nested))?
-            ),
-        );
+    let system_config_path = dir.path().join("system_config.toml");
+    std::fs::write(
+        &system_config_path,
+        format!(
+            "[projects.{}]\ntrust_level = \"untrusted\"\n",
+            serde_json::to_string(&codex_config::loader::project_trust_key(&nested))?
+        ),
+    )?;
     let err = crate::load_config_with_worktree_source_policy(
         Vec::new(),
         overrides,
-        loader_overrides,
-        refreshed,
+        LoaderOverrides {
+            system_config_path: Some(system_config_path),
+            ..loader_overrides
+        },
         /*strict_config*/ false,
         /*fallback_cwd*/ None,
         Some(&worktree),

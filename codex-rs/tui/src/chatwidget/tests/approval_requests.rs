@@ -23,6 +23,7 @@ async fn exec_approval_emits_proposed_command_and_decision_history() {
         network_approval_context: None,
         proposed_execpolicy_amendment: None,
         proposed_network_policy_amendments: None,
+        permission_origins: None,
         additional_permissions: None,
         available_decisions: None,
     };
@@ -70,6 +71,7 @@ async fn app_server_exec_approval_request_splits_shell_wrapped_command() {
             ),
             cwd: Some(test_path_buf("/tmp").abs().into()),
             command_actions: None,
+            permission_origins: None,
             additional_permissions: None,
             proposed_execpolicy_amendment: None,
             proposed_network_policy_amendments: None,
@@ -114,6 +116,7 @@ async fn app_server_write_stdin_approval_renders_terminal_input() {
             ),
             cwd: Some(test_path_buf("/tmp").abs().into()),
             command_actions: None,
+            permission_origins: None,
             additional_permissions: None,
             proposed_execpolicy_amendment: None,
             proposed_network_policy_amendments: None,
@@ -159,6 +162,7 @@ fn app_server_exec_approval_request_preserves_permissions_context() {
             command: Some("ls".to_string()),
             cwd: Some(test_path_buf("/tmp").abs().into()),
             command_actions: None,
+            permission_origins: None,
             additional_permissions: Some(AppServerAdditionalPermissionProfile {
                 network: Some(AppServerAdditionalNetworkPermissions {
                     enabled: Some(true),
@@ -220,6 +224,7 @@ async fn network_exec_approval_history_describes_session_host_allowance() {
             command: Some("network-access https://example.com:8443".to_string()),
             cwd: None,
             command_actions: None,
+            permission_origins: None,
             additional_permissions: None,
             proposed_execpolicy_amendment: None,
             proposed_network_policy_amendments: None,
@@ -267,6 +272,7 @@ async fn network_exec_approval_history_describes_one_time_host_allowance() {
             command: None,
             cwd: None,
             command_actions: None,
+            permission_origins: None,
             additional_permissions: None,
             proposed_execpolicy_amendment: None,
             proposed_network_policy_amendments: None,
@@ -310,6 +316,7 @@ async fn network_exec_approval_history_describes_canceled_host_request() {
             command: Some("network-access socks5-tcp://example.com:1080".to_string()),
             cwd: None,
             command_actions: None,
+            permission_origins: None,
             additional_permissions: None,
             proposed_execpolicy_amendment: None,
             proposed_network_policy_amendments: None,
@@ -352,6 +359,7 @@ fn app_server_request_permissions_preserves_file_system_permissions() {
         started_at_ms: 0,
         cwd: cwd.clone().into(),
         reason: Some("Select a workspace root".to_string()),
+        permission_origins: None,
         permissions: codex_app_server_protocol::RequestPermissionProfile {
             network: Some(AppServerAdditionalNetworkPermissions {
                 enabled: Some(true),
@@ -403,6 +411,7 @@ async fn exec_approval_uses_approval_id_when_present() {
             network_approval_context: None,
             proposed_execpolicy_amendment: None,
             proposed_network_policy_amendments: None,
+            permission_origins: None,
             additional_permissions: None,
             available_decisions: None,
         },
@@ -447,6 +456,7 @@ async fn exec_approval_decision_truncates_multiline_and_long_commands() {
         network_approval_context: None,
         proposed_execpolicy_amendment: None,
         proposed_network_policy_amendments: None,
+        permission_origins: None,
         additional_permissions: None,
         available_decisions: None,
     };
@@ -498,6 +508,7 @@ async fn exec_approval_decision_truncates_multiline_and_long_commands() {
         network_approval_context: None,
         proposed_execpolicy_amendment: None,
         proposed_network_policy_amendments: None,
+        permission_origins: None,
         additional_permissions: None,
         available_decisions: None,
     };

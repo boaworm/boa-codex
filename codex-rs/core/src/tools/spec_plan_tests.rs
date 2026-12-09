@@ -312,6 +312,30 @@ fn use_gateway_provider(turn: &mut TurnContext) {
     turn.provider = create_model_provider(provider_info, turn.auth_manager.clone());
 }
 
+/// A provider that authorizes requests as an OpenAI actor through its own header. With
+/// ChatGPT sign-in gone this is the remaining way a provider can offer image generation.
+fn use_actor_authorized_provider(turn: &mut TurnContext) {
+    let provider_info = ModelProviderInfo {
+        name: "Actor Gateway".to_string(),
+        base_url: Some("https://gateway.example.test/v1".to_string()),
+        requires_openai_auth: false,
+        http_headers: Some(
+            [(
+                "x-openai-actor-authorization".to_string(),
+                "actor-token".into(),
+            )]
+            .into_iter()
+            .collect(),
+        ),
+        ..ModelProviderInfo::default()
+    };
+    update_config(turn, |config| {
+        config.model_provider_id = "actor-gateway".to_string();
+        config.model_provider = provider_info.clone();
+    });
+    turn.provider = create_model_provider(provider_info, turn.auth_manager.clone());
+}
+
 struct TestNamespaceExtensionTool {
     namespace: &'static str,
     tool_name: &'static str,
@@ -3115,7 +3139,7 @@ async fn hosted_web_search_and_standalone_image_generation_follow_runtime_gates(
     });
     let image_generation = probe_with(
         |turn| {
-            use_chatgpt_auth(turn);
+            use_actor_authorized_provider(turn);
             update_turn_settings_for_test(turn, |settings| {
                 Arc::make_mut(&mut settings.model_info).input_modalities =
                     vec![InputModality::Image];
@@ -3131,7 +3155,7 @@ async fn hosted_web_search_and_standalone_image_generation_follow_runtime_gates(
 
     let extension_disabled = probe_with(
         |turn| {
-            use_chatgpt_auth(turn);
+            use_actor_authorized_provider(turn);
             set_feature(turn, Feature::ImageGeneration, /*enabled*/ false);
             update_turn_settings_for_test(turn, |settings| {
                 Arc::make_mut(&mut settings.model_info).input_modalities =
@@ -3148,7 +3172,7 @@ async fn hosted_web_search_and_standalone_image_generation_follow_runtime_gates(
 
     let text_only_model = probe_with(
         |turn| {
-            use_chatgpt_auth(turn);
+            use_actor_authorized_provider(turn);
             update_turn_settings_for_test(turn, |settings| {
                 Arc::make_mut(&mut settings.model_info).input_modalities = vec![];
             });
@@ -3312,3 +3336,40 @@ async fn hosted_web_search_and_standalone_image_generation_follow_runtime_gates(
 
 #[path = "spec_plan_strict_third_party_tests.rs"]
 mod strict_third_party;
+
+// boa-codex: the git remote broker is offered exactly when commands are confined.
+#[tokio::test]
+async fn git_remote_is_offered_only_under_the_confinement() {
+    let (_session, mut turn) = make_session_and_context().await;
+    set_features(&mut turn, &[Feature::ShellTool, Feature::UnifiedExec]);
+    update_turn_settings_for_test(&mut turn, |settings| {
+        Arc::make_mut(&mut settings.model_info).shell_type = ConfigShellToolType::UnifiedExec;
+    });
+    let plan = |confinement_active: bool| {
+        let mcp = codex_mcp::McpBinding::empty(mcp_config_for_test(&turn.config));
+        let registry = crate::tools::spec_plan::build_core_tool_registry_with_confinement(
+            &turn,
+            turn.model_info(),
+            &turn.initial_environments,
+            &mcp,
+            /*wait_for_environment_tool_config*/ None,
+            confinement_active,
+        );
+        ToolPlanProbe::from_router(ToolRouter::from_registry(
+            &turn,
+            turn.model_info(),
+            registry,
+            Vec::new(),
+            &Default::default(),
+        ))
+    };
+
+    let confined = plan(/*confinement_active*/ true);
+    confined.assert_visible_contains(&["exec_command", "git_remote"]);
+    confined.assert_registered_contains(&["git_remote"]);
+
+    let unconfined = plan(/*confinement_active*/ false);
+    unconfined.assert_visible_contains(&["exec_command"]);
+    unconfined.assert_visible_lacks(&["git_remote"]);
+    unconfined.assert_registered_lacks(&["git_remote"]);
+}

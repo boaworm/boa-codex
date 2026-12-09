@@ -892,6 +892,20 @@ impl Session {
                     .or_else(|| ctx.approval_reason.clone())
                     .or_else(|| justification.clone());
                 let human_once = ctx.requires_human_approval();
+                // boa-codex: tell the prompt which permissions are new; display only.
+                let permission_origins = ctx
+                    .review_context
+                    .environments()
+                    .turn_environments()
+                    .find(|environment| environment.selection.environment_id == *environment_id)
+                    .and_then(|environment| {
+                        crate::tools::permission_origins::for_request(
+                            ctx.review_context.turn(),
+                            environment,
+                            Some(command),
+                            additional_permissions.as_ref(),
+                        )
+                    });
                 let request = || async {
                     self.request_command_approval(
                         ctx.review_context.turn(),
@@ -921,6 +935,7 @@ impl Session {
                             proposed_execpolicy_amendment.clone()
                         },
                         additional_permissions.clone(),
+                        permission_origins.clone(),
                         if human_once {
                             Some(vec![
                                 ReviewDecision::Approved,
@@ -990,6 +1005,7 @@ impl Session {
                     /*network_approval*/ None,
                     /*proposed_execpolicy_amendment*/ None,
                     additional_permissions.clone(),
+                    /*permission_origins*/ None,
                     Some(vec![ReviewDecision::Approved, ReviewDecision::Abort]),
                     /*plugin_attribution_override*/ None,
                 )
@@ -1071,6 +1087,7 @@ impl Session {
                         .map(|context| (context, NetworkApprovalTurn::Originating)),
                     /*proposed_execpolicy_amendment*/ None,
                     /*additional_permissions*/ None,
+                    /*permission_origins*/ None,
                     /*available_decisions*/ None,
                     /*plugin_attribution_override*/ None,
                 )

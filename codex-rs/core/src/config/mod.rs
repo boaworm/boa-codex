@@ -8,7 +8,6 @@ use crate::windows_sandbox::WindowsSandboxLevelExt;
 use crate::windows_sandbox::resolve_windows_sandbox_mode;
 use crate::windows_sandbox::windows_sandbox_level_for_legacy_checks;
 use codex_agent_roles::load_agent_roles;
-use codex_config::CloudConfigBundleLoader;
 use codex_config::ConfigLayerSource;
 use codex_config::ConfigLayerStack;
 use codex_config::ConfigPathContext;
@@ -99,10 +98,8 @@ use codex_model_provider_info::LEGACY_OLLAMA_CHAT_PROVIDER_ID;
 use codex_model_provider_info::ModelProviderInfo;
 use codex_model_provider_info::OLLAMA_CHAT_PROVIDER_REMOVED_ERROR;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
-use codex_model_provider_info::boa_config_path_display;
 use codex_model_provider_info::built_in_model_providers;
 use codex_model_provider_info::default_local_provider_id;
-use codex_model_provider_info::local_endpoints_error;
 use codex_model_provider_info::merge_configured_model_providers;
 use codex_models_manager::ModelsManagerConfig;
 use codex_prompts::ResolvedModelMessages;
@@ -655,8 +652,6 @@ pub struct Config {
     /// Optional override of model selection.
     pub model: Option<String>,
 
-    /// Default Daybreak preference for new threads and non-interactive turns.
-    pub daybreak_enabled: bool,
 
     /// Effective service tier request id preference for new turns.
     /// `default` means the user explicitly selected standard routing.
@@ -1521,7 +1516,6 @@ pub struct ConfigBuilder {
     harness_overrides: Option<ConfigOverrides>,
     loader_overrides: Option<LoaderOverrides>,
     strict_config: bool,
-    cloud_config_bundle: CloudConfigBundleLoader,
     thread_config_loader: Option<Arc<dyn ThreadConfigLoader>>,
     fallback_cwd: Option<PathBuf>,
     without_project_context: bool,
@@ -1550,11 +1544,6 @@ impl ConfigBuilder {
 
     pub fn strict_config(mut self, strict_config: bool) -> Self {
         self.strict_config = strict_config;
-        self
-    }
-
-    pub fn cloud_config_bundle(mut self, cloud_config_bundle: CloudConfigBundleLoader) -> Self {
-        self.cloud_config_bundle = cloud_config_bundle;
         self
     }
 
@@ -1602,7 +1591,6 @@ impl ConfigBuilder {
             harness_overrides,
             loader_overrides,
             strict_config,
-            cloud_config_bundle,
             thread_config_loader,
             fallback_cwd,
             without_project_context,
@@ -1632,7 +1620,6 @@ impl ConfigBuilder {
             ConfigLoadOptions {
                 loader_overrides,
                 strict_config,
-                cloud_config_bundle,
             },
             thread_config_loader
                 .as_deref()
@@ -1839,6 +1826,32 @@ impl Config {
             self.features.enabled(Feature::AllowOutsideReads),
             self.features.enabled(Feature::AllowOutsideWrites),
         ) {
+            // Git's own configuration is readable, unless a file holds a secret. Scanned
+            // once, here; with outside reads allowed there is nothing to add.
+            static GIT_CONFIG: std::sync::OnceLock<
+                codex_protocol::git_config_scan::GitConfigReadRoots,
+            > = std::sync::OnceLock::new();
+            let git_config = if self.features.enabled(Feature::AllowOutsideReads) {
+                Default::default()
+            } else {
+                GIT_CONFIG
+                    .get_or_init(|| {
+                        codex_protocol::git_config_scan::GitConfigLocations::from_env()
+                            .map(|locations| {
+                                codex_protocol::git_config_scan::git_config_read_roots(&locations)
+                            })
+                            .unwrap_or_default()
+                    })
+                    .clone()
+            };
+            for blocked in &git_config.blocked {
+                self.startup_warnings.push(format!(
+                    "Commands cannot read the git configuration {}: it has {}. Git may ask for an identity or fail to find your ignore file; move the secret out of the file, or approve reading it when a command asks.",
+                    blocked.path.display(),
+                    blocked.rule
+                ));
+            }
+            let confinement = confinement.with_git_config_read_roots(git_config.granted);
             codex_protocol::cwd_confinement::install(confinement);
             if !self.features.enabled(Feature::AllowOutsideReads) {
                 codex_protocol::cwd_confinement::gate_parent_items();
@@ -1871,6 +1884,50 @@ impl Config {
                 .filter(|name| !matches!(*name, "" | "." | "..") && !name.contains('/')),
         );
         codex_protocol::cwd_confinement::find_parent_items(&self.cwd, &self.codex_home, &names)
+    }
+
+    /// boa-codex: repositories whose git directory lies outside the launch directories
+    /// and is not writable yet, for the startup question. Empty when nothing is confined.
+    /// Only the interactive UI asks; `codex exec` never calls this and never grants.
+    pub fn outside_git_dirs_needing_approval(
+        &self,
+    ) -> Vec<codex_protocol::cwd_confinement::OutsideGitDir> {
+        // Meaningful once the confinement is installed: before that nothing is narrowed.
+        if codex_protocol::cwd_confinement::active().is_none() {
+            return Vec::new();
+        }
+        let policy = codex_protocol::cwd_confinement::confine_profile(
+            &self.permissions.effective_permission_profile(),
+            /*workspace_roots*/ None,
+        )
+        .file_system_sandbox_policy();
+        let cwd = self.cwd.as_path();
+        let mut roots = vec![self.cwd.clone()];
+        roots.extend(self.permissions.workspace_roots().iter().cloned());
+        let inside_roots = |path: &AbsolutePathBuf| {
+            roots
+                .iter()
+                .any(|root| path.as_path().starts_with(root.as_path()))
+        };
+        let mut found: Vec<codex_protocol::cwd_confinement::OutsideGitDir> = Vec::new();
+        for root in &roots {
+            let Some(mut outside) =
+                codex_protocol::cwd_confinement::find_outside_git_dir(root.as_path())
+            else {
+                continue;
+            };
+            outside.git_dirs.retain(|dir| {
+                !inside_roots(dir) && !policy.can_write_local_path_with_cwd(dir.as_path(), cwd)
+            });
+            // Nothing to offer for a repository that can be read already.
+            outside.worktree_root = outside
+                .worktree_root
+                .filter(|top| !policy.can_read_local_path_with_cwd(top.as_path(), cwd));
+            if !outside.git_dirs.is_empty() && !found.contains(&outside) {
+                found.push(outside);
+            }
+        }
+        found
     }
 
     pub fn effective_workspace_roots(&self) -> Vec<PathUri> {
@@ -1969,15 +2026,6 @@ impl Config {
             self.plugins.clone(),
             self.model_provider_id.clone(),
             self.features.enabled(Feature::Plugins),
-            self.features.enabled(Feature::RemotePlugin),
-            self.chatgpt_base_url.clone(),
-            self.http_client_factory(),
-            self.apps_mcp_product_sku.clone(),
-        )
-        .with_runtime_auth_mode(
-            (self.features.enabled(Feature::RuntimeAgentInstances)
-                && codex_runtime_agent_instance::is_openai_api_url(&self.chatgpt_base_url))
-            .then_some(self.runtime_auth_mode),
         )
     }
 
@@ -2240,8 +2288,6 @@ impl Config {
             refreshed_layers.requirements().clone(),
             refreshed_layers.requirements_toml().clone(),
         )?
-        .with_cloud_config_binding(refreshed_layers.cloud_config_binding().cloned())
-        .with_applied_config_server(refreshed_layers.applied_config_server().cloned())
         .with_user_and_project_exec_policy_rules_ignored(
             refreshed_layers.ignore_user_and_project_exec_policy_rules(),
         ))
@@ -4182,37 +4228,26 @@ impl Config {
         let agent_roles =
             load_agent_roles(fs, &cfg, &config_layer_stack, &mut startup_warnings).await?;
 
-        // Local patch (M1.10 item 6): the built-in list is only the boa-config.json endpoints,
-        // so `openai_base_url` no longer reaches provider construction (it still feeds the
-        // credential-broker base URL below, so the config key itself is not dead).
+        // boa-codex: every provider comes from `config.toml`.
         let model_providers = merge_configured_model_providers(
             built_in_model_providers(),
             cfg.model_providers,
         )
         .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidData, message))?;
+        codex_model_provider_info::register_providers(&model_providers, cfg.local_endpoints.as_deref());
 
-        // Local patch (M1.10 item 6): nothing selects a provider, so take the first
-        // boa-config.json endpoint. There is deliberately no built-in provider id to fall
-        // back to: with no endpoint and no `[model_providers]` block, loading fails here.
+        // boa-codex: nothing selects a provider, so take the first configured endpoint.
+        // There is deliberately no built-in provider to fall back to.
         let model_provider_id = config_layer_stack
             .required_model_provider()
             .map(str::to_string)
             .or(model_provider)
             .or(cfg.model_provider)
-            .or_else(|| default_local_provider_id().map(str::to_string))
+            .or_else(default_local_provider_id)
             .ok_or_else(|| {
-                let hint = match local_endpoints_error() {
-                    Some(err) => format!("invalid endpoint config: {err}"),
-                    None => format!(
-                        "create {config_path} (see boa-config.example.json in the source tree) \
-                         or set `model_provider` with a [model_providers.<id>] block that has \
-                         a base_url",
-                        config_path = boa_config_path_display(),
-                    ),
-                };
                 std::io::Error::new(
                     std::io::ErrorKind::InvalidInput,
-                    format!("no model provider is configured: {hint}"),
+                    codex_model_provider_info::no_provider_message(),
                 )
             })?;
         let model_provider = model_providers
@@ -4510,11 +4545,12 @@ impl Config {
 
         let check_for_update_on_startup = cfg.check_for_update_on_startup.unwrap_or(true);
         let model_catalog = load_model_catalog(cfg.model_catalog_json.clone())?;
-        // Local patch (M1.8): a model served by a boa-config.json endpoint has no upstream
+        // Local patch (M1.8): a model served by a local endpoint has no upstream
         // catalog entry; build one from the probed values instead of fallback metadata.
         let model_catalog = model_catalog.or_else(|| {
             local_endpoint_catalog::local_endpoint_model_catalog(
                 &model_provider_id,
+                &model_provider,
                 model.as_deref(),
                 cfg.model_context_window,
             )
@@ -4745,7 +4781,6 @@ impl Config {
             plugins: cfg.plugins,
             prefer_mxc,
             model,
-            daybreak_enabled: cfg.daybreak.unwrap_or(false),
             service_tier,
             review_model,
             model_context_window: cfg.model_context_window,

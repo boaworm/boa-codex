@@ -3,9 +3,9 @@ source: tui/src/app/sidebar_agent_status_tests.rs
 expression: "screen.replace(&child.to_string(), \"[agent id]\")"
 ---
                                                                                                                        │ reviewer     ×                                          +
-  >_ Boa-Codex (v0.0.0)                                                                                                │esc back to agents · Watch only
+  >_ Boa-Codex (v0.173.0)                                                                                              │esc back to agents · Watch only
      /tmp/project                                                                                                      │
-                                                                                                                       │  >_ Boa-Codex (v0.0.0)
+                                                                                                                       │  >_ Boa-Codex (v0.173.0)
   To get started, describe a task or try one of these commands:                                                        │     /
                                                                                                                        │
   /init - create an AGENTS.md file with instructions for Codex                                                         │
@@ -20,5 +20,5 @@ expression: "screen.replace(&child.to_string(), \"[agent id]\")"
                                                                                                                        │
 ›                                                                                                                      │
                                                                                                                        │
-  GPT-6.2-Sol default · /tmp/project                                                                                   │
+  GPT-6.2-Sol · 127.0.0.1 · /tmp/project                                                                               │
                                                                                                                        │↑/↓ read · f3 find · ⌃x [ select

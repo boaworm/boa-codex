@@ -3,7 +3,6 @@ use super::token_budget::has_explicit_settings;
 use super::token_budget::resolve_token_budget;
 use super::*;
 use crate::config::TokenBudgetConfig;
-use crate::cyber_access_program;
 use crate::environment_selection::EnvironmentAttachment;
 use crate::environment_selection::EnvironmentConfigOrigin;
 use crate::environment_selection::TurnEnvironmentSnapshot;
@@ -39,7 +38,6 @@ use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::protocol::TurnEnvironmentSelection;
 use codex_protocol::sandbox::SandboxOverride;
-use codex_protocol::turn_input::CyberAccessProgram;
 use codex_sandboxing::policy_transforms::effective_permission_profile;
 use codex_sandboxing::policy_transforms::merge_permission_profiles;
 use codex_skills_extension::HostSkillsSnapshot;
@@ -338,8 +336,6 @@ pub(crate) struct NewTurnContextOptions {
     pub(crate) direct_only_tool_namespaces: Option<Vec<String>>,
     pub(crate) final_output_json_schema: Option<Value>,
     pub(crate) prompt_cache_ttl: Option<crate::PromptCacheTtl>,
-    pub(crate) cyber_access_program: Option<CyberAccessProgram>,
-    pub(crate) helper_admission: Option<crate::agent::helper_daybreak::turn::HelperTurnAdmission>,
 }
 
 /// The context needed for a single turn of the thread.
@@ -404,8 +400,6 @@ pub struct TurnContext {
     turn_grants: Arc<StdMutex<TurnGrants>>,
     pub(crate) server_model_warning_emitted: AtomicBool,
     pub(crate) model_verification_emitted: AtomicBool,
-    /// Effective cyber treatment for this turn, including any child-agent inheritance.
-    pub(crate) cyber_access_program: Option<CyberAccessProgram>,
 }
 
 /// Selects which preparation is needed when building a turn context.
@@ -490,7 +484,6 @@ impl TurnContext {
             turn_grants: Arc::default(),
             server_model_warning_emitted: AtomicBool::new(false),
             model_verification_emitted: AtomicBool::new(false),
-            cyber_access_program: None,
         }
     }
 
@@ -509,6 +502,11 @@ impl TurnContext {
             .expect("session permission grants lock poisoned")
             .get(environment_id)
             .cloned();
+        // boa-codex: what the user approved at startup counts as a session grant.
+        let session_grants = merge_permission_profiles(
+            codex_protocol::cwd_confinement::startup_grants().as_ref(),
+            session_grants.as_ref(),
+        );
         let turn_grants = self
             .turn_grants
             .lock()
@@ -683,7 +681,7 @@ impl TurnContext {
         for identity in identities {
             let id = match identity.remote_plugin_id {
                 Some(remote_id) => {
-                    if !codex_core_plugins::remote::is_valid_remote_plugin_id(&remote_id) {
+                    if !codex_core_plugins::is_valid_remote_plugin_id(&remote_id) {
                         return None;
                     }
                     remote_id
@@ -919,7 +917,6 @@ impl TurnContext {
             model_verification_emitted: AtomicBool::new(
                 self.model_verification_emitted.load(Ordering::Relaxed),
             ),
-            cyber_access_program: self.cyber_access_program,
         }
     }
 
@@ -950,7 +947,6 @@ impl TurnContext {
             collaboration_mode,
             multi_agent_version: Some(self.multi_agent_version),
             realtime_active: None,
-            cyber_access_program: self.cyber_access_program,
             effort: self.reasoning_effort().cloned(),
             summary: Some(ReasoningSummaryConfig::None),
         }
@@ -1187,7 +1183,6 @@ impl Session {
             turn_grants: Arc::default(),
             server_model_warning_emitted: AtomicBool::new(false),
             model_verification_emitted: AtomicBool::new(false),
-            cyber_access_program: None,
         }
     }
 
@@ -1477,15 +1472,6 @@ impl Session {
 
         turn_context.final_output_json_schema = options.final_output_json_schema;
         turn_context.prompt_cache_ttl = options.prompt_cache_ttl;
-        turn_context.cyber_access_program =
-            cyber_access_program::for_provider(&turn_context.config, options.cyber_access_program);
-        if let Some(admission) = options.helper_admission {
-            admission.capture_intent(self, &mut turn_context).await;
-        }
-        // Tool observers retain this turn's selection even after a later turn starts.
-        if let Some(program) = turn_context.cyber_access_program {
-            turn_context.extension_data.insert(program);
-        }
         // Model, plugin, skill, and helper setup may change repository state.
         // Read refs after setup; status waits until the turn is admitted.
         if let Some(cwd) = git_enrichment_cwd {

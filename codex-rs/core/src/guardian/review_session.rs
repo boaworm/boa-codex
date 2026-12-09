@@ -236,7 +236,6 @@ impl GuardianReviewSessionReuseKey {
 }
 
 pub(super) fn review_turn(
-    session: &Session,
     context: &GuardianReviewContext,
     config: &Config,
     review_model: &ReviewModel,
@@ -274,10 +273,6 @@ pub(super) fn review_turn(
         personality: config.personality,
         model: review_model.model.clone(),
         reasoning_effort: review_model.reasoning_effort.clone(),
-        cyber_access_program: parent_turn.cyber_access_program.filter(|_| {
-            crate::RequiredCyberAccessPrograms::for_thread(&session.services.thread_extension_data)
-                .is_none()
-        }),
         parent_response_id: context
             .parent_response
             .as_ref()
@@ -592,7 +587,6 @@ async fn run_review_on_session(
         .then_some(prompt_items.node_repl_evidence_sequence);
     let token_usage_at_review_start = review_session.token_usage_baseline().await;
     let request = review_turn(
-        &params.parent_session,
         &params.parent_context,
         &params.spawn_config,
         review_model,

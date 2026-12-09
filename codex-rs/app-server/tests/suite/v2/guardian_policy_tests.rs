@@ -57,7 +57,7 @@ async fn model_guardian_policy_controls_cua(
     )
     .await?;
     let codex_home = TempDir::new()?;
-    MockResponsesConfig::new(&responses_url)
+    let mut mock_config = MockResponsesConfig::new(&responses_url)
         .with_model(MODEL)
         .with_provider_config("supports_websockets = false")
         .with_approval_policy("on-request")
@@ -65,8 +65,13 @@ async fn model_guardian_policy_controls_cua(
         .with_extra_config(&format!(
             "[mcp_servers.node_repl]\nurl = \"{mcp_url}/mcp\"\ndefault_tools_approval_mode = \"auto\"\n\n[features.guardianv2]\nenabled = {legacy_enabled}"
         ))
-        .enable_feature(Feature::GuardianApproval)
-        .write(codex_home.path())?;
+        .enable_feature(Feature::GuardianApproval);
+    if matches!(user_mode, UserMode::FullAccess) {
+        // boa-codex: the launch-directory confinement narrows every profile, so full access
+        // only exists once `allow_outside_writes` lifts it (`protocol/src/cwd_confinement.rs`).
+        mock_config = mock_config.enable_feature(Feature::AllowOutsideWrites);
+    }
+    mock_config.write(codex_home.path())?;
     let config = load_default_config_for_test(&codex_home).await;
     let mut model = codex_core::test_support::construct_model_info_offline(MODEL, &config);
     // Exercise both directions of precedence over the legacy CUA bit.

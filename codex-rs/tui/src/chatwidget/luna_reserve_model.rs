@@ -6,6 +6,10 @@ use crate::model_catalog::LUNA_MODEL;
 use crate::model_catalog::LUNA_RESERVE_MODEL;
 
 impl ChatWidget {
+    pub(super) fn restrict_model_picker_to_luna_reserve(&self) -> bool {
+        self.current_model() == LUNA_RESERVE_MODEL
+    }
+
     pub(super) fn open_luna_reserve_model_popup(
         &mut self,
         presets: Vec<ModelPreset>,

@@ -69,7 +69,6 @@ use codex_app_server_protocol::PluginInstalledParams;
 use codex_app_server_protocol::PluginListParams;
 use codex_app_server_protocol::PluginReadParams;
 use codex_app_server_protocol::PluginSearchParams;
-use codex_app_server_protocol::PluginSkillReadParams;
 use codex_app_server_protocol::PluginUninstallParams;
 use codex_app_server_protocol::ProcessKillParams;
 use codex_app_server_protocol::ProcessSpawnParams;
@@ -269,6 +268,26 @@ impl TestAppServer {
         env_overrides: &[(&str, Option<&str>)],
         args: &[&str],
     ) -> anyhow::Result<Self> {
+        // The spawned server takes its model endpoints from `$CODEX_HOME/config.toml` and
+        // refuses to start without a provider. Port 9 (discard) is unroutable on purpose, as in
+        // `cli/tests/common/mod.rs`, so a test that forgets to point at its own mock server
+        // fails fast instead of reaching something real. A test that lists its own
+        // `local_endpoints` keeps them.
+        let config_path = codex_home.join("config.toml");
+        let existing = std::fs::read_to_string(&config_path).unwrap_or_default();
+        if !existing.contains("local_endpoints") {
+            let mut text = String::from("local_endpoints = [\"local-test\"]\n");
+            text.push_str(&existing);
+            if !existing.contains("[model_providers.local-test]") {
+                text.push_str(
+                    "\n[model_providers.local-test]\nname = \"Local test endpoint\"\n\
+                     base_url = \"http://127.0.0.1:9/v1\"\n",
+                );
+            }
+            std::fs::write(&config_path, text)
+                .context("write config.toml for the spawned app server")?;
+        }
+
         let mut cmd = Command::new(program);
 
         cmd.stdin(Stdio::piped());
@@ -935,15 +954,6 @@ impl TestAppServer {
     ) -> anyhow::Result<i64> {
         let params = Some(serde_json::to_value(params)?);
         self.send_request("plugin/read", params).await
-    }
-
-    /// Send a `plugin/skill/read` JSON-RPC request.
-    pub async fn send_plugin_skill_read_request(
-        &mut self,
-        params: PluginSkillReadParams,
-    ) -> anyhow::Result<i64> {
-        let params = Some(serde_json::to_value(params)?);
-        self.send_request("plugin/skill/read", params).await
     }
 
     /// Send an `mcpServerStatus/list` JSON-RPC request.

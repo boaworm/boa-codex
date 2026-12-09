@@ -7,7 +7,12 @@ expression: "normalize_snapshot_paths(render_overlay_lines(&view, 120))"
 
   Reason: need workspace access
 
-  Permission rule: network; read `/tmp/readme.txt`; write `/tmp/out.txt`
+  Permissions:
+    network
+    read:
+      /tmp/readme.txt
+    write:
+      /tmp/out.txt
 
 
 › 1. Yes, grant these permissions for this turn (y)

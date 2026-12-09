@@ -4,11 +4,8 @@ expression: "whole_status.replace(&directory,\n\"[[workspace]]\").replace(crate:
 ---
 >_ Boa-Codex (vVERSION)
 
-  Visit https://chatgpt.com/settings/usage for up-to-date
-  information on rate limits and credits
-
   Model:               GPT-5.5 (reasoning medium, summaries auto)
-  Model provider:      openai
+  Model provider:      local-test
   Directory:           [[workspace]]
   Permissions:         Read Only (Ask for approval)
   Agents.md:           <none>

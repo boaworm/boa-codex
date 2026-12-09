@@ -1,5 +1,7 @@
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
+mod common;
+
 use std::net::TcpListener;
 
 use anyhow::Result;
@@ -39,6 +41,7 @@ fn sandbox_unavailable(stderr: &str) -> Result<bool> {
 #[test]
 fn sandbox_with_network_proxy_blocks_direct_loopback_access() -> Result<()> {
     let codex_home = TempDir::new()?;
+    common::write_boa_config(codex_home.path())?;
     let listener = TcpListener::bind((LOOPBACK, 0))?;
     let port = listener.local_addr()?.port();
     std::fs::write(
@@ -100,6 +103,7 @@ mode = "full"
 #[tokio::test]
 async fn sandbox_with_network_proxy_allows_explicit_loopback_access() -> Result<()> {
     let codex_home = TempDir::new()?;
+    common::write_boa_config(codex_home.path())?;
     let listener = TcpListener::bind((LOOPBACK, 0))?;
     let port = listener.local_addr()?.port();
     let server = MockServer::builder().listener(listener).start().await;

@@ -33,6 +33,7 @@ fn clipped_exec_approval_opens_the_complete_command() {
                     CommandExecutionApprovalDecision::Cancel,
                 ],
                 network_approval_context: None,
+                permission_origins: None,
                 additional_permissions: None,
                 cwd: None,
             }),

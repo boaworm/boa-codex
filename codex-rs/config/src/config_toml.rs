@@ -181,8 +181,6 @@ pub struct RolloutTraceToml {
 pub struct ConfigToml {
     /// Optional override of model selection.
     pub model: Option<String>,
-    /// Default Daybreak preference for new threads and non-interactive turns.
-    pub daybreak: Option<bool>,
     /// Review model override used by the `/review` feature.
     pub review_model: Option<String>,
 
@@ -560,8 +558,8 @@ pub struct ConfigToml {
     /// Local endpoint (provider id) to use without showing the startup picker.
     pub oss_provider: Option<String>,
     /// Local patch: provider ids probed by the startup endpoint picker, in display order.
-    /// Defaults to every endpoint in `$CODEX_HOME/boa-config.json`. Other ids must be
-    /// defined under `[model_providers.<id>]`.
+    /// Each id is a `[model_providers.<id>]` block. Defaults to every provider with a
+    /// `base_url`, sorted by id.
     pub local_endpoints: Option<Vec<String>>,
 }
 

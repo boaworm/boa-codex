@@ -5,36 +5,6 @@ use crate::bottom_pane::goal_status_indicator_line;
 use pretty_assertions::assert_eq;
 
 #[tokio::test]
-async fn daybreak_status_surfaces_follow_the_thread_preference() {
-    let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
-    chat.local_settings.tui.terminal_title = Some(vec!["daybreak".into()]);
-    let mut values = Vec::new();
-    for enabled in [false, true] {
-        chat.daybreak_enabled = enabled;
-        chat.refresh_terminal_title();
-        values.push(format!(
-            "{} | {}",
-            chat.status_line_value_for_item(StatusLineItem::Daybreak)
-                .unwrap(),
-            chat.last_terminal_title.as_deref().unwrap()
-        ));
-    }
-    chat.set_side_conversation_active(/*active*/ true);
-    chat.refresh_terminal_title();
-    values.push(format!(
-        "{} | {}",
-        chat.status_line_value_for_item(StatusLineItem::Daybreak)
-            .unwrap(),
-        chat.last_terminal_title.as_deref().unwrap()
-    ));
-    insta::assert_snapshot!(values.join("\n"), @r"
-    Daybreak off | Daybreak off
-    Daybreak on | Daybreak on
-    Daybreak off | Daybreak off
-    ");
-}
-
-#[tokio::test]
 async fn goal_clock_refresh_redraws_only_when_elapsed_label_changes() {
     let (frame_requester, mut draw_rx) = FrameRequester::test_channel();
     let (mut chat, _rx, _op_rx) = make_chatwidget_manual_with_auth(
@@ -122,6 +92,7 @@ async fn terminal_title_shows_action_required_while_exec_approval_is_pending() {
         network_approval_context: None,
         proposed_execpolicy_amendment: None,
         proposed_network_policy_amendments: None,
+        permission_origins: None,
         additional_permissions: None,
         available_decisions: None,
     };
@@ -188,6 +159,7 @@ async fn terminal_title_action_required_respects_spinner_setting() {
         network_approval_context: None,
         proposed_execpolicy_amendment: None,
         proposed_network_policy_amendments: None,
+        permission_origins: None,
         additional_permissions: None,
         available_decisions: None,
     };
@@ -222,6 +194,7 @@ async fn terminal_title_action_required_blinks_when_animations_are_enabled() {
         network_approval_context: None,
         proposed_execpolicy_amendment: None,
         proposed_network_policy_amendments: None,
+        permission_origins: None,
         additional_permissions: None,
         available_decisions: None,
     };
@@ -268,6 +241,7 @@ async fn terminal_title_activity_indicators_do_not_animate_when_animations_are_d
         network_approval_context: None,
         proposed_execpolicy_amendment: None,
         proposed_network_policy_amendments: None,
+        permission_origins: None,
         additional_permissions: None,
         available_decisions: None,
     };

@@ -2,7 +2,7 @@ use anyhow::Result;
 use codex_config::CONFIG_TOML_FILE;
 use codex_config::LoaderOverrides;
 use codex_config::loader::project_trust_key;
-use codex_config::test_support::CloudConfigBundleFixture;
+use codex_config::test_support::loader_overrides_with_system_requirements;
 use codex_core::TurnInputRequest;
 use codex_core::config::Config;
 use codex_core::config::ConfigBuilder;
@@ -497,11 +497,10 @@ async fn migrating_only_the_project_agent_setting_preserves_v1_tools() -> Result
         ),
         (
             migrated,
-            config().cloud_config_bundle(
-                CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                    "[features]\nmulti_agent = false",
-                ),
-            ),
+            config().loader_overrides(loader_overrides_with_system_requirements(
+                home.path(),
+                "[features]\nmulti_agent = false",
+            )),
             None,
             None,
         ),

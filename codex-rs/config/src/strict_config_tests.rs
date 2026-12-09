@@ -237,11 +237,13 @@ fn layer(source: ConfigLayerSource, contents: &str) -> ConfigLayerEntry {
 
 #[test]
 fn checks_merged_config_and_ignores_disabled_layers() {
+    let system_file =
+        crate::AbsolutePathBuf::try_from(std::env::temp_dir().join("system").join("config.toml"))
+            .unwrap();
     let layers = vec![
         layer(
-            ConfigLayerSource::EnterpriseManaged {
-                id: "cfg".into(),
-                name: "Defaults".into(),
+            ConfigLayerSource::System {
+                file: system_file.clone(),
             },
             r#"
 [model_providers.custom]
@@ -275,7 +277,10 @@ include_view_image_tool = false
     .unwrap();
     assert_eq!(
         ignored_config_warning(&config, &[]).unwrap(),
-        "Codex is ignoring 3 unrecognized configuration settings. Check for typos or deprecated settings.\n  enterprise-managed (Defaults, cfg): `model_providers.custom.unknown_timeout` is ignored.\n  session-flags: `model_providers.custom.unknown_timeout` is ignored.\n  session-flags: `profiles.work.features.include_view_image_tool` is ignored. Use [features].view_image to configure the image tool."
+        format!(
+            "Codex is ignoring 3 unrecognized configuration settings. Check for typos or deprecated settings.\n  session-flags: `model_providers.custom.unknown_timeout` is ignored.\n  session-flags: `profiles.work.features.include_view_image_tool` is ignored. Use [features].view_image to configure the image tool.\n  system ({}): `model_providers.custom.unknown_timeout` is ignored.",
+            system_file.as_path().display()
+        )
     );
 }
 

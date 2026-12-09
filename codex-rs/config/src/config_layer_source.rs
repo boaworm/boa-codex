@@ -13,8 +13,6 @@ pub enum ConfigLayerSource {
     Mdm { domain: String, key: String },
     /// Host-wide configuration loaded from a file.
     System { file: AbsolutePathBuf },
-    /// Configuration delivered by an enterprise cloud bundle.
-    EnterpriseManaged { id: String, name: String },
     /// User configuration, optionally augmented by a selected profile.
     User {
         file: AbsolutePathBuf,
@@ -54,7 +52,6 @@ impl ConfigLayerSource {
             Self::User { .. }
             | Self::SessionFlags
             | Self::System { .. }
-            | Self::EnterpriseManaged { .. }
             | Self::Mdm { .. }
             | Self::LegacyManagedConfigTomlFromFile { .. }
             | Self::LegacyManagedConfigTomlFromMdm => true,
@@ -82,7 +79,6 @@ impl ConfigLayerSource {
             ConfigLayerSource::PackagedDefaults { .. } => -10,
             ConfigLayerSource::Mdm { .. } => 0,
             ConfigLayerSource::System { .. } => 10,
-            ConfigLayerSource::EnterpriseManaged { .. } => 15,
             ConfigLayerSource::User { profile, .. } => {
                 if profile.is_some() {
                     21
@@ -137,9 +133,6 @@ pub fn format_config_layer_source(source: &ConfigLayerSource, config_toml_file: 
         }
         ConfigLayerSource::System { file } => {
             format!("system ({})", file.as_path().display())
-        }
-        ConfigLayerSource::EnterpriseManaged { id, name } => {
-            format!("enterprise-managed ({name}, {id})")
         }
         ConfigLayerSource::User { file, .. } => {
             format!("user ({})", file.as_path().display())

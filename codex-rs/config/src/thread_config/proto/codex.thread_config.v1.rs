@@ -89,10 +89,7 @@ pub struct ModelProvider {
     pub capabilities: ::core::option::Option<ModelProviderCapabilities>,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct ModelProviderCapabilities {
-    #[prost(bool, optional, tag = "1")]
-    pub cyber_access_programs: ::core::option::Option<bool>,
-}
+pub struct ModelProviderCapabilities {}
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct StringMap {
     #[prost(map = "string, string", tag = "1")]

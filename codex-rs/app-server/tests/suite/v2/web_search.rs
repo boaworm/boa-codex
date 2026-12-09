@@ -3,10 +3,8 @@ use std::time::Duration;
 
 use anyhow::Context;
 use anyhow::Result;
-use app_test_support::ChatGptAuthFixture;
 use app_test_support::MockResponsesConfig;
 use app_test_support::TestAppServer;
-use app_test_support::write_chatgpt_auth;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::ItemCompletedNotification;
 use codex_app_server_protocol::ItemStartedNotification;
@@ -24,7 +22,6 @@ use codex_app_server_protocol::TurnStartResponse;
 use codex_app_server_protocol::UserInput as V2UserInput;
 use codex_app_server_protocol::WebSearchAction;
 use codex_app_server_protocol::WebSearchItem;
-use codex_config::types::AuthCredentialsStoreMode;
 use codex_features::Feature;
 use codex_models_manager::model_info::model_info_from_slug;
 use codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS;
@@ -41,9 +38,6 @@ use wiremock::ResponseTemplate;
 use wiremock::matchers::method;
 use wiremock::matchers::path;
 
-#[path = "web_search_routing.rs"]
-mod routing;
-
 // macOS and Windows Bazel CI can spend tens of seconds starting app-server
 // subprocesses or processing test RPCs under load.
 #[cfg(target_os = "macos")]
@@ -51,15 +45,9 @@ const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(60);
 #[cfg(not(target_os = "macos"))]
 const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
-#[tokio::test]
-async fn standalone_web_search_round_trips_output() -> Result<()> {
-    assert_standalone_web_search_round_trips_output(
-        WebSearchProvider::ChatGpt,
-        /*literature_search*/ false,
-    )
-    .await
-}
-
+// boa-codex: the ChatGPT-backed variants are gone with OpenAI account login; ChatGPT
+// credentials are never loaded (`login/src/auth/manager.rs`, `ignore_stored_chatgpt_auth`).
+// A custom provider that declares `supports_standalone_web_search` is the remaining path.
 #[tokio::test]
 async fn standalone_web_search_round_trips_output_for_custom_provider() -> Result<()> {
     assert_standalone_web_search_round_trips_output(
@@ -72,7 +60,7 @@ async fn standalone_web_search_round_trips_output_for_custom_provider() -> Resul
 #[tokio::test]
 async fn standalone_literature_search_round_trips_for_an_opted_in_turn_model() -> Result<()> {
     assert_standalone_web_search_round_trips_output(
-        WebSearchProvider::ChatGpt,
+        WebSearchProvider::CustomResponses,
         /*literature_search*/ true,
     )
     .await
@@ -80,7 +68,6 @@ async fn standalone_literature_search_round_trips_for_an_opted_in_turn_model() -
 
 #[derive(Clone, Copy)]
 enum WebSearchProvider {
-    ChatGpt,
     CustomResponses,
 }
 
@@ -134,6 +121,9 @@ async fn standalone_web_search_uses_new_permissions_only_on_the_next_turn() -> R
         .with_root_config(r#"web_search = "cached""#)
         .enable_feature(Feature::StandaloneWebSearch)
         .enable_feature(Feature::DefaultModeRequestUserInput)
+        // boa-codex: the turn switches to full access, which only exists once
+        // `allow_outside_writes` lifts the cwd confinement (`protocol/src/cwd_confinement.rs`).
+        .enable_feature(Feature::AllowOutsideWrites)
         .with_provider_config("supports_websockets = false")
         .with_provider_config("supports_standalone_web_search = true")
         .write(codex_home.path())?;
@@ -253,7 +243,6 @@ async fn assert_standalone_web_search_round_trips_output(
     )]);
     let server = responses::start_mock_server().await;
     let search_path = match provider {
-        WebSearchProvider::ChatGpt => "/api/codex/alpha/search",
         WebSearchProvider::CustomResponses => "/v1/alpha/search",
     };
     mount_search_response(&server, search_path, /*expected_calls*/ 1).await;
@@ -302,11 +291,6 @@ async fn assert_standalone_web_search_round_trips_output(
         config
     };
     let config = match provider {
-        WebSearchProvider::ChatGpt => config
-            .with_model_provider("openai-custom")
-            .with_provider_name("OpenAI (test)")
-            .with_provider_base_url(&format!("{}/api/codex", server.uri()))
-            .with_provider_config("requires_openai_auth = true"),
         WebSearchProvider::CustomResponses => config
             .with_model_provider("custom-responses")
             .with_provider_name("Custom Responses")
@@ -317,18 +301,7 @@ async fn assert_standalone_web_search_round_trips_output(
     };
     config.write(codex_home.path())?;
 
-    if matches!(provider, WebSearchProvider::ChatGpt) {
-        write_chatgpt_auth(
-            codex_home.path(),
-            ChatGptAuthFixture::new("access-chatgpt"),
-            AuthCredentialsStoreMode::File,
-        )?;
-    }
-
     let env_overrides = match provider {
-        WebSearchProvider::ChatGpt => {
-            vec![("OPENAI_API_KEY", None), ("CUSTOM_RESPONSES_API_KEY", None)]
-        }
         WebSearchProvider::CustomResponses => vec![
             ("OPENAI_API_KEY", None),
             ("CUSTOM_RESPONSES_API_KEY", Some("test-api-key")),
@@ -404,7 +377,6 @@ async fn assert_standalone_web_search_round_trips_output(
 
     let search_request = search_request(&server, search_path).await?;
     let expected_authorization = match provider {
-        WebSearchProvider::ChatGpt => "Bearer access-chatgpt",
         WebSearchProvider::CustomResponses => "Bearer test-api-key",
     };
     assert_eq!(

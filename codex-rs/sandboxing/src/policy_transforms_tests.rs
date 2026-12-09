@@ -1320,3 +1320,131 @@ fn effective_file_system_sandbox_policy_merges_additional_write_roots() {
         true
     );
 }
+
+// boa-codex: grants on git directories, see `merge_file_system_policy_with_grants`.
+fn git_dir_in_tempdir() -> (TempDir, std::path::PathBuf) {
+    let dir = TempDir::new().expect("tempdir");
+    let repo = canonicalize(dir.path()).expect("canonical").join("repo");
+    for folder in [".git/hooks", ".git/objects", ".git/refs", "sub"] {
+        std::fs::create_dir_all(repo.join(folder)).expect("folder");
+    }
+    std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").expect("HEAD");
+    std::fs::write(repo.join(".git/config"), "").expect("config");
+    (dir, repo)
+}
+
+fn write_grants(paths: &[std::path::PathBuf]) -> FileSystemPermissions {
+    FileSystemPermissions::from_read_write_roots(
+        /*read*/ None,
+        Some(
+            paths
+                .iter()
+                .map(|path| AbsolutePathBuf::from_absolute_path(path).expect("absolute path"))
+                .collect(),
+        ),
+    )
+}
+
+fn launch_dir_policy(cwd: &Path) -> FileSystemSandboxPolicy {
+    FileSystemSandboxPolicy::restricted(vec![FileSystemSandboxEntry::new(
+        AbsolutePathBuf::from_absolute_path(cwd)
+            .expect("absolute path")
+            .into(),
+        FileSystemAccessMode::Write,
+    )])
+}
+
+#[test]
+fn confined_grant_on_git_dir_keeps_config_and_hooks_read_only() {
+    let (_dir, repo) = git_dir_in_tempdir();
+    let cwd = repo.join("sub");
+    let grants = write_grants(&[repo.join(".git")]);
+
+    let policy = super::merge_file_system_policy_with_grants(
+        &launch_dir_policy(&cwd),
+        &grants,
+        /*confined*/ true,
+    );
+
+    let writable = |path: &str| policy.can_write_local_path_with_cwd(&repo.join(path), &cwd);
+    assert!(writable(".git/objects/ab/cd"));
+    assert!(writable(".git/refs/heads/main"));
+    assert!(!writable(".git/config"));
+    assert!(!writable(".git/hooks/pre-commit"));
+    assert!(policy.can_read_local_path_with_cwd(&repo.join(".git/config"), &cwd));
+    // The platform sandbox gets the same answer: both are read-only parts of the root.
+    let roots = policy.get_writable_roots_with_cwd(&cwd);
+    let git_root = roots
+        .iter()
+        .find(|root| root.root.as_path() == repo.join(".git"))
+        .expect("git dir is a writable root");
+    let read_only: Vec<&Path> = git_root
+        .read_only_subpaths
+        .iter()
+        .map(AbsolutePathBuf::as_path)
+        .collect();
+    assert!(read_only.contains(&repo.join(".git/config").as_path()));
+    assert!(read_only.contains(&repo.join(".git/hooks").as_path()));
+}
+
+#[test]
+fn confined_grant_on_repository_and_git_dir_keeps_config_and_hooks_read_only() {
+    let (_dir, repo) = git_dir_in_tempdir();
+    let cwd = repo.join("sub");
+
+    let policy = super::merge_file_system_policy_with_grants(
+        &launch_dir_policy(&cwd),
+        &write_grants(&[repo.clone(), repo.join(".git")]),
+        /*confined*/ true,
+    );
+
+    let writable = |path: &str| policy.can_write_local_path_with_cwd(&repo.join(path), &cwd);
+    assert!(writable("README.md"));
+    assert!(writable(".git/objects/ab/cd"));
+    assert!(!writable(".git/config"));
+    assert!(!writable(".git/hooks/pre-commit"));
+}
+
+#[test]
+fn confined_explicit_grant_on_git_config_is_writable() {
+    let (_dir, repo) = git_dir_in_tempdir();
+    let cwd = repo.join("sub");
+
+    let policy = super::merge_file_system_policy_with_grants(
+        &launch_dir_policy(&cwd),
+        &write_grants(&[repo.join(".git"), repo.join(".git/config")]),
+        /*confined*/ true,
+    );
+
+    assert!(policy.can_write_local_path_with_cwd(&repo.join(".git/config"), &cwd));
+    assert!(!policy.can_write_local_path_with_cwd(&repo.join(".git/hooks/pre-commit"), &cwd));
+
+    // In two steps, the read-only entry first: the explicit grant still wins.
+    let first = super::merge_file_system_policy_with_grants(
+        &launch_dir_policy(&cwd),
+        &write_grants(&[repo.join(".git")]),
+        /*confined*/ true,
+    );
+    let second = super::merge_file_system_policy_with_grants(
+        &first,
+        &write_grants(&[repo.join(".git/config")]),
+        /*confined*/ true,
+    );
+    assert!(second.can_write_local_path_with_cwd(&repo.join(".git/config"), &cwd));
+    assert!(!second.can_write_local_path_with_cwd(&repo.join(".git/hooks/pre-commit"), &cwd));
+}
+
+#[test]
+fn unconfined_grant_on_git_dir_is_merged_as_it_was() {
+    let (_dir, repo) = git_dir_in_tempdir();
+    let cwd = repo.join("sub");
+    let grants = write_grants(&[repo.join(".git")]);
+    let base = launch_dir_policy(&cwd);
+
+    let policy =
+        super::merge_file_system_policy_with_grants(&base, &grants, /*confined*/ false);
+
+    let mut expected = base;
+    expected.entries.extend(grants.entries);
+    assert_eq!(policy, expected);
+}

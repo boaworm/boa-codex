@@ -505,6 +505,7 @@ pub(crate) async fn apply_bespoke_event_handling(
                 proposed_execpolicy_amendment,
                 proposed_network_policy_amendments,
                 additional_permissions,
+                permission_origins,
                 parsed_cmd,
                 ..
             } = ev;
@@ -610,6 +611,8 @@ pub(crate) async fn apply_bespoke_event_handling(
                 cwd,
                 command_actions,
                 additional_permissions,
+                // boa-codex: display only.
+                permission_origins: permission_origins.map(Into::into),
                 proposed_execpolicy_amendment: proposed_execpolicy_amendment_v2,
                 proposed_network_policy_amendments: proposed_network_policy_amendments_v2,
                 available_decisions: Some(available_decisions),
@@ -713,10 +716,6 @@ pub(crate) async fn apply_bespoke_event_handling(
                 codex_protocol::approvals::ElicitationRequest::Form { meta: Some(meta), .. }
                     if meta.get(APPROVAL_KIND_KEY).and_then(serde_json::Value::as_str) == Some(APPROVAL_KIND_MCP_TOOL_CALL)
             );
-            let user_verification = matches!(
-                &request.request,
-                codex_protocol::approvals::ElicitationRequest::UserVerification { .. }
-            );
             let permission_guard = thread_watch_manager
                 .note_permission_requested(&conversation_id.to_string())
                 .await;
@@ -769,7 +768,6 @@ pub(crate) async fn apply_bespoke_event_handling(
                     pending_request_id,
                     PendingMcpElicitationResponse {
                         receiver: rx,
-                        user_verification,
                         mcp_tool_approval,
                     },
                     conversation,
@@ -798,6 +796,8 @@ pub(crate) async fn apply_bespoke_event_handling(
                 cwd: request_cwd,
                 reason: request.reason,
                 permissions: request.permissions.into(),
+                // boa-codex: display only.
+                permission_origins: request.permission_origins.map(Into::into),
             };
             let (pending_request_id, rx) = outgoing
                 .send_request(ServerRequestPayload::PermissionsRequestApproval(params))
@@ -1586,7 +1586,6 @@ async fn on_request_user_input_response(
 
 struct PendingMcpElicitationResponse {
     receiver: oneshot::Receiver<ClientRequestResult>,
-    user_verification: bool,
     mcp_tool_approval: bool,
 }
 
@@ -1603,11 +1602,7 @@ async fn on_mcp_server_elicitation_response(
     resolve_server_request_on_thread_listener(&thread_state, pending_request_id).await;
     drop(permission_guard);
     let interrupted = !matches!(&response, Ok(Ok(_)));
-    let mut response = if pending.user_verification {
-        crate::user_verification_response::from_client_result(response)
-    } else {
-        mcp_server_elicitation_response_from_client_result(response)
-    };
+    let mut response = mcp_server_elicitation_response_from_client_result(response);
 
     if pending.mcp_tool_approval
         && interrupted

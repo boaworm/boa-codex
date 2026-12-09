@@ -180,7 +180,7 @@ async fn sandbox_request_wraps_native_argv_on_executor() {
     .await
     .err()
     .expect("unsupported MXC must fail closed");
-    assert_eq!(error.message, "native MXC is unavailable on this executor");
+    assert_eq!(error.message, "native MXC is not supported in this build");
 }
 
 #[cfg(unix)]

@@ -8,6 +8,18 @@ use opentelemetry_sdk::metrics::data::Metric;
 use opentelemetry_sdk::metrics::data::MetricData;
 use opentelemetry_sdk::metrics::data::ResourceMetrics;
 use std::collections::BTreeMap;
+use std::sync::Mutex;
+use std::sync::MutexGuard;
+
+// Tests that install the process-global metrics client, and tests whose telemetry falls back
+// to it, must not interleave: the fallback would record into the other test's client.
+static GLOBAL_METRICS: Mutex<()> = Mutex::new(());
+
+pub(crate) fn global_metrics_guard() -> MutexGuard<'static, ()> {
+    GLOBAL_METRICS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 pub(crate) fn build_metrics_with_defaults(
     default_tags: &[(&str, &str)],

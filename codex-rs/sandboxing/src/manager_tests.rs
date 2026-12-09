@@ -566,21 +566,8 @@ async fn native_launch_preserves_borrowed_proxy_credentials() -> anyhow::Result<
         .build()
         .await?;
     let handle = proxy.run().await?;
-    let dir = tempfile::tempdir()?;
-    let access_key = dir.path().join("access-key");
-    let secret_key = dir.path().join("secret-key");
-    std::fs::write(&access_key, "aws-test-access-key")?;
-    std::fs::write(&secret_key, "aws-test-secret-key")?;
     let mut config = proxy.current_cfg().await?;
     config.set_credential_broker_enabled(/*enabled*/ true);
-    config.mitm_hooks = serde_json::from_value(serde_json::json!([{
-        "host": "s3.amazonaws.com",
-        "match": {"schemes": ["https"], "ports": [443], "methods": ["GET"], "path_prefixes": ["/"]},
-        "actions": {"aws_sigv4": {
-            "placeholder_access_key_id": "A", "region": "us-east-1", "service": "s3",
-            "access_key_id": {"file": access_key}, "secret_access_key": {"file": secret_key}
-        }}
-    }]))?;
     proxy
         .replace_config_state(codex_network_proxy::build_config_state(
             config,
@@ -602,7 +589,6 @@ async fn native_launch_preserves_borrowed_proxy_credentials() -> anyhow::Result<
     ]);
     let prepared = proxy.prepare_for_optional_environment(raw.clone(), environment_id)?;
     assert_ne!(prepared.env["GH_ENTERPRISE_TOKEN"], token);
-    assert_eq!(prepared.env["AWS_ACCESS_KEY_ID"], "A");
 
     let mut stale = prepared.env.clone();
     stale.insert("GH_HOST".into(), "https://bad.example/path".into());
@@ -614,7 +600,6 @@ async fn native_launch_preserves_borrowed_proxy_credentials() -> anyhow::Result<
     proxy.restore_and_disable_brokered_credentials(&mut powershell, &mut []);
     assert!(!powershell.contains_key(CREDENTIAL_BROKER_ACTIVE_ENV_KEY));
     assert_eq!(powershell["GH_ENTERPRISE_TOKEN"], token);
-    assert_eq!(powershell["AWS_ACCESS_KEY_ID"], "A");
 
     let context = Some(prepared.sandbox_context);
     for (env, context, expected) in [

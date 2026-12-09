@@ -1,18 +1,10 @@
-mod account;
-#[path = "account_system_proxy_tests.rs"]
-mod account_system_proxy;
 
-mod account_thread_usage;
 mod analytics;
 mod application_network;
 #[path = "attached_thread_tests.rs"]
 mod attached_thread;
-mod attestation;
-#[path = "auth_storage_originator_tests.rs"]
-mod auth_storage_originator;
 mod auto_env;
 mod client_metadata;
-mod code_mode_host;
 mod collaboration_mode_list;
 #[cfg(unix)]
 mod command_exec;
@@ -26,10 +18,7 @@ mod config_requirements_desktop;
 #[path = "config_requirements_exec_tests.rs"]
 mod config_requirements_exec;
 mod config_requirements_in_app_browser;
-mod config_requirements_login;
 mod config_rpc;
-#[path = "config_server_tests.rs"]
-mod config_server;
 #[cfg(unix)]
 #[path = "connection_handling_stdio_tests.rs"]
 mod connection_handling_stdio;
@@ -38,20 +27,13 @@ mod connection_handling_websocket;
 mod connection_handling_websocket_compression;
 #[cfg(unix)]
 mod connection_handling_websocket_unix;
-#[path = "critical_path_analytics_tests.rs"]
-mod critical_path_analytics;
-#[cfg(unix)]
-mod curated_mcp_sync;
 mod current_time;
-mod cyber_access_program;
 mod daemon_update_recovery;
-mod daybreak_access;
 mod dynamic_tools;
 mod environment_add;
 mod environment_info;
 mod environment_status;
 mod exec_server_test_support;
-mod executor_mcp;
 mod executor_skills;
 #[path = "executor_skills_spawn_tests.rs"]
 mod executor_skills_spawn;
@@ -63,26 +45,17 @@ mod external_agent_memory_concurrency;
 mod feedback;
 mod frozen_cloud_skills;
 mod fs;
-#[path = "gateway_oauth_tests.rs"]
-mod gateway_oauth;
-mod git_attribution;
 mod guardian_v2;
 mod history_notes_extension;
 mod hooks_list;
 mod host_skills;
-mod https_mock;
 mod imagegen_extension;
 mod initialize;
-mod luna_reserve;
 mod marketplace_add;
 mod marketplace_remove;
 mod marketplace_upgrade;
 mod mcp_connection_sharing;
-mod mcp_event_stream;
-mod mcp_protocol_default;
 mod mcp_resource;
-mod mcp_resource_origin;
-mod mcp_server_elicitation;
 mod mcp_server_status;
 mod mcp_tool;
 mod memory_read;
@@ -97,7 +70,6 @@ mod model_provider_config_tests;
 mod model_provider_enforcement;
 mod model_provider_list_tests;
 mod multi_agent_v2_developer_instructions;
-mod otel;
 mod output_schema;
 mod permission_profile_list;
 mod plan_item;
@@ -105,16 +77,10 @@ mod plugin_install;
 mod plugin_list;
 mod plugin_manifest_cache;
 mod plugin_read;
-mod plugin_reconcile;
 mod plugin_search;
-mod plugin_share;
 mod plugin_uninstall;
 mod process_exec;
 mod projects;
-mod rate_limit_reset_credits;
-mod rate_limits;
-#[path = "rate_limits_identity_tests.rs"]
-mod rate_limits_identity;
 #[cfg(debug_assertions)]
 mod remote_thread_store;
 mod request_permissions;
@@ -126,7 +92,6 @@ mod review;
 mod rollout_compress;
 mod rollout_migration;
 mod safety_check_downgrade;
-mod selected_capability_stack;
 mod selected_environment;
 mod server_diagnostics;
 mod session_end;
@@ -172,8 +137,4 @@ mod turn_start;
 mod turn_steer;
 mod view_image;
 mod web_search;
-mod windows_sandbox_setup;
-mod workspace_routing;
 
-mod user_verification;
-mod user_verification_mcp;

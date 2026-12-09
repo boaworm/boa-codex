@@ -22,9 +22,9 @@ X-Managed = "yes"
 
 #[test]
 fn higher_requirements_merge_provider_fields_and_nested_tables() -> anyhow::Result<()> {
-    let cloud_source = RequirementSource::EnterpriseManaged {
-        id: "req_1".into(),
-        name: "Gateway".into(),
+    let managed_source = RequirementSource::MdmManagedPreferences {
+        domain: "com.openai.codex".into(),
+        key: "requirements".into(),
     };
     let requirements = compose_requirements([
         RequirementsLayerEntry::from_toml(
@@ -43,7 +43,7 @@ X-Managed = "old"
 name = "Other provider"
 "#,
         ),
-        RequirementsLayerEntry::from_toml(cloud_source.clone(), REQUIRED),
+        RequirementsLayerEntry::from_toml(managed_source.clone(), REQUIRED),
     ])?
     .expect("provider requirements must not be discarded");
     let normalized = ConfigRequirements::try_from(requirements.clone())?;
@@ -52,7 +52,7 @@ name = "Other provider"
             .model_provider
             .as_ref()
             .map(|requirement| &requirement.source),
-        Some(&cloud_source)
+        Some(&managed_source)
     );
     let requirements = requirements.into_toml();
     let expected: ConfigRequirementsToml = toml::from_str(

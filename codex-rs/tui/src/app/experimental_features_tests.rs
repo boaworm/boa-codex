@@ -28,7 +28,6 @@ async fn start_feature_server(
         Vec::new(),
         loader,
         /*strict_config*/ false,
-        Default::default(),
         codex_feedback::CodexFeedback::new(),
         /*log_db*/ None,
         /*state_db*/ None,

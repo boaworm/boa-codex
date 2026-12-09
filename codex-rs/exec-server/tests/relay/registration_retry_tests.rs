@@ -82,7 +82,7 @@ impl RegistryFixture {
             static_registry_auth_provider(),
             HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
         )?;
-        let (codex_exe, sandbox_exe) = common::current_test_binary_helper_paths()?;
+        let (codex_exe, sandbox_exe) = crate::common::current_test_binary_helper_paths()?;
         let runtime_paths = ExecServerRuntimeOptions::new(codex_exe, sandbox_exe)?;
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
         let task = AbortOnDropHandle::new(tokio::spawn(

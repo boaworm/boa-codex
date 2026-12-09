@@ -34,10 +34,10 @@ fn parse(contents: &str) -> ConfigRequirementsToml {
     toml::from_str(contents).expect("valid application requirements")
 }
 
-fn cloud_source() -> RequirementSource {
-    RequirementSource::EnterpriseManaged {
-        id: "workspace".to_string(),
-        name: "Workspace policy".to_string(),
+fn system_source() -> RequirementSource {
+    RequirementSource::SystemRequirementsToml {
+        file: crate::AbsolutePathBuf::try_from(std::env::temp_dir().join("requirements.toml"))
+            .expect("absolute requirements path"),
     }
 }
 
@@ -71,14 +71,7 @@ fn application_network_defaults_to_enabled_and_denies_unlisted_domains() {
 
 #[test]
 fn application_network_is_preserved_from_each_managed_source() {
-    for source in [
-        RequirementSource::SystemRequirementsToml {
-            file: crate::AbsolutePathBuf::try_from(std::env::temp_dir().join("requirements.toml"))
-                .expect("absolute requirements path"),
-        },
-        managed_source(),
-        cloud_source(),
-    ] {
+    for source in [system_source(), managed_source()] {
         let requirements = compose_requirements_for_hostname(
             [RequirementsLayerEntry::from_toml(
                 source.clone(),
@@ -147,7 +140,7 @@ fn application_network_uses_regular_toml_precedence() {
         let composed = compose_requirements_for_hostname(
             [
                 RequirementsLayerEntry::from_toml(managed_source(), low),
-                RequirementsLayerEntry::from_toml(cloud_source(), high),
+                RequirementsLayerEntry::from_toml(system_source(), high),
             ],
             /*hostname*/ None,
         )
@@ -171,7 +164,7 @@ fn legacy_application_merge_uses_whole_table_precedence() {
     ] {
         let mut composed = ConfigRequirementsWithSources::default();
         composed.merge_unset_fields(managed_source(), parse(high));
-        composed.merge_unset_fields(cloud_source(), parse(low));
+        composed.merge_unset_fields(system_source(), parse(low));
         assert_eq!(
             composed,
             ConfigRequirementsWithSources {
@@ -185,7 +178,7 @@ fn legacy_application_merge_uses_whole_table_precedence() {
     }
     let mut composed = ConfigRequirementsWithSources::default();
     composed.merge_unset_fields(managed_source(), parse(""));
-    composed.merge_unset_fields(cloud_source(), parse(INSTALLATION));
+    composed.merge_unset_fields(system_source(), parse(INSTALLATION));
     assert_eq!(composed.into_toml(), parse(INSTALLATION));
 }
 
@@ -209,7 +202,7 @@ fn invalid_application_policy_is_rejected_before_layer_overrides() {
         assert!(
             compose_requirements_for_hostname(
                 [
-                    RequirementsLayerEntry::from_toml(cloud_source(), invalid),
+                    RequirementsLayerEntry::from_toml(system_source(), invalid),
                     RequirementsLayerEntry::from_toml(managed_source(), INSTALLATION),
                 ],
                 /*hostname*/ None,
@@ -221,28 +214,15 @@ fn invalid_application_policy_is_rejected_before_layer_overrides() {
 }
 
 #[test]
-fn cloud_bundle_application_network_uses_managed_precedence() {
+fn system_application_network_uses_managed_precedence() {
     let base_dir =
         crate::AbsolutePathBuf::try_from(std::env::temp_dir()).expect("absolute base directory");
-    let bundle = crate::CloudConfigBundle {
-        requirements_toml: crate::CloudRequirementsTomlBundle {
-            enterprise_managed: vec![crate::CloudRequirementsFragment {
-                id: "workspace".to_string(),
-                name: "Workspace".to_string(),
-                contents: WORKSPACE.to_string(),
-            }],
-        },
-        ..Default::default()
-    };
-    let mut layers = crate::CloudConfigBundleLayers::from_bundle(bundle, &base_dir)
-        .expect("load cloud bundle")
-        .enterprise_managed_requirements;
-    layers.push(RequirementsLayerEntry::from_toml(
-        managed_source(),
-        INSTALLATION,
-    ));
+    let layers = vec![
+        RequirementsLayerEntry::from_toml(system_source(), WORKSPACE).with_base_dir(base_dir),
+        RequirementsLayerEntry::from_toml(managed_source(), INSTALLATION),
+    ];
     let composed = compose_requirements_for_hostname(layers, /*hostname*/ None)
-        .expect("compose cloud and installation requirements")
+        .expect("compose system and installation requirements")
         .expect("requirements");
     let expected = MERGED.replace(
         "\"blocked.example.com\" = \"allow\"",

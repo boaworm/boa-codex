@@ -126,7 +126,6 @@ async fn managed_workspace_default_respects_read_only_availability() -> color_ey
             Vec::new(),
             loader_overrides,
             /*strict_config*/ false,
-            Default::default(),
             codex_feedback::CodexFeedback::new(),
             /*log_db*/ None,
             /*state_db*/ None,

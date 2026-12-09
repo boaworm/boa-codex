@@ -3,7 +3,7 @@
 use super::*;
 use crate::config_update::EffectiveConfig;
 use codex_app_server_protocol::ConfigReadParams;
-use codex_model_provider_info::boa_config_path_display;
+use codex_model_provider_info::no_provider_message;
 use codex_model_provider_info::built_in_model_providers;
 use codex_model_provider_info::default_local_provider_id;
 
@@ -81,16 +81,10 @@ impl AppServerSession {
             .await?;
         let config = defaults.config;
         // Local patch (M1.10 item 6): no built-in default provider to assume.
-        let Some(provider) = config
-            .model_provider
-            .as_deref()
-            .or_else(|| default_local_provider_id())
-        else {
-            color_eyre::eyre::bail!(
-                "no model provider is configured: create {}",
-                boa_config_path_display(),
-            );
+        let Some(provider) = config.model_provider.or_else(default_local_provider_id) else {
+            color_eyre::eyre::bail!("{}", no_provider_message());
         };
+        let provider = provider.as_str();
         // The default can change between the two reads. Only apply compatible capabilities.
         let auth_mismatch = built_in_model_providers()
             .get(provider)

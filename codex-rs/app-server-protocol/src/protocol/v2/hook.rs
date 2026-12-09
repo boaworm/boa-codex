@@ -50,8 +50,6 @@ v2_enum_from_core!(
         Mdm,
         SessionFlags,
         Plugin,
-        CloudRequirements,
-        CloudManagedConfig,
         LegacyManagedConfigFile,
         LegacyManagedConfigMdm,
         Unknown,

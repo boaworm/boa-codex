@@ -2,14 +2,7 @@
 
 use super::*;
 use anyhow::Result;
-use codex_config::CloudConfigBundleLoadError;
-use codex_config::CloudConfigBundleLoadErrorCode;
-use codex_config::ThreadConfigContext;
-use codex_config::ThreadConfigLoadError;
-use codex_config::ThreadConfigLoadErrorCode;
-use codex_config::ThreadConfigLoaderFuture;
-use codex_config::ThreadConfigSource;
-use codex_config::test_support::CloudConfigBundleFixture;
+use codex_config::test_support::loader_overrides_with_system_requirements;
 use pretty_assertions::assert_eq;
 use tempfile::tempdir;
 use test_case::test_case;
@@ -35,8 +28,7 @@ async fn provider_requirements_reject_changed_provider_definitions(
     let manager = ConfigManager::new_for_tests(
         home.path().to_path_buf(),
         Vec::new(),
-        LoaderOverrides::without_managed_config_for_tests(),
-        CloudConfigBundleFixture::loader_with_enterprise_requirement(&requirements),
+        loader_overrides_with_system_requirements(home.path(), &requirements),
     );
     let current = manager
         .load_latest_config(Some(workspace.path().to_path_buf()))
@@ -46,8 +38,8 @@ async fn provider_requirements_reject_changed_provider_definitions(
     let changed = ConfigManager::new_for_tests(
         home.path().to_path_buf(),
         Vec::new(),
-        LoaderOverrides::without_managed_config_for_tests(),
-        CloudConfigBundleFixture::loader_with_enterprise_requirement(
+        loader_overrides_with_system_requirements(
+            home.path(),
             requirements.replace(original, replacement),
         ),
     );
@@ -61,67 +53,6 @@ async fn provider_requirements_reject_changed_provider_definitions(
     );
     Ok(())
 }
-struct UnavailableThreadConfig;
-
-impl ThreadConfigLoader for UnavailableThreadConfig {
-    fn load(
-        &self,
-        _context: ThreadConfigContext,
-    ) -> ThreadConfigLoaderFuture<'_, Vec<ThreadConfigSource>> {
-        Box::pin(async {
-            Err(ThreadConfigLoadError::new(
-                ThreadConfigLoadErrorCode::RequestFailed,
-                /*status_code*/ None,
-                "thread config service unavailable",
-            ))
-        })
-    }
-}
-
-#[tokio::test]
-async fn provider_requirements_do_not_reload_thread_config() -> Result<()> {
-    let home = tempdir()?;
-    let mut manager = ConfigManager::without_managed_config_for_tests(home.path().to_path_buf());
-    manager.thread_config_loader = Arc::new(codex_config::StaticThreadConfigLoader::new(vec![
-        ThreadConfigSource::Session(codex_config::SessionThreadConfig {
-            model_provider: Some("retained".into()),
-            model_providers: toml::from_str("[retained]\nname = 'Retained'")?,
-            ..Default::default()
-        }),
-    ]));
-    let current = manager.load_latest_config(/*fallback_cwd*/ None).await?;
-    manager.thread_config_loader = Arc::new(UnavailableThreadConfig);
-    assert!(
-        manager
-            .load_latest_config(/*fallback_cwd*/ None)
-            .await
-            .is_err()
-    );
-    manager.check_thread_model_provider(&current).await?;
-    manager.cloud_config_bundle = Arc::new(RwLock::new(
-        CloudConfigBundleFixture::loader_with_enterprise_requirement("model_provider = 'retained'"),
-    ));
-    let retained = manager
-        .load_retained_session_config(&current.config_layer_stack, &current.cwd)
-        .await?;
-    assert_eq!(retained.model_provider, current.model_provider);
-    let factory = current.http_client_factory();
-    assert_eq!(retained.http_client_factory(), factory);
-
-    manager.cloud_config_bundle = Arc::new(RwLock::new(
-        CloudConfigBundleFixture::loader_with_enterprise_requirement("model_provider = 'other'"),
-    ));
-    assert_eq!(
-        manager
-            .check_thread_model_provider(&current)
-            .await
-            .unwrap_err()
-            .kind(),
-        std::io::ErrorKind::PermissionDenied,
-    );
-    Ok(())
-}
-
 #[tokio::test]
 async fn provider_requirements_ignore_system_defaults_but_reject_requirement_changes() -> Result<()>
 {
@@ -137,7 +68,6 @@ async fn provider_requirements_ignore_system_defaults_but_reject_requirement_cha
         home.path().to_path_buf(),
         Vec::new(),
         overrides,
-        CloudConfigBundleLoader::default(),
     );
     let current = manager.load_latest_config(/*fallback_cwd*/ None).await?;
 
@@ -196,29 +126,17 @@ async fn provider_requirement_load_errors_reject_input() -> Result<()> {
     let previous = ConfigManager::without_managed_config_for_tests(home.path().to_path_buf())
         .load_latest_config(/*fallback_cwd*/ None)
         .await?;
-    for loader in [
-        CloudConfigBundleFixture::loader_with_enterprise_requirement("invalid toml !!!"),
-        CloudConfigBundleLoader::new(async {
-            Err(CloudConfigBundleLoadError::new(
-                CloudConfigBundleLoadErrorCode::RequestFailed,
-                /*status_code*/ None,
-                "policy unavailable",
-            ))
-        }),
-    ] {
-        let manager = ConfigManager::new_for_tests(
-            home.path().to_path_buf(),
-            Vec::new(),
-            LoaderOverrides::without_managed_config_for_tests(),
-            loader,
-        );
-        assert!(
-            manager
-                .check_thread_model_provider(&previous)
-                .await
-                .is_err()
-        );
-    }
+    let manager = ConfigManager::new_for_tests(
+        home.path().to_path_buf(),
+        Vec::new(),
+        loader_overrides_with_system_requirements(home.path(), "invalid toml !!!"),
+    );
+    assert!(
+        manager
+            .check_thread_model_provider(&previous)
+            .await
+            .is_err()
+    );
     Ok(())
 }
 
@@ -229,14 +147,14 @@ async fn catalog_reload_uses_latest_model_provider() -> Result<()> {
     let manager = ConfigManager::new_for_tests(
         home.path().to_path_buf(),
         Vec::new(),
-        LoaderOverrides::without_managed_config_for_tests(),
-        CloudConfigBundleFixture::loader_with_enterprise_requirement(
+        loader_overrides_with_system_requirements(
+            home.path(),
             "model_provider = 'gateway'\n[model_providers.gateway]\nname = 'Gateway'\nbase_url = 'https://example.test'",
         ),
     );
     let startup = manager.load_non_project_config().await?;
     assert_eq!(startup.model_provider_id, "gateway");
-    manager.clear_chatgpt_config_loader();
+    std::fs::remove_file(home.path().join("requirements.toml"))?;
     let refreshed = manager
         .load_startup_config(/*fallback_cwd*/ None)
         .await?

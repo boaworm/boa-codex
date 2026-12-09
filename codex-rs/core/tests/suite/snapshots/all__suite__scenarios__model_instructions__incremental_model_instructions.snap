@@ -15,11 +15,13 @@ Settings:
   stream: true
   tool_choice: "auto"
 -- request 1 (turn) --
-00:additional_tools/developer (2; hash=86ed27a8ce319b21):
-        - namespace/functions; hash=3fd5e7004553e7b9
+00:additional_tools/developer (2; hash=1b6c4df7ada3cc9a):
+        - namespace/functions; hash=e36bff70dcbcabf8
           - function/exec_command
           - function/write_stdin
+          - function/terminate_process
           - function/request_user_input
+          - function/request_permissions
           - function/view_image
         - namespace/multi_agent_v1: Tools for spawning and managing sub-agents.; hash=d492855cc7064c73
           - function/close_agent
@@ -62,11 +64,13 @@ Settings:
 ## Window 2 (after request 4: input diverged at item 01)
 Settings: same as window 1
 -- request 5 (turn) --
-00:additional_tools/developer (2; hash=86ed27a8ce319b21):
-        - namespace/functions; hash=3fd5e7004553e7b9
+00:additional_tools/developer (2; hash=1b6c4df7ada3cc9a):
+        - namespace/functions; hash=e36bff70dcbcabf8
           - function/exec_command
           - function/write_stdin
+          - function/terminate_process
           - function/request_user_input
+          - function/request_permissions
           - function/view_image
         - namespace/multi_agent_v1: Tools for spawning and managing sub-agents.; hash=d492855cc7064c73
           - function/close_agent

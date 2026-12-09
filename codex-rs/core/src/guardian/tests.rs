@@ -31,7 +31,7 @@ use codex_guardian_reviewer::guardian_output_contract_prompt;
 use codex_history::RolloutItem;
 use codex_model_provider::ProviderAuthContext;
 use codex_model_provider::create_model_provider;
-use codex_model_provider_info::OPENAI_PROVIDER_ID;
+use codex_model_provider_info::TEST_LOCAL_ENDPOINT_ID;
 use codex_models_manager::manager::StaticModelsManager;
 use codex_network_proxy::NetworkProxyConfig;
 use codex_prompts::GuardianPolicyInstructions;
@@ -1550,7 +1550,7 @@ async fn guardian_review_uses_model_catalog_override_when_preferred_review_model
     );
     assert_eq!(
         analytics_result.guardian_model_provider_id.as_deref(),
-        Some(OPENAI_PROVIDER_ID)
+        Some(TEST_LOCAL_ENDPOINT_ID)
     );
 
     Ok(())
@@ -1588,7 +1588,7 @@ async fn guardian_review_uses_preferred_review_model_without_model_catalog_overr
     );
     assert_eq!(
         analytics_result.guardian_model_provider_id.as_deref(),
-        Some(OPENAI_PROVIDER_ID)
+        Some(TEST_LOCAL_ENDPOINT_ID)
     );
 
     Ok(())
@@ -1626,7 +1626,7 @@ async fn guardian_review_records_missing_auto_review_model_in_analytics_metadata
     );
     assert_eq!(
         analytics_result.guardian_model_provider_id.as_deref(),
-        Some(OPENAI_PROVIDER_ID)
+        Some(TEST_LOCAL_ENDPOINT_ID)
     );
 
     Ok(())
@@ -2721,6 +2721,12 @@ async fn guardian_review_retries_two_parse_failures_then_approves() -> anyhow::R
         .as_object_mut()
         .unwrap()
         .remove("encrypted_content");
+    // Requests to a provider other than OpenAI never carry the encrypted-argument list,
+    // and this fork has no OpenAI provider.
+    expected
+        .as_object_mut()
+        .unwrap()
+        .remove("encrypted_function_args");
     expected["arguments"] = serde_json::json!(r#"{"target":"/root","message":"opaque-message"}"#);
     let invocation = crate::tools::context::ToolInvocation {
         session: Arc::clone(&session),
@@ -2951,14 +2957,15 @@ async fn guardian_review_routes_required_actions(
             Arc::make_mut(&mut context.model_info).slug = "required-action-model".to_string();
             // The admitted turn has neither this model nor the new requirement.
             let model = &context.model_info.slug;
-            let loader = codex_config::test_support::CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                format!("auto_review.required_on_models = [{model:?}]"),
-            );
+            let loader_overrides =
+                codex_config::test_support::loader_overrides_with_system_requirements(
+                    turn.config.codex_home.as_path(),
+                    format!("auto_review.required_on_models = [{model:?}]"),
+                );
             let snapshot = codex_config::loader::load_guardian_policy_snapshot(
                 LOCAL_FS.as_ref(),
                 turn.config.codex_home.as_path(),
-                &codex_config::LoaderOverrides::without_managed_config_for_tests(),
-                &loader,
+                &loader_overrides,
                 /*revision*/ 1,
             )
             .await?;
@@ -3476,7 +3483,6 @@ async fn guardian_review_session_config_preserves_context_overrides_for_same_eff
     .spawn_config;
 
     let request = super::review_session::review_turn(
-        session.as_ref(),
         &context,
         &guardian_config,
         &review_model,
@@ -3609,7 +3615,6 @@ async fn guardian_review_session_config_uses_explicit_provider_catalog_limits_fo
     .expect("guardian config")
     .spawn_config;
     let request = super::review_session::review_turn(
-        session.as_ref(),
         &context,
         &guardian_config,
         &review_model,

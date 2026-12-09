@@ -35,8 +35,6 @@ pub static CODEX_ALIASES_TEMP_DIR: Option<TestBinaryDispatchGuard> = {
 
 mod abort_lifecycle;
 mod abort_tasks;
-#[path = "actor_access_program_tests.rs"]
-mod actor_access_program;
 mod additional_context;
 #[path = "agent_control_tests.rs"]
 mod agent_control;
@@ -44,7 +42,6 @@ mod agent_execution;
 mod agent_message_wake;
 mod agent_websocket;
 mod agents_md;
-mod app_tool_exposure;
 mod apply_patch_cli;
 mod apply_patch_serialization;
 #[cfg(target_os = "macos")]
@@ -52,18 +49,14 @@ mod apply_patch_system_aliases;
 mod approvals;
 mod audio_duration_store;
 mod audio_truncation;
-mod auth_recovery_policy;
 mod auto_review;
 mod base_instructions;
 mod catalog_permission_messages;
 mod cli_stream;
 mod client;
 mod client_websockets;
-mod cloud_config;
 mod code_mode;
-mod code_mode_elicitation;
 mod code_mode_model_messages;
-mod codex_apps_protocol;
 mod codex_delegate;
 mod collaboration_instructions;
 mod compact;
@@ -71,9 +64,7 @@ mod compact_remote;
 mod compact_resume_fork;
 mod context_annotations;
 mod current_time_reminder;
-mod cyber_access_program;
 mod cyber_exec_policy;
-mod daybreak_access;
 mod deprecation_notice;
 mod direct_tool_metadata;
 mod dynamic_tool_cancellation;
@@ -90,15 +81,11 @@ mod guardian_cached_score;
 #[path = "guardian_checkpoint_migration_tests.rs"]
 mod guardian_checkpoint_migration;
 mod reasoning_replay_metrics;
+mod recover_turn_start_options;
 // Uses the same command-approval harness as guardian_review below.
-mod builtin_model_catalog;
-mod canonical_plugin_connectors;
 mod critical_path_runtime;
 mod gateway_auth;
-mod guardian_connector_trust;
 mod guardian_context_budget;
-#[path = "guardian_cyber_access_program_tests.rs"]
-mod guardian_cyber_access_program;
 mod guardian_history;
 mod guardian_mcp_elicitation;
 #[path = "guardian_persistence_tests.rs"]
@@ -118,9 +105,9 @@ mod interrupt_hooks;
 mod items;
 mod json_result;
 mod live_cli;
+mod managed_requirements;
 #[path = "managed_threads_tests.rs"]
 mod managed_threads;
-mod mcp_auth_elicitation;
 mod mcp_auth_refresh;
 mod mcp_ema_config;
 #[path = "mcp_executor_context_tests.rs"]
@@ -132,7 +119,6 @@ mod mcp_startup_refresh_http_proxy;
 mod mcp_subagent_elicitation;
 mod mcp_tool_cache;
 mod mcp_tool_exposure;
-mod mcp_turn_metadata;
 mod mcp_user_verification;
 mod model_overrides;
 #[path = "model_provider_requirements_tests.rs"]
@@ -147,10 +133,7 @@ mod models_etag_responses;
 mod multi_agent_mode;
 mod multi_agent_resume;
 mod multi_agent_tool_descriptions;
-#[cfg(unix)]
-mod multi_exec_server_sandbox;
 mod network_approval;
-mod openai_file_mcp;
 mod otel;
 mod output_token_replay;
 mod override_updates;
@@ -171,8 +154,6 @@ mod request_permissions;
 mod request_permissions_tool;
 mod request_user_input;
 mod request_user_input_async;
-#[path = "required_access_program_tests.rs"]
-mod required_access_program;
 mod responses_api_proxy_headers;
 mod responses_lite;
 #[cfg(target_os = "linux")]
@@ -185,8 +166,6 @@ mod rmcp_client;
 mod rollout_budget;
 mod rollout_compression;
 mod rollout_list_find;
-mod runtime_auth;
-mod runtime_auth_denials;
 mod safety_buffering;
 mod safety_check_downgrade;
 mod scenarios;

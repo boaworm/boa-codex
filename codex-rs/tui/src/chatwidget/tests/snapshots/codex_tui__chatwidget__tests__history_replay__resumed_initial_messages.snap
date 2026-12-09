@@ -1,0 +1,14 @@
+---
+source: tui/src/chatwidget/tests/history_replay.rs
+assertion_line: 111
+expression: history
+---
+
+  >_ Boa-Codex (v<VERSION>)
+     /home/user/project
+
+
+› hello from user
+
+
+• assistant reply

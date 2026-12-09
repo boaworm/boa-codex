@@ -15,10 +15,13 @@ mod native_tool_review;
 pub(crate) use native_tool_review::review as review_native_tool_call;
 pub(crate) mod leading_cd;
 pub(crate) mod network_approval;
+// boa-codex: the git remote broker.
+pub(crate) mod git_remote;
 pub(crate) mod network_gate;
 pub(crate) mod orchestrator;
 pub(crate) mod outside_access;
 pub(crate) mod parallel;
+pub(crate) mod permission_origins;
 pub(crate) mod registry;
 pub(crate) mod router;
 pub(crate) mod runtimes;

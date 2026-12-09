@@ -39,9 +39,6 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::thread;
 
-#[path = "export_user_verification.rs"]
-mod user_verification;
-
 pub(crate) const GENERATED_TS_HEADER: &str = "// GENERATED CODE! DO NOT MODIFY BY HAND!\n\n";
 const IGNORED_DEFINITIONS: &[&str] = &["Option<()>"];
 const JSON_V1_ALLOWLIST: &[&str] = &["InitializeParams", "InitializeResponse"];
@@ -57,14 +54,6 @@ const EXPERIMENTAL_CLIENT_METHOD_DEPENDENCY_TYPES: &[&str] = &[
     "ThreadSearchOccurrence",
     "ThreadSearchTextRange",
     "TurnSettingsUpdateStatus",
-    "UserVerificationBiometricType",
-    "UserVerificationProof",
-    "UserVerificationCancellationReason",
-    "UserVerificationErrorDetails",
-    "UserVerificationFailureReason",
-    "UserVerificationInvalidRequestReason",
-    "UserVerificationRpcError",
-    "UserVerificationUnavailableReason",
 ];
 const SPECIAL_DEFINITIONS: &[&str] = &[
     "ClientNotification",
@@ -134,7 +123,6 @@ pub fn generate_ts_with_options(
     ClientRequest::export_all_to(out_dir)?;
     export_client_responses(out_dir)?;
     ClientNotification::export_all_to(out_dir)?;
-    crate::UserVerificationRpcError::export_all_to(out_dir)?;
     crate::ModelProviderError::export_all_to(out_dir)?;
 
     ServerRequest::export_all_to(out_dir)?;
@@ -233,10 +221,6 @@ pub fn generate_json_with_experimental(out_dir: &Path, experimental_api: bool) -
         schemas.push(emit(out_dir)?);
     }
 
-    schemas.push(write_json_schema::<crate::UserVerificationRpcError>(
-        out_dir,
-        "v2::UserVerificationRpcError",
-    )?);
     schemas.push(write_json_schema::<
         crate::StartupGatewayOAuthChangedNotification,
     >(out_dir, "v2::StartupGatewayOAuthChangedNotification")?);
@@ -284,11 +268,6 @@ fn filter_experimental_ts(out_dir: &Path) -> Result<()> {
     filter_request_ts(out_dir, "ServerRequest.ts", EXPERIMENTAL_SERVER_METHODS)?;
     filter_experimental_type_fields_ts(out_dir, &registered_fields)?;
     remove_generated_type_files(out_dir, &experimental_method_types, "ts")?;
-    let elicitation_path = out_dir.join("v2/McpServerElicitationRequestParams.ts");
-    if elicitation_path.exists() {
-        let content = fs::read_to_string(&elicitation_path)?;
-        fs::write(elicitation_path, user_verification::filter_ts(&content))?;
-    }
     Ok(())
 }
 
@@ -313,11 +292,6 @@ pub(crate) fn filter_experimental_ts_tree(tree: &mut BTreeMap<PathBuf, String>) 
     }
 
     for (path, content) in tree.iter_mut() {
-        if path.file_stem().and_then(|stem| stem.to_str())
-            == Some("McpServerElicitationRequestParams")
-        {
-            *content = user_verification::filter_ts(content);
-        }
         let Some(type_name) = path.file_stem().and_then(|stem| stem.to_str()) else {
             continue;
         };
@@ -448,7 +422,6 @@ fn filter_experimental_schema(bundle: &mut Value) -> Result<()> {
     prune_experimental_methods(bundle, EXPERIMENTAL_CLIENT_METHODS);
     prune_experimental_methods(bundle, EXPERIMENTAL_SERVER_METHODS);
     remove_experimental_method_type_definitions(bundle);
-    user_verification::filter_json(bundle);
     Ok(())
 }
 
