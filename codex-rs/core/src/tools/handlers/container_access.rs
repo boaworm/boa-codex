@@ -50,17 +50,27 @@ pub(crate) fn create_container_access_tool() -> ToolSpec {
                 .to_string(),
         )),
     )]);
+    // The host decides the tool, so the model is told the one that applies here and does not
+    // have to try the other first.
+    let host = if cfg!(target_os = "macos") {
+        "This machine is a Mac: containers are Apple's `container` command line tool \
+         (`container ls -a`, `container image list`, `container run`, `container build`). \
+         There is no `container ps`. Do not use `docker`: it is not supported here and will \
+         not work."
+    } else {
+        "This machine is Linux: containers are `docker` (and `docker compose`)."
+    };
     ToolSpec::Function(ResponsesApiTool {
         name: TOOL_NAME.to_string(),
-        description: "Asks the user to let your shell commands use containers for the rest of \
-            this session. Without it `docker` and `container` fail inside the sandbox. Call it \
-            when a task needs to build or run a container (Docker, Docker Compose), and not \
-            before. On macOS the tool is Apple's `container` command line tool, not docker; \
-            on Linux it is `docker` (or `docker compose`). Containers can mount any folder of \
-            the machine, so the user is told that this is full access to the machine, and may \
-            say no. If you get a refusal, carry on without containers and tell the user what \
-            they can run themselves. After a grant, run the normal commands in the shell."
-            .to_string(),
+        description: format!(
+            "Asks the user to let your shell commands use containers for the rest of this \
+             session. Without it container commands fail inside the sandbox. {host} Call this \
+             first, before any container command, when a task needs to list, build or run \
+             containers. Containers can mount any folder of the machine, so the user is told \
+             that this is full access to the machine, and may say no. If you get a refusal, \
+             carry on without containers and tell the user what they can run themselves. \
+             After a grant, run the normal commands in the shell."
+        ),
         strict: false,
         defer_loading: None,
         parameters: JsonSchema::object(
@@ -92,12 +102,17 @@ fn warning(runtime: &ContainerRuntime) -> String {
 fn answer_for(runtime: &ContainerRuntime) -> String {
     match runtime {
         ContainerRuntime::AppleContainer { binary } => format!(
-            "Granted for this session. Use the `container` command ({}), not docker: for \
-             example `container ps -a`, `container build`, `container run`.",
+            "Granted for this session. Use the `container` command ({}), not docker, which \
+             does not work here: for example `container ls -a` (there is no `container ps`), \
+             `container image list`, `container run`, `container build`.",
             binary.display()
         ),
+        // Only the real socket path is mounted, not the `/var/run/docker.sock` link that
+        // docker looks at by default, so the command must name the socket.
         ContainerRuntime::Docker { socket } => format!(
-            "Granted for this session. Use `docker` / `docker compose` as usual (socket {}).",
+            "Granted. Put `DOCKER_HOST=unix://{0}` in front of every docker command, for \
+             example `DOCKER_HOST=unix://{0} docker ps` or `DOCKER_HOST=unix://{0} docker \
+             compose up -d`: the default socket path is not available in the sandbox.",
             socket.display()
         ),
     }

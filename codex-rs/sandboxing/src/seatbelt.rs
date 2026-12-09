@@ -958,10 +958,14 @@ pub(crate) fn create_seatbelt_command_args_with_profile(
     policy_sections.push("(deny mach-lookup (xpc-service-name-prefix \"\"))".to_string());
     // boa-codex: the user allowed Apple's `container` for this session. It talks to one
     // launchd service; nothing else is opened. Kept after the deny above, which would
-    // otherwise come last.
+    // otherwise come last. The CLI also asks whether it runs under Rosetta
+    // (`sysctl.proc_translated`) and fails with "Operation not permitted" when refused;
+    // that is the only other thing it needs (found by removing rules one at a time from a
+    // working profile, `container ls -a`).
     if codex_protocol::container_runtime::apple_container_granted() {
         policy_sections.push(format!(
-            "(allow mach-lookup (global-name \"{}\"))",
+            "(allow mach-lookup (global-name \"{}\"))\n\
+             (allow sysctl-read (sysctl-name \"sysctl.proc_translated\"))",
             codex_protocol::container_runtime::APPLE_CONTAINER_MACH_SERVICE
         ));
     }
