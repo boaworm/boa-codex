@@ -152,6 +152,255 @@ fn secrets_in_codex_home_are_hidden() {
     assert_eq!(at("sessions/2026/rollout.jsonl"), (false, false));
 }
 
+/// A profile that reads everything and writes `granted` in each workspace root.
+fn profile_granting_a_subfolder_of_the_workspace_roots() -> PermissionProfile {
+    let policy = FileSystemSandboxPolicy::restricted(vec![
+        special(FileSystemSpecialPath::Root),
+        FileSystemSandboxEntry::new(
+            FileSystemPath::Special {
+                value: FileSystemSpecialPath::project_roots(Some("granted".to_string())),
+            },
+            FileSystemAccessMode::Write,
+        ),
+    ]);
+    PermissionProfile::from_runtime_permissions(&policy, NetworkSandboxPolicy::Restricted)
+}
+
+/// boa-codex: a command started in a subfolder of the launch directory, with a profile
+/// that grants relative to the workspace root, gets the grant where it runs.
+#[test]
+fn workspace_roots_inside_the_confinement_are_bound_where_asked() {
+    let profile = profile_granting_a_subfolder_of_the_workspace_roots();
+    let command_cwd = abs("/work/project/command-cwd");
+
+    let bound = confinement(false).apply(&profile, Some(std::slice::from_ref(&command_cwd)));
+    assert_eq!(
+        access(&bound, "/work/project/command-cwd/granted/child.txt"),
+        (true, true)
+    );
+    assert_eq!(
+        access(&bound, "/work/project/command-cwd/sibling.txt"),
+        (true, false)
+    );
+    assert_eq!(
+        access(&bound, "/work/project/granted/parent.txt"),
+        (true, false)
+    );
+    // Reading everything was not part of the bargain.
+    assert_eq!(access(&bound, "/work/other/a.rs"), (false, false));
+
+    // Without a binding the entry refers to the launch directory, as before.
+    let unbound = confinement(false).apply(&profile, None);
+    assert_eq!(
+        access(&unbound, "/work/project/granted/parent.txt"),
+        (true, true)
+    );
+    assert_eq!(
+        access(&unbound, "/work/project/command-cwd/granted/child.txt"),
+        (true, false)
+    );
+}
+
+/// boa-codex: binding `:workspace_roots` cannot carry a grant out of the confinement.
+#[test]
+fn workspace_roots_outside_the_confinement_get_nothing() {
+    let profile = profile_granting_a_subfolder_of_the_workspace_roots();
+    let outside = abs("/work/other");
+
+    let bound = confinement(false).apply(&profile, Some(std::slice::from_ref(&outside)));
+    assert_eq!(access(&bound, "/work/other/granted/x"), (false, false));
+    assert_eq!(access(&bound, "/work/other/a.rs"), (false, false));
+    assert_eq!(access(&bound, "/work/project/granted/x"), (true, false));
+
+    // The same for a profile that writes its whole workspace root.
+    let bound = confinement(false).apply(
+        &PermissionProfile::workspace_write(),
+        Some(std::slice::from_ref(&outside)),
+    );
+    assert_eq!(access(&bound, "/work/other/a.rs"), (false, false));
+
+    // A root given through `..` is where it resolves to.
+    let escaped = abs("/work/project/../other");
+    let bound = confinement(false).apply(&profile, Some(std::slice::from_ref(&escaped)));
+    assert_eq!(access(&bound, "/work/other/granted/x"), (false, false));
+}
+
+/// boa-codex: a working directory outside the roots is refused before a command starts.
+#[test]
+fn working_directories_outside_the_roots_are_not_allowed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let base = dir.path().canonicalize().expect("canonical");
+    std::fs::create_dir_all(base.join("launch/sub")).expect("sub");
+    std::fs::create_dir_all(base.join("sibling")).expect("sibling");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(base.join("sibling"), base.join("launch/link")).expect("symlink");
+    let at = |path: &str| AbsolutePathBuf::from_absolute_path(base.join(path)).expect("absolute");
+    let confined = |allow_outside_reads| {
+        CwdConfinement::new(vec![at("launch")], Vec::new(), allow_outside_reads, false)
+            .expect("confined")
+    };
+
+    assert!(confined(false).allows_cwd(&at("launch")));
+    assert!(confined(false).allows_cwd(&at("launch/sub")));
+    // Not there yet: judged by its name.
+    assert!(confined(false).allows_cwd(&at("launch/missing")));
+    assert!(!confined(false).allows_cwd(&at("sibling")));
+    assert!(!confined(false).allows_cwd(&at("launch/../sibling")));
+    assert!(!confined(false).allows_cwd(&at("launch-not")));
+    #[cfg(unix)]
+    assert!(!confined(false).allows_cwd(&at("launch/link")));
+    // With outside reads allowed the command can read its working directory anywhere.
+    assert!(confined(true).allows_cwd(&at("sibling")));
+}
+
+/// boa-codex: `sessions` and `history.jsonl` are written by the first turn. The profile
+/// must not depend on whether that has happened yet.
+#[test]
+fn secrets_in_codex_home_are_hidden_before_they_exist() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let home = dir.path().canonicalize().expect("canonical");
+    // Codex's own executable is a runtime root too; nothing is denied below a file.
+    let exe = home.join("bin-codex");
+    std::fs::write(&exe, "").expect("exe");
+    let exe = AbsolutePathBuf::from_absolute_path(exe).expect("absolute path");
+    let home = AbsolutePathBuf::from_absolute_path(home).expect("absolute path");
+    let root = abs("/work/project");
+    let confinement = CwdConfinement::new(
+        vec![root.clone()],
+        vec![home.clone(), exe.clone()],
+        false,
+        false,
+    )
+    .expect("confined");
+
+    let before = confinement.apply(&PermissionProfile::workspace_write(), None);
+    let at = |path: &str| access_in(&before, &root, home.join(path).as_path());
+    assert_eq!(at("config.toml"), (true, false));
+    for secret in CODEX_HOME_SECRETS {
+        assert_eq!(at(secret), (false, false), "{secret}");
+    }
+    assert_eq!(at("sessions/2026/rollout.jsonl"), (false, false));
+    assert_eq!(access_in(&before, &root, exe.as_path()), (true, false));
+    let denied_below_exe = before
+        .file_system_sandbox_policy()
+        .entries
+        .iter()
+        .any(|entry| {
+            matches!(&entry.path, FileSystemPath::Path { path }
+                if path.to_abs_path().is_ok_and(|path| {
+                    path != exe && path.as_path().starts_with(exe.as_path())
+                }))
+        });
+    assert!(!denied_below_exe);
+
+    std::fs::create_dir_all(home.join("sessions/2026")).expect("sessions");
+    std::fs::write(home.join("history.jsonl"), "").expect("history");
+    std::fs::write(home.join("auth.json"), "{}").expect("auth");
+    let after = confinement.apply(&PermissionProfile::workspace_write(), None);
+    assert_eq!(before, after);
+}
+
+/// boa-codex: Codex started in its own home. The read entry for the Codex home must not
+/// stand in for the launch directory's write entry.
+#[test]
+fn launch_directory_that_is_the_codex_home_keeps_its_access() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let home = dir.path().canonicalize().expect("canonical");
+    std::fs::write(home.join("auth.json"), "{}").expect("auth");
+    let home = AbsolutePathBuf::from_absolute_path(home).expect("absolute path");
+    let confinement = CwdConfinement::new(vec![home.clone()], vec![home.clone()], false, false)
+        .expect("confined");
+
+    for profile in [
+        PermissionProfile::Disabled,
+        PermissionProfile::workspace_write(),
+    ] {
+        let profile = confinement.apply(&profile, None);
+        let at = |path: &str| access_in(&profile, &home, home.join(path).as_path());
+        assert_eq!(at("notes.txt"), (true, true));
+        assert_eq!(at("sub/notes.txt"), (true, true));
+        // The secrets stay hidden, existing or not, although the folder is writable.
+        assert_eq!(at("auth.json"), (false, false));
+        assert_eq!(at(".env"), (false, false));
+        assert_eq!(at("history.jsonl"), (false, false));
+        assert_eq!(at("sessions/2026/rollout.jsonl"), (false, false));
+        // Applying it again keeps the write entry.
+        assert_eq!(confinement.apply(&profile, None), profile);
+    }
+
+    // A profile that may only read the launch directory still only reads it.
+    let profile = confinement.apply(&PermissionProfile::read_only(), None);
+    let at = |path: &str| access_in(&profile, &home, home.join(path).as_path());
+    assert_eq!(at("notes.txt"), (true, false));
+    assert_eq!(at("auth.json"), (false, false));
+}
+
+/// boa-codex: what git executes is read-only before it exists, so it cannot be created.
+#[test]
+fn missing_git_config_and_hooks_cannot_be_created() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().canonicalize().expect("canonical");
+    std::fs::create_dir_all(root.join(".git/objects")).expect("objects");
+    std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").expect("HEAD");
+    let root = AbsolutePathBuf::from_absolute_path(root).expect("absolute path");
+    let confinement =
+        CwdConfinement::new(vec![root.clone()], Vec::new(), false, false).expect("confined");
+
+    for profile in [
+        PermissionProfile::Disabled,
+        PermissionProfile::workspace_write(),
+    ] {
+        let profile = confinement.apply(&profile, None);
+        let at = |path: &str| access_in(&profile, &root, root.join(path).as_path());
+        assert_eq!(at(".git/objects/ab"), (true, true));
+        assert_eq!(at(".git/HEAD"), (true, true));
+        assert_eq!(at(".git/config"), (true, false));
+        assert_eq!(at(".git/config.worktree"), (true, false));
+        assert_eq!(at(".git/hooks"), (true, false));
+        assert_eq!(at(".git/hooks/pre-commit"), (true, false));
+        // Applying it again changes nothing.
+        assert_eq!(confinement.apply(&profile, None), profile);
+    }
+}
+
+/// boa-codex: without a `.git` directory there is nothing to protect, and `git init` has
+/// to be able to create one. A `.git` file (linked worktree) has nothing below it.
+#[test]
+fn launch_directory_without_a_git_directory_gets_no_git_entries() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let base = dir.path().canonicalize().expect("canonical");
+    std::fs::create_dir_all(base.join("plain")).expect("plain");
+    std::fs::create_dir_all(base.join("linked")).expect("linked");
+    std::fs::write(base.join("linked/.git"), "gitdir: /elsewhere\n").expect(".git file");
+
+    for name in ["plain", "linked"] {
+        let root = AbsolutePathBuf::from_absolute_path(base.join(name)).expect("absolute path");
+        let confinement =
+            CwdConfinement::new(vec![root.clone()], Vec::new(), false, false).expect("confined");
+        let profile = confinement.apply(&PermissionProfile::workspace_write(), None);
+        let below_git = profile
+            .file_system_sandbox_policy()
+            .entries
+            .iter()
+            .filter(|entry| {
+                matches!(&entry.path, FileSystemPath::Path { path }
+                    if path.to_abs_path().is_ok_and(|path| {
+                        path.as_path().starts_with(root.join(".git").as_path())
+                    }))
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        assert_eq!(
+            below_git,
+            vec![FileSystemSandboxEntry::new(
+                root.join(".git").into(),
+                FileSystemAccessMode::Write
+            )],
+            "{name}"
+        );
+    }
+}
+
 #[test]
 fn rust_projects_get_a_cargo_home_of_their_own() {
     // Only meaningful when the test itself runs without CARGO_HOME, which is how the
@@ -277,6 +526,36 @@ fn granted_repository_keeps_config_and_hooks_read_only() {
     assert_eq!(at(".git/hooks/pre-commit"), (true, false));
 }
 
+/// boa-codex: a granted git directory without `hooks` or `config.worktree` must not get
+/// them from a confined command.
+#[test]
+fn granted_git_dir_protects_what_does_not_exist_yet() {
+    let (_dir, repo, root) = repo_with_subfolder();
+    std::fs::remove_dir(repo.join(".git/hooks")).expect("remove hooks");
+    std::fs::remove_file(repo.join(".git/config")).expect("remove config");
+
+    for grant in [repo.join(".git"), repo.clone()] {
+        let grants = [write_grant(&grant), write_grant(&repo.join(".git"))];
+        let profile = profile_with_grants(&root, &grants);
+        let at = |path: &str| access_in(&profile, &root, repo.join(path).as_path());
+        assert_eq!(at(".git/objects/ab/cd"), (true, true));
+        assert_eq!(at(".git/config"), (true, false));
+        assert_eq!(at(".git/config.worktree"), (true, false));
+        assert_eq!(at(".git/hooks"), (true, false));
+        assert_eq!(at(".git/hooks/pre-commit"), (true, false));
+    }
+
+    // An explicit grant on exactly `config.worktree` wins, like one on `config`.
+    let grants = [
+        write_grant(&repo.join(".git")),
+        write_grant(&repo.join(".git/config.worktree")),
+    ];
+    let profile = profile_with_grants(&root, &grants);
+    let at = |path: &str| access_in(&profile, &root, repo.join(path).as_path());
+    assert_eq!(at(".git/config.worktree"), (true, true));
+    assert_eq!(at(".git/config"), (true, false));
+}
+
 #[test]
 fn explicit_grant_on_git_config_wins() {
     let (_dir, repo, root) = repo_with_subfolder();
@@ -287,9 +566,16 @@ fn explicit_grant_on_git_config_wins() {
 
     assert_eq!(
         git_read_only_entries(&grants),
-        vec![read(
-            AbsolutePathBuf::from_absolute_path(repo.join(".git/hooks")).expect("absolute path")
-        )]
+        vec![
+            read(
+                AbsolutePathBuf::from_absolute_path(repo.join(".git/config.worktree"))
+                    .expect("absolute path")
+            ),
+            read(
+                AbsolutePathBuf::from_absolute_path(repo.join(".git/hooks"))
+                    .expect("absolute path")
+            ),
+        ]
     );
     let profile = profile_with_grants(&root, &grants);
     let at = |path: &str| access_in(&profile, &root, repo.join(path).as_path());

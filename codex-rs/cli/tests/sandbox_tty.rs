@@ -57,7 +57,7 @@ async fn sandbox_blocks_terminal_input_injection() -> anyhow::Result<()> {
     assert!(availability.status.success(), "{availability:?}");
 
     let codex_home = TempDir::new()?;
-    common::write_boa_config(codex_home.path())?;
+    common::write_provider_config(codex_home.path())?;
     let mut env: HashMap<String, String> = std::env::vars().collect();
     env.insert(
         "CODEX_HOME".to_string(),

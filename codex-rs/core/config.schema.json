@@ -8585,7 +8585,7 @@
       "type": "string"
     },
     "local_endpoints": {
-      "description": "Local patch: provider ids probed by the startup endpoint picker, in display order. Defaults to every endpoint in `$CODEX_HOME/boa-config.json`. Other ids must be defined under `[model_providers.<id>]`.",
+      "description": "Local patch: provider ids probed by the startup endpoint picker, in display order. Each id is a `[model_providers.<id>]` block. Defaults to every provider with a `base_url`, sorted by id.",
       "items": {
         "type": "string"
       },

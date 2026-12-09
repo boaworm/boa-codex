@@ -19,11 +19,17 @@ pub struct ProviderCapabilities {
 }
 
 impl Default for ProviderCapabilities {
+    // boa-codex: every provider is a self-hosted, OpenAI-compatible endpoint from
+    // `config.toml`. Hosted image generation and hosted web search are services of
+    // OpenAI's own API that such a server does not have, so they are reported as not
+    // available and the model is never offered those tools. The tool code itself stays.
+    // There is no per-provider override for these two: `[model_providers.<id>.capabilities]`
+    // only knows `external_web_access` and `remote_compaction`, which still apply.
     fn default() -> Self {
         Self {
             reasoning_summaries: true,
-            image_generation: true,
-            web_search: true,
+            image_generation: false,
+            web_search: false,
             external_web_access: true,
             remote_compaction: RemoteCompactionSupport::Unsupported,
         }

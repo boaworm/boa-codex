@@ -14,7 +14,7 @@ use std::os::unix::fs::PermissionsExt;
 #[tokio::test]
 async fn migration_requires_consent_and_preserves_shared_database_mode() -> Result<()> {
     let home = tempfile::tempdir()?;
-    common::write_boa_config(home.path())?;
+    common::write_provider_config(home.path())?;
     let sqlite = SqliteConfig::new_for_testing(home.path().to_path_buf().try_into()?);
     let mut empty = assert_cmd::Command::new(codex_utils_cargo_bin::cargo_bin("codex")?);
     let empty = empty

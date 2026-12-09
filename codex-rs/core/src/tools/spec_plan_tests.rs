@@ -208,7 +208,64 @@ async fn probe_with(
 ) -> ToolPlanProbe {
     let (_session, mut turn) = make_session_and_context().await;
     configure_turn(&mut turn);
+    offer_hosted_tools(&mut turn);
     ToolPlanProbe::from_router(plan_with_model(&turn, turn.model_info(), inputs))
+}
+
+/// boa-codex: an endpoint from `config.toml` reports hosted web search and hosted image
+/// generation as not available, so the model is never offered them. The planning code
+/// for those tools is kept, and these tests keep covering it: they plan for the same
+/// provider with the two capabilities switched on, as every provider had them before.
+/// `local_endpoints_are_not_offered_hosted_tools` covers what a real endpoint gets.
+fn offer_hosted_tools(turn: &mut TurnContext) {
+    turn.provider = codex_model_provider::create_model_provider_with_hosted_tools_for_tests(
+        turn.provider.info().clone(),
+        turn.auth_manager.clone(),
+    );
+}
+
+/// boa-codex: with the provider as configuration builds it, neither hosted web search nor
+/// image generation is offered, whatever the features, the model and the mode say.
+#[tokio::test]
+async fn local_endpoints_are_not_offered_hosted_tools() {
+    let (_session, mut turn) = make_session_and_context().await;
+    use_actor_authorized_provider(&mut turn);
+    set_feature(&mut turn, Feature::StandaloneWebSearch, /*enabled*/ true);
+    set_web_search_mode(&mut turn, WebSearchMode::Live);
+    update_turn_settings_for_test(&mut turn, |settings| {
+        let model = Arc::make_mut(&mut settings.model_info);
+        model.input_modalities = vec![InputModality::Image];
+        model.supports_search_tool = true;
+    });
+    let inputs = || ToolPlanInputs {
+        extension_tool_executors: vec![
+            Arc::new(TestNamespaceExtensionTool {
+                namespace: "image_gen",
+                tool_name: "imagegen",
+            }),
+            Arc::new(TestNamespaceExtensionTool {
+                namespace: "web",
+                tool_name: "run",
+            }),
+        ],
+        ..ToolPlanInputs::default()
+    };
+
+    let plan = ToolPlanProbe::from_router(plan_with_model(&turn, turn.model_info(), inputs()));
+    plan.assert_visible_lacks(&["web_search", "web", "image_gen"]);
+
+    // The same turn with the capabilities on is offered them, so the absence above is
+    // the provider's doing and not a gap in this setup.
+    offer_hosted_tools(&mut turn);
+    let plan = ToolPlanProbe::from_router(plan_with_model(&turn, turn.model_info(), inputs()));
+    plan.assert_visible_contains(&["image_gen"]);
+    assert!(
+        plan.visible_names
+            .iter()
+            .any(|name| name == "web_search" || name == "web"),
+        "{:?}",
+        plan.visible_names
+    );
 }
 
 fn plan_with_model(
@@ -525,6 +582,7 @@ async fn allowed_tools_filter_sources_before_code_mode_and_discovery() {
         Some(Vec::new()),
     ] {
         let (_, mut turn) = make_session_and_context().await;
+        offer_hosted_tools(&mut turn);
         set_feature(&mut turn, Feature::CodeMode, /*enabled*/ true);
         set_web_search_mode(&mut turn, WebSearchMode::Live);
         update_turn_settings_for_test(&mut turn, |settings| {

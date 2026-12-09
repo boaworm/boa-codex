@@ -614,6 +614,8 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
         ephemeral: ephemeral.then_some(true),
         bypass_hook_trust: bypass_hook_trust.then_some(true),
         additional_writable_roots: add_dir,
+        // boa-codex: a session keeps `:workspace_roots` on the launch directory.
+        confine_workspace_roots_to_cwd: false,
     };
 
     let build_config = |overrides| {

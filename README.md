@@ -31,8 +31,11 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
   remote) asks first. The same two stay read-only in a git directory you approve
   elsewhere: a write approval for a `.git` folder (or a bare repository, or a folder
   with a `.git` in it) does not cover its `config` and `hooks`, unless you approve
-  exactly that path. Hooks or configuration that do not exist yet are not protected,
-  and repositories nested deeper in an approved folder are not looked for.
+  exactly that path. `config.worktree` is covered too, and all three are protected
+  whether or not they exist yet; the one exception is a launch directory with no `.git`
+  at all, where `git init` must still work. Repositories nested deeper in an approved
+  folder are not looked for.
+  Confined commands run without a login shell, so `~/.profile` and the like are not read.
   Reading or writing anywhere else asks
   you, path by path; approving a directory covers what is below it. Approvals last
   until `/clear`, a new session or a restart. Readable without asking: the OS

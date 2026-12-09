@@ -111,11 +111,11 @@ pub async fn write_models_cache_with_models(
     codex_home: &Path,
     models: Vec<ModelInfo>,
 ) -> std::io::Result<()> {
-    let config = codex_core::config::ConfigBuilder::default()
-        .loader_overrides(codex_config::LoaderOverrides::without_managed_config_for_tests())
-        .codex_home(codex_home.to_path_buf())
-        .build()
-        .await?;
+    let mut config = load_config(codex_home).await?;
+    if declare_model_catalog(codex_home, &config)? {
+        // The catalog URL is part of the identity the cache is stored under.
+        config = load_config(codex_home).await?;
+    }
     let auth = codex_login::CodexAuth::from_auth_storage(
         codex_home,
         config.cli_auth_credentials_store_mode,
@@ -131,4 +131,45 @@ pub async fn write_models_cache_with_models(
     );
     let cache_path = codex_home.join("models_cache.json");
     std::fs::write(cache_path, serde_json::to_string_pretty(&cache)?)
+}
+
+async fn load_config(codex_home: &Path) -> std::io::Result<codex_core::config::Config> {
+    codex_core::config::ConfigBuilder::default()
+        .loader_overrides(codex_config::LoaderOverrides::without_managed_config_for_tests())
+        .codex_home(codex_home.to_path_buf())
+        .build()
+        .await
+}
+
+/// boa-codex: a provider with a `base_url` and no `model_catalog_url` is one of the user's
+/// own servers, which have no model catalog (`codex_model_provider_info::is_local_endpoint`);
+/// the server then builds a one-entry catalog for the selected model and never reads
+/// `models_cache.json` (`core/src/config/mod.rs`, `local_endpoint_model_catalog`). A test
+/// that writes a models cache is a test of a provider that has a catalog, so say so in
+/// its `[model_providers.<id>]` table. The cache written right after is fresh, so the URL
+/// itself is not fetched. Returns whether `config.toml` changed.
+fn declare_model_catalog(
+    codex_home: &Path,
+    config: &codex_core::config::Config,
+) -> std::io::Result<bool> {
+    let provider = &config.model_provider;
+    let Some(base_url) = provider.base_url.as_deref() else {
+        return Ok(false);
+    };
+    if provider.model_catalog_url.is_some() {
+        return Ok(false);
+    }
+    let path = codex_home.join("config.toml");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Ok(false);
+    };
+    let header = format!("[model_providers.{}]", config.model_provider_id);
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let Some(index) = lines.iter().position(|line| line.trim() == header) else {
+        return Ok(false);
+    };
+    let catalog_url = format!("{}/models", base_url.trim_end_matches('/'));
+    lines.insert(index + 1, format!("model_catalog_url = {catalog_url:?}"));
+    std::fs::write(&path, lines.join("\n") + "\n")?;
+    Ok(true)
 }

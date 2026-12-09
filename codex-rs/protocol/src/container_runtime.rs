@@ -15,8 +15,10 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
-/// The launchd service Apple's `container` talks to.
-pub const APPLE_CONTAINER_MACH_SERVICE: &str = "com.apple.container.apiserver";
+/// The launchd services Apple's `container` talks to all start with this: the API server
+/// (`...apiserver`) and helpers such as `...core.container-core-images`, which `container
+/// image list` needs.
+pub const APPLE_CONTAINER_MACH_SERVICE_PREFIX: &str = "com.apple.container.";
 
 static APPLE_CONTAINER_GRANTED: AtomicBool = AtomicBool::new(false);
 

@@ -2718,6 +2718,13 @@ fn assert_config_layers(
     } else {
         layers
     };
+    // boa-codex: a config without `[model_providers.<id>]` gets its provider from
+    // `TestAppServer` as a `-c` override, which is the session-flags layer.
+    let layers: Vec<_> = layers
+        .iter()
+        .filter(|layer| !matches!(layer.name, ConfigLayerSource::SessionFlags))
+        .collect();
+    let layers = layers.as_slice();
     let layers = if let Some(file) = managed_file {
         let (managed, remaining) = layers.split_first().expect("managed config layer");
         assert_eq!(

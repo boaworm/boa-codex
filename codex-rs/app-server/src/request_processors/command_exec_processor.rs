@@ -151,6 +151,25 @@ impl CommandExecRequestProcessor {
         }
 
         let cwd = cwd.map_or_else(|| self.config.cwd.clone(), |cwd| self.config.cwd.join(cwd));
+        // boa-codex: a working directory outside the launch directory is refused here.
+        // The command would be started there without being able to read it, and fail in
+        // ways that do not name the cause (`apply_patch`: "Failed to determine current
+        // directory"). `allow_outside_reads` and `allow_outside_writes` lift this, as
+        // they lift the confinement itself.
+        if let Some(confinement) = codex_protocol::cwd_confinement::active()
+            && !confinement.allows_cwd(&cwd)
+        {
+            let roots = confinement
+                .roots()
+                .iter()
+                .map(|root| format!("`{}`", root.display()))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(invalid_request(format!(
+                "command/exec cwd `{}` is outside the launch directory {roots}: commands are confined to it. Start Codex in that directory, add it with `--add-dir`, or enable `allow_outside_reads`.",
+                cwd.display()
+            )));
+        }
         let mut env = create_env(
             &self.config.permissions.shell_environment_policy,
             /*thread_id*/ None,
@@ -214,6 +233,10 @@ impl CommandExecRequestProcessor {
             let overrides = ConfigOverrides {
                 cwd: Some(cwd.to_path_buf()),
                 default_permissions: Some(permission_profile),
+                // boa-codex: the profile was asked for together with this working
+                // directory, so its `:workspace_roots` entries mean this directory and
+                // not the launch directory around it.
+                confine_workspace_roots_to_cwd: true,
                 ..Default::default()
             };
             let config = self

@@ -150,6 +150,20 @@ fn post_unified_exec_tool_use_payload(
     })
 }
 
+/// boa-codex: the `login` choice for a command that runs under the cwd confinement.
+///
+/// A login shell reads the user's startup files (`~/.profile`, `~/.zprofile`,
+/// `~/.bash_profile`), which the confinement does not let a command read, so every
+/// command printed `sh: ~/.profile: Operation not permitted` on stderr and the model saw
+/// it. Those files were never applied to confined commands; all that is given up is the
+/// system-wide profile (`/etc/profile`, `/etc/zprofile`). `PATH` and the toolchain
+/// variables reach the command through the environment Codex itself was started with
+/// (`exec_env::create_env`), not through shell startup. A request for a login shell is
+/// answered with a plain one rather than an error: it could not have had its effect.
+pub(crate) fn login_under_confinement(login: Option<bool>, confined: bool) -> Option<bool> {
+    if confined { Some(false) } else { login }
+}
+
 pub(crate) fn get_command(
     args: &ExecCommandArgs,
     session_shell: Arc<Shell>,

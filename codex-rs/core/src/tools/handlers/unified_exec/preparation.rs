@@ -266,6 +266,9 @@ impl<'a> ParsedExecCommand<'a> {
                 )));
             }
         }
+        // boa-codex: no login shell under the cwd confinement, see `login_under_confinement`.
+        args.login =
+            super::login_under_confinement(args.login, cwd_confinement::active().is_some());
         let resolved_command =
             get_command(&args, shell, turn_environment.config().allow_login_shell)
                 .map_err(FunctionCallError::RespondToModel)?;

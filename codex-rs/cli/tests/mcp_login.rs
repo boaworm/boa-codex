@@ -47,7 +47,6 @@ impl Fixture {
     async fn with_scopes(client_secret: Option<&'static str>, scopes: &[&str]) -> Result<Self> {
         let server = MockServer::start().await;
         let home = TempDir::new()?;
-        common::write_boa_config(home.path())?;
         let issuer = format!("{}/mcp", server.uri());
         let saved_client_secret = client_secret
             .map(|secret| format!("client_secret = \"{secret}\"\n"))
@@ -66,6 +65,7 @@ impl Fixture {
              {saved_client_secret}"
             ),
         )?;
+        common::write_provider_config(home.path())?;
         let fixture = Self {
             server,
             home,
@@ -279,6 +279,8 @@ async fn add_persists_client_secret_for_subsequent_login_without_disclosure() ->
         fixture.home.path().join("config.toml"),
         "mcp_oauth_credentials_store = \"file\"\n",
     )?;
+    // The rewrite above dropped the provider that the fixture had declared.
+    common::write_provider_config(fixture.home.path())?;
     // Stop automatic login before browser launch, then retry with valid metadata.
     Mock::given(method("GET"))
         .and(path("/.well-known/oauth-authorization-server/mcp"))

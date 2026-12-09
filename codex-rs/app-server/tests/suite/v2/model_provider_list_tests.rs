@@ -19,9 +19,11 @@ const CLEARED_AUTH_ENV: &[(&str, Option<&str>)] = &[
 #[tokio::test]
 async fn list_without_provider_definitions_has_only_the_endpoint_row() -> Result<()> {
     // boa-codex: the server does not start without a provider (`core/src/config/mod.rs`,
-    // "no model provider is configured"), so `TestAppServer` writes one config.toml
-    // endpoint. With no `[model_providers]` block that endpoint is the only row and the
-    // default, and the retired `openai_base_url` key does not reach the provider rows.
+    // "no model provider is configured"), so `TestAppServer` declares one. It is the only
+    // row and the default, and the retired `openai_base_url` key does not reach the
+    // provider rows. There are no built-in rows outside test binaries
+    // (`built_in_model_providers`), so the row is an ordinary configured provider: its
+    // address is listed and it is editable (`supported_fields`).
     for config in [
         "",
         "openai_base_url = 'https://proxy.example.test/v1'",
@@ -44,8 +46,8 @@ async fn list_without_provider_definitions_has_only_the_endpoint_row() -> Result
                 "data": [{
                     "id": "local-test",
                     "name": "Local test endpoint",
-                    "baseUrl": null,
-                    "canEdit": false,
+                    "baseUrl": "http://127.0.0.1:9/v1",
+                    "canEdit": true,
                     "settings": {"type": "customGateway", "auth": {"mode": "none"}},
                 }],
                 "defaultProviderId": "local-test",
@@ -121,8 +123,8 @@ base_url = "https://managed.example.test"
                     "baseUrl":null, "settings":{"type":"customGateway", "auth":{"mode":"externallyConfigured", "envKey":"EXTERNAL_KEY"}},
                 },
                 {
-                    "id":"office", "name":"Office gateway", "canEdit":false,
-                    "baseUrl":null, "settings":{"type":"customGateway", "auth":{"mode":"none"}},
+                    "id":"office", "name":"Office gateway", "canEdit":true,
+                    "baseUrl":"http://127.0.0.1:9/v1", "settings":{"type":"customGateway", "auth":{"mode":"none"}},
                 },
                 {
                     "id":"query", "name":"Query gateway", "canEdit":true,

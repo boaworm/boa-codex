@@ -434,8 +434,11 @@ impl Permissions {
         snapshot: PermissionProfileSnapshot,
     ) -> ConstraintResult<()> {
         let permission_profile = Constrained::allow_only(snapshot.permission_profile().clone());
-        self.permission_profile_state =
-            PermissionProfileState::from_constrained_snapshot(permission_profile, snapshot)?;
+        self.permission_profile_state = PermissionProfileState::from_constrained_snapshot(
+            permission_profile,
+            snapshot,
+            /*confinement_workspace_roots*/ None,
+        )?;
         Ok(())
     }
 
@@ -443,6 +446,15 @@ impl Permissions {
     /// materialization has been applied.
     pub fn permission_profile(&self) -> &PermissionProfile {
         self.permission_profile_state.permission_profile()
+    }
+
+    /// boa-codex: the profile as configured, before the cwd confinement narrowed it.
+    /// For the shared sandbox launcher only, which confines each command to that
+    /// command's own launch directory (`CwdConfinement::apply`) instead of the
+    /// process-wide one. It is NOT confined: never run a command with it directly.
+    pub fn permission_profile_before_confinement(&self) -> &PermissionProfile {
+        self.permission_profile_state
+            .permission_profile_before_confinement()
     }
 
     pub fn can_set_permission_profile(
@@ -1808,7 +1820,12 @@ impl Config {
     /// boa-codex: confines model-driven filesystem access to the launch
     /// directory, asking before anything else, unless `allow_outside_reads` /
     /// `allow_outside_writes` are enabled. Call once with the final startup config.
-    pub fn install_cwd_confinement(&mut self) {
+    ///
+    /// Returns the confinement this config asks for, or `None` when it asks for none.
+    /// That is not necessarily the installed one: installing is process-wide and the
+    /// first call wins. A process that starts commands for several launch directories
+    /// (the shared sandbox launcher) applies the returned value to each command itself.
+    pub fn install_cwd_confinement(&mut self) -> Option<CwdConfinement> {
         let mut roots = vec![self.cwd.clone()];
         roots.extend(self.permissions.workspace_roots().iter().cloned());
         // Codex home is readable without asking; writing to it is not. So is the
@@ -1852,7 +1869,7 @@ impl Config {
                 ));
             }
             let confinement = confinement.with_git_config_read_roots(git_config.granted);
-            codex_protocol::cwd_confinement::install(confinement);
+            codex_protocol::cwd_confinement::install(confinement.clone());
             if !self.features.enabled(Feature::AllowOutsideReads) {
                 codex_protocol::cwd_confinement::gate_parent_items();
             }
@@ -1861,7 +1878,9 @@ impl Config {
                 self.startup_warnings
                     .push(format!("could not confine the permission profile: {err}"));
             }
+            return Some(confinement);
         }
+        None
     }
 
     /// boa-codex: parent folders' instruction files and `.codex` folders that
@@ -2851,6 +2870,13 @@ pub struct ConfigOverrides {
     /// Explicit absolute runtime workspace roots for this session. When set,
     /// this is the full runtime root list rather than an additive override.
     pub workspace_roots: Option<Vec<AbsolutePathBuf>>,
+    /// boa-codex: under the cwd confinement, bind the profile's symbolic
+    /// `:workspace_roots` entries to this config's own workspace roots (its `cwd`)
+    /// instead of the launch directory. For a one-off command that names a working
+    /// directory and a profile (`command/exec`); sessions leave it off and keep the
+    /// launch directory. It cannot widen anything: an entry that ends up outside the
+    /// confinement is dropped.
+    pub confine_workspace_roots_to_cwd: bool,
 }
 
 fn dedupe_absolute_paths(paths: &mut Vec<AbsolutePathBuf>) {
@@ -3655,6 +3681,7 @@ impl Config {
             bypass_hook_trust,
             additional_writable_roots,
             workspace_roots: workspace_roots_override,
+            confine_workspace_roots_to_cwd,
         } = overrides;
         let bypass_hook_trust = bypass_hook_trust.unwrap_or_default();
 
@@ -3806,6 +3833,25 @@ impl Config {
             && permission_profile.is_none()
             && default_permissions_override.is_none()
             && persisted_permission_profile_id.is_none();
+        // boa-codex: a profile saved under the cwd confinement names concrete paths, so it
+        // never equals the canonical read-only profile and was dropped below; the thread then
+        // resumed with the wider configured profile. A saved managed profile that reads
+        // concrete paths, writes nothing and has no network is read-only: restore it as such.
+        let persisted_permission_profile = persisted_permission_profile.map(|profile| {
+            let file_system = profile.file_system_sandbox_policy();
+            let confined_read_only = matches!(profile, PermissionProfile::Managed { .. })
+                && !profile.network_sandbox_policy().is_enabled()
+                && !file_system.has_full_disk_write_access()
+                && !file_system.entries.iter().any(|entry| entry.access.can_write())
+                && file_system.entries.iter().any(|entry| {
+                    entry.access.can_read() && matches!(entry.path, FileSystemPath::Path { .. })
+                });
+            if confined_read_only {
+                PermissionProfile::read_only()
+            } else {
+                profile
+            }
+        });
         let persisted_read_only = restore_persisted_profile
             && persisted_permission_profile
                 .as_ref()
@@ -4774,6 +4820,8 @@ impl Config {
             constrained_permission_profile.value,
             active_permission_profile,
             profile_workspace_roots,
+            // boa-codex: see `ConfigOverrides::confine_workspace_roots_to_cwd`.
+            confine_workspace_roots_to_cwd.then_some(workspace_roots.as_slice()),
         )
         .map_err(std::io::Error::from)?;
         let otel = otel::resolve_config(cfg.otel.unwrap_or_default(), &mut startup_warnings);

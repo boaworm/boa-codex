@@ -34,6 +34,12 @@ use supports_color::Stream;
 #[global_allocator]
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
+// boa-codex: the unit tests of this binary build a `Config` from a `config.toml` that
+// declares no `[model_providers.<id>]`. Linking `core_test_support` runs its `#[ctor]`,
+// which registers the test endpoint (`set_test_local_endpoints`).
+#[cfg(test)]
+use core_test_support as _;
+
 mod config_override_args;
 mod marketplace_cmd;
 mod mcp_cmd;

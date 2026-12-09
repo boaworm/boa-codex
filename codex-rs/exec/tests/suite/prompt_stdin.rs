@@ -138,12 +138,16 @@ async fn exec_without_prompt_argument_reads_piped_stdin_as_the_prompt() -> anyho
     Ok(())
 }
 
-#[test]
-fn exec_without_prompt_argument_rejects_empty_piped_stdin() {
+// boa-codex: the endpoint is chosen before the prompt is read (`exec/src/lib.rs`,
+// "headless runs use the first local endpoint that serves a model"), so the run needs
+// a server to get as far as the stdin check.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn exec_without_prompt_argument_rejects_empty_piped_stdin() {
     let test = test_codex_exec();
+    let server = responses::start_mock_server().await;
 
     // printf "" | codex exec --skip-git-repo-check -C <cwd>
-    test.cmd()
+    test.cmd_with_server(&server)
         .arg("--skip-git-repo-check")
         .arg("-C")
         .arg(test.cwd_path())
@@ -153,12 +157,16 @@ fn exec_without_prompt_argument_rejects_empty_piped_stdin() {
         .stderr(contains("No prompt provided via stdin."));
 }
 
-#[test]
-fn exec_dash_prompt_rejects_empty_piped_stdin() {
+// boa-codex: the endpoint is chosen before the prompt is read (`exec/src/lib.rs`,
+// "headless runs use the first local endpoint that serves a model"), so the run needs
+// a server to get as far as the stdin check.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn exec_dash_prompt_rejects_empty_piped_stdin() {
     let test = test_codex_exec();
+    let server = responses::start_mock_server().await;
 
     // printf "" | codex exec --skip-git-repo-check -C <cwd> -
-    test.cmd()
+    test.cmd_with_server(&server)
         .arg("--skip-git-repo-check")
         .arg("-C")
         .arg(test.cwd_path())

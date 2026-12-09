@@ -591,8 +591,7 @@ async fn exec_resume_accepts_global_flags_after_subcommand() -> anyhow::Result<(
         .success();
 
     // Resume while passing global flags after the subcommand to ensure clap accepts them.
-    let base = format!("{}/v1", server.uri());
-    let base_config = format!("openai_base_url={}", serde_json::to_string(&base)?);
+    let base_config = core_test_support::test_codex_exec::provider_override(&server);
     test.cmd()
         .arg("resume")
         .arg("--last")

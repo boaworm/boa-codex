@@ -952,10 +952,9 @@ impl ChatWidget {
                 self.status_model_display_name().to_string(),
                 /*max_chars*/ 32,
             )),
-            TerminalTitleItem::ModelWithReasoning => Some(Self::truncate_terminal_title_part(
-                self.model_with_reasoning_display_name(self.processing_tier_display_name()),
-                /*max_chars*/ 32,
-            )),
+            TerminalTitleItem::ModelWithReasoning => Some(
+                self.terminal_title_model_with_reasoning(self.processing_tier_display_name()),
+            ),
             TerminalTitleItem::Reasoning => Some(Self::truncate_terminal_title_part(
                 self.reasoning_display_name(),
                 /*max_chars*/ 32,
@@ -983,14 +982,43 @@ impl ChatWidget {
         Self::status_line_reasoning_effort_label(effort.as_ref())
     }
 
-    fn model_with_reasoning_display_name(&self, service_tier: Option<&str>) -> String {
+    /// boa-codex: the model-with-reasoning part of the terminal title. The status line's
+    /// text with the endpoint host was cut at 32 characters in the middle of the host
+    /// (`gpt-5.4 xhigh Ultrafast · 127...`). Here the part may be 48 characters and the
+    /// host is never the piece that gets cut: an IP address is shown whole, a DNS label
+    /// of more than 16 characters is shortened on the right (`a-very-long-hos…`), and
+    /// what has to give way is the model text in front of it. The context size is added
+    /// only when all of it still fits.
+    fn terminal_title_model_with_reasoning(&self, service_tier: Option<&str>) -> String {
+        const MAX_CHARS: usize = 48;
+        const MIN_MODEL_CHARS: usize = 6;
+        let width = |text: &str| text.graphemes(true).count();
+        let model = self.model_with_reasoning_text(service_tier);
+        let host = endpoint_host_label(self.config.model_provider.base_url.as_deref())
+            .map(|host| format!(" · {}", terminal_title_host_label(&host)));
+        let host = host.unwrap_or_default();
+        let mut text = Self::truncate_terminal_title_part(
+            model,
+            MAX_CHARS.saturating_sub(width(&host)).max(MIN_MODEL_CHARS),
+        );
+        text.push_str(&host);
+        if let Some(context) = self.status_line_context_tokens_display() {
+            let context = format!(" · {context}");
+            if width(&text) + width(&context) <= MAX_CHARS {
+                text.push_str(&context);
+            }
+        }
+        text
+    }
+
+    /// Model, reasoning effort and service tier: `gpt-5.4 xhigh Fast`.
+    fn model_with_reasoning_text(&self, service_tier: Option<&str>) -> String {
         let model = self.status_model_display_name();
         let service_tier_label = service_tier
             .map(|tier| format!(" {tier}"))
             .unwrap_or_default();
-        // Local patch (M1.9): no "default" label when no reasoning effort is set, then the
-        // endpoint host and the current context size: `qwen · gh200-1 · 22k/256k ctx`.
-        let mut text = if matches!(
+        // Local patch (M1.9): no "default" label when no reasoning effort is set.
+        if matches!(
             self.status_reasoning_effort(),
             None | Some(ReasoningEffortConfig::None)
         ) {
@@ -998,7 +1026,13 @@ impl ChatWidget {
         } else {
             let label = self.reasoning_display_name();
             format!("{model} {label}{service_tier_label}")
-        };
+        }
+    }
+
+    fn model_with_reasoning_display_name(&self, service_tier: Option<&str>) -> String {
+        // Local patch (M1.9): the model text, then the endpoint host and the current
+        // context size: `qwen · gh200-1 · 22k/256k ctx`.
+        let mut text = self.model_with_reasoning_text(service_tier);
         if let Some(host) = endpoint_host_label(self.config.model_provider.base_url.as_deref()) {
             text.push_str(" · ");
             text.push_str(&host);
@@ -1338,4 +1372,17 @@ fn endpoint_host_label(base_url: Option<&str>) -> Option<String> {
         return Some(host.to_string());
     }
     host.split('.').next().map(str::to_string)
+}
+
+/// boa-codex: the host label as the terminal title shows it. An IP address is kept whole;
+/// a name of more than 16 characters is cut on the right and ends in an ellipsis, so the
+/// start, which tells the machines apart, stays readable.
+fn terminal_title_host_label(host: &str) -> String {
+    const MAX_CHARS: usize = 16;
+    if host.parse::<std::net::IpAddr>().is_ok() || host.graphemes(true).count() <= MAX_CHARS {
+        return host.to_string();
+    }
+    let mut label: String = host.graphemes(true).take(MAX_CHARS - 1).collect();
+    label.push('…');
+    label
 }

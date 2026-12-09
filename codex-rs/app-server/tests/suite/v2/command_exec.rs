@@ -104,7 +104,9 @@ async fn command_exec_without_process_id_keeps_buffered_compatibility() -> Resul
         .send_command_exec_request(CommandExecParams {
             command: vec![
                 "sh".to_string(),
-                "-lc".to_string(),
+                // boa-codex: not a login shell, whose startup files the sandbox denies
+                // (`sh: ~/.profile: Operation not permitted` on stderr).
+                "-c".to_string(),
                 "printf 'legacy-out'; printf 'legacy-err' >&2".to_string(),
             ],
             process_id: None,
@@ -153,7 +155,9 @@ async fn command_exec_env_overrides_merge_with_server_environment_and_support_un
         .send_command_exec_request(CommandExecParams {
             command: vec![
                 "/bin/sh".to_string(),
-                "-lc".to_string(),
+                // boa-codex: not a login shell, whose startup files the sandbox denies
+                // (`sh: ~/.profile: Operation not permitted` on stderr).
+                "-c".to_string(),
                 "printf '%s|%s|%s|%s|%s|%s' \"$COMMAND_EXEC_BASELINE\" \"$COMMAND_EXEC_EXTRA\" \"${RUST_LOG-unset}\" \"$CODEX_HOME\" \"$OPENAI_FEDERATION_RULE_ID\" \"$openai_identity_token_file\"".to_string(),
             ],
             process_id: None,
@@ -206,8 +210,12 @@ async fn command_exec_apply_patch_preserves_line_endings_by_default() -> Result<
     let codex_home = TempDir::new()?;
     create_config_toml(codex_home.path(), &server.uri(), "never")?;
 
-    let workspace = TempDir::new()?;
-    let file_path = workspace.path().join("crlf.txt");
+    // boa-codex: the working directory has to be inside the launch directory (here the
+    // Codex home); one outside it is refused, see
+    // `command_exec_refuses_cwd_outside_launch_directory`.
+    let workspace = codex_home.path().join("workspace");
+    std::fs::create_dir(&workspace)?;
+    let file_path = workspace.join("crlf.txt");
     std::fs::write(&file_path, b"before\r\n")?;
 
     let mut mcp = TestAppServer::builder()
@@ -229,7 +237,7 @@ async fn command_exec_apply_patch_preserves_line_endings_by_default() -> Result<
             disable_output_cap: false,
             disable_timeout: false,
             timeout_ms: None,
-            cwd: Some(workspace.path().to_path_buf()),
+            cwd: Some(workspace.clone()),
             env: Some(HashMap::from([(
                 CODEX_APPLY_PATCH_PRESERVE_LINE_ENDINGS_ENV_VAR.to_string(),
                 Some("0".to_string()),
@@ -253,6 +261,76 @@ async fn command_exec_apply_patch_preserves_line_endings_by_default() -> Result<
     Ok(())
 }
 
+/// boa-codex: a working directory outside the launch directory is refused up front, with
+/// an error that names both, instead of starting a command that cannot read where it is.
+#[tokio::test]
+async fn command_exec_refuses_cwd_outside_launch_directory() -> Result<()> {
+    let server = create_mock_responses_server_sequence_unchecked(Vec::new()).await;
+    let codex_home = TempDir::new()?;
+    create_config_toml(codex_home.path(), &server.uri(), "never")?;
+    let outside = TempDir::new()?;
+    let file_path = outside.path().join("crlf.txt");
+    std::fs::write(&file_path, b"before\n")?;
+
+    let mut mcp = TestAppServer::builder()
+        .with_codex_home(codex_home.path())
+        .without_auto_env()
+        .build_initialized_with_timeout(DEFAULT_READ_TIMEOUT)
+        .await?;
+
+    let patch = "*** Begin Patch\n*** Update File: crlf.txt\n@@\n-before\n+after\n*** End Patch\n";
+    for (cwd, sandbox_policy) in [
+        (outside.path().to_path_buf(), Some(SandboxPolicy::DangerFullAccess)),
+        (outside.path().to_path_buf(), None),
+        // A relative path that climbs out of the launch directory is where it leads.
+        (
+            std::path::PathBuf::from("..").join(
+                outside
+                    .path()
+                    .file_name()
+                    .context("temporary directory has a name")?,
+            ),
+            None,
+        ),
+    ] {
+        let request_id = mcp
+            .send_command_exec_request(CommandExecParams {
+                command: vec!["apply_patch".to_string(), patch.to_string()],
+                process_id: None,
+                tty: false,
+                stream_stdin: false,
+                stream_stdout_stderr: false,
+                output_bytes_cap: None,
+                disable_output_cap: false,
+                disable_timeout: false,
+                timeout_ms: None,
+                cwd: Some(cwd),
+                env: None,
+                size: None,
+                sandbox_policy,
+                permission_profile: None,
+            })
+            .await?;
+        let error = mcp
+            .read_stream_until_error_message(RequestId::Integer(request_id))
+            .await?;
+        let message = error.error.message;
+        assert!(
+            message.contains("is outside the launch directory"),
+            "{message}"
+        );
+        assert!(
+            message.contains(&format!(
+                "`{}`",
+                codex_home.path().canonicalize()?.display()
+            )) || message.contains(&format!("`{}`", codex_home.path().display())),
+            "{message}"
+        );
+    }
+    assert_eq!(std::fs::read(file_path)?, b"before\n");
+    Ok(())
+}
+
 #[tokio::test]
 async fn command_exec_accepts_permission_profile() -> Result<()> {
     let server = create_mock_responses_server_sequence_unchecked(Vec::new()).await;
@@ -268,7 +346,9 @@ async fn command_exec_accepts_permission_profile() -> Result<()> {
         .send_command_exec_request(CommandExecParams {
             command: vec![
                 "sh".to_string(),
-                "-lc".to_string(),
+                // boa-codex: not a login shell, whose startup files the sandbox denies
+                // (`sh: ~/.profile: Operation not permitted` on stderr).
+                "-c".to_string(),
                 "printf 'profile'".to_string(),
             ],
             process_id: None,
@@ -432,7 +512,9 @@ async fn command_exec_permission_profile_starts_selected_network_proxy() -> Resu
         .send_command_exec_request(CommandExecParams {
             command: vec![
                 "sh".to_string(),
-                "-lc".to_string(),
+                // boa-codex: not a login shell, whose startup files the sandbox denies
+                // (`sh: ~/.profile: Operation not permitted` on stderr).
+                "-c".to_string(),
                 "printf '%s' \"${CODEX_NETWORK_PROXY_ACTIVE-unset}\"".to_string(),
             ],
             process_id: None,
@@ -480,7 +562,9 @@ async fn command_exec_permission_profile_does_not_reuse_default_network_proxy() 
         .send_command_exec_request(CommandExecParams {
             command: vec![
                 "sh".to_string(),
-                "-lc".to_string(),
+                // boa-codex: not a login shell, whose startup files the sandbox denies
+                // (`sh: ~/.profile: Operation not permitted` on stderr).
+                "-c".to_string(),
                 "printf '%s' \"${CODEX_NETWORK_PROXY_ACTIVE-unset}\"".to_string(),
             ],
             process_id: None,
@@ -917,7 +1001,9 @@ async fn command_exec_non_streaming_respects_output_cap() -> Result<()> {
         .send_command_exec_request(CommandExecParams {
             command: vec![
                 "sh".to_string(),
-                "-lc".to_string(),
+                // boa-codex: not a login shell, whose startup files the sandbox denies
+                // (`sh: ~/.profile: Operation not permitted` on stderr).
+                "-c".to_string(),
                 "printf 'abcdef'; printf 'uvwxyz' >&2".to_string(),
             ],
             process_id: Some("cap-1".to_string()),

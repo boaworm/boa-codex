@@ -100,10 +100,15 @@ const CODEX_HOME_SECRETS: &[&str] = &[
 
 /// Inside `.git`, what git executes or takes commands from: hooks, and the configuration
 /// (`core.sshCommand`, `core.fsmonitor`, aliases, credential helpers, remote URLs). The
-/// rest of `.git` is writable so that commands can commit; these two stay read-only, or
+/// rest of `.git` is writable so that commands can commit; these stay read-only, or
 /// a command could plant code that runs outside the sandbox the next time the user, or an
 /// approved `git fetch`, runs git here. Changing them asks, like any other protected path.
-const GIT_READ_ONLY: &[&str] = &["config", "hooks"];
+///
+/// boa-codex: `config.worktree` is read like `config` once `extensions.worktreeConfig` is
+/// set, so it is protected too. All three are protected whether or not they exist: a
+/// read-only entry on a missing path keeps a command from creating it (a repository
+/// without a `hooks` folder would otherwise get one planted).
+const GIT_READ_ONLY: &[&str] = &["config", "config.worktree", "hooks"];
 
 /// Cargo's download caches that exist, for a command that was approved to use them.
 pub fn cargo_cache_write_roots() -> Vec<AbsolutePathBuf> {
@@ -128,15 +133,17 @@ fn existing_in_home(names: &[&str]) -> Vec<AbsolutePathBuf> {
 }
 
 /// Read-only entries for what git executes in the git directories that `grants` make
-/// writable: `config` and `hooks`, as inside the launch directory (see [`GIT_READ_ONLY`]).
+/// writable: `config`, `config.worktree` and `hooks`, as inside the launch directory (see
+/// [`GIT_READ_ONLY`]).
 /// A write grant on a path outside the roots, such as the `.git` of a repository above the
 /// launch directory, would otherwise let a command plant a hook that runs unsandboxed the
 /// next time the user runs git there.
 ///
 /// A grant counts when it is a git directory itself (named `.git`, or holding `HEAD` and
-/// `objects`) or a folder with a `.git` directory in it. Only what exists is protected,
-/// and an explicit write grant on exactly `config` or `hooks` wins: the user approved
-/// changing it. Repositories nested deeper than `<grant>/.git` are out of scope.
+/// `objects`) or a folder with a `.git` directory in it. The names are protected whether
+/// or not they exist yet, and an explicit write grant on exactly one of them wins: the
+/// user approved changing it. Repositories nested deeper than `<grant>/.git` are out of
+/// scope.
 pub fn git_read_only_entries(grants: &[FileSystemSandboxEntry]) -> Vec<FileSystemSandboxEntry> {
     let granted_path = |entry: &FileSystemSandboxEntry| match &entry.path {
         FileSystemPath::Path { path } if entry.access == FileSystemAccessMode::Write => {
@@ -156,7 +163,8 @@ pub fn git_read_only_entries(grants: &[FileSystemSandboxEntry]) -> Vec<FileSyste
         };
         for name in GIT_READ_ONLY {
             let path = git_dir.join(name);
-            if !path.as_path().exists() || write_grants.contains(&path) {
+            // boa-codex: no `exists()` test, so that a missing one cannot be created.
+            if write_grants.contains(&path) {
                 continue;
             }
             let entry = read(path);
@@ -249,7 +257,7 @@ pub fn find_outside_git_dir(root: &Path) -> Option<OutsideGitDir> {
 impl OutsideGitDir {
     /// What the user grants by saying yes: writing the git directories and, with
     /// `read_worktree`, reading the rest of the repository. [`git_read_only_entries`]
-    /// keeps `config` and `hooks` read-only when the grant is applied.
+    /// keeps `config`, `config.worktree` and `hooks` read-only when the grant is applied.
     pub fn grant(&self, read_worktree: bool) -> Vec<FileSystemSandboxEntry> {
         self.git_dirs
             .iter()
@@ -469,6 +477,27 @@ impl CwdConfinement {
         &self.roots
     }
 
+    /// boa-codex: whether a command can be started in `cwd` at all: inside one of the
+    /// roots, or anywhere once outside reads are allowed. Elsewhere the sandbox does not
+    /// let the command read its own working directory, and it fails in ways that do not
+    /// name the cause (`apply_patch`: "Failed to determine current directory"). A `cwd`
+    /// that exists is judged by where it really is, so a symlink in a root that leads out
+    /// of it does not count as inside.
+    pub fn allows_cwd(&self, cwd: &AbsolutePathBuf) -> bool {
+        if self.allow_outside_reads {
+            return true;
+        }
+        let real = cwd.as_path().canonicalize();
+        let cwd = real.as_deref().unwrap_or(cwd.as_path());
+        self.roots.iter().any(|root| {
+            cwd.starts_with(root.as_path())
+                || root
+                    .as_path()
+                    .canonicalize()
+                    .is_ok_and(|root| cwd.starts_with(root))
+        })
+    }
+
     /// A temporary directory commands can write to: `tmp` in the launch directory. The
     /// system's own (`/tmp`, `$TMPDIR`) is outside the confinement, and compilers and
     /// linkers need somewhere to put their scratch files.
@@ -497,7 +526,9 @@ impl CwdConfinement {
     /// Narrows `profile` to this confinement. Applying it twice is harmless.
     ///
     /// `workspace_roots` binds symbolic `:workspace_roots` entries; `None` means
-    /// they refer to the confinement's own roots.
+    /// they refer to the confinement's own roots. Whatever they are bound to, an entry
+    /// that ends up outside the confinement's roots is dropped like any other grant
+    /// there, so a workspace root outside the launch directory gets nothing.
     pub fn apply(
         &self,
         profile: &PermissionProfile,
@@ -538,72 +569,116 @@ impl CwdConfinement {
                     .chain(approved_parent_items().unwrap_or_default())
                     .map(|path| read(path)),
             );
+            // boa-codex: the secrets of the Codex home are denied whether or not they
+            // exist. `sessions` and `history.jsonl` appear with the first turn; were they
+            // denied only once they exist, the profile of a session would change after its
+            // first rollout is written, and a resumed session would not compare equal to
+            // the one that was saved. A runtime root that is a file (Codex's own executable)
+            // has nothing below it.
             entries.extend(
                 existing_in_cargo_home(CARGO_SECRET_FILES)
                     .into_iter()
-                    .chain(self.runtime_read_roots.iter().flat_map(|root| {
-                        CODEX_HOME_SECRETS
+                    .chain(
+                        self.runtime_read_roots
                             .iter()
-                            .map(|name| root.join(name))
-                            .filter(|path| path.as_path().exists())
-                            .collect::<Vec<_>>()
-                    }))
+                            .filter(|root| !root.as_path().is_file())
+                            .flat_map(|root| {
+                                CODEX_HOME_SECRETS
+                                    .iter()
+                                    .map(|name| root.join(name))
+                                    .collect::<Vec<_>>()
+                            }),
+                    )
                     .map(|path| {
                         FileSystemSandboxEntry::new(path.into(), FileSystemAccessMode::Deny)
                     }),
             );
         }
 
+        // What the original policy gave each root. boa-codex: decided before anything is
+        // added, and the git entries of every root come last (below), so that applying
+        // the confinement to its own result gives the same entries in the same order. A
+        // session's profile is confined again when it is restored, and a restored profile
+        // that differs from the saved one counts as a changed setting.
+        let root_access: Vec<(&AbsolutePathBuf, bool, bool)> = self
+            .roots
+            .iter()
+            .map(|root| {
+                let writable = unrestricted
+                    || policy.can_write_local_path_with_cwd(root.as_path(), root.as_path());
+                let readable = writable
+                    || policy.can_read_local_path_with_cwd(root.as_path(), root.as_path());
+                (root, readable, writable)
+            })
+            .collect();
+        // What git executes in the `.git` of a writable root: read-only whether or not it
+        // exists, so that a missing `hooks` or `config.worktree` cannot be created. Only in
+        // a `.git` that is a directory: without one there is no repository to protect and
+        // `git init` must be able to create it, and below a `.git` file there is nothing.
+        let git_read_only: Vec<FileSystemSandboxEntry> = root_access
+            .iter()
+            .filter(|(root, _, writable)| *writable && root.join(".git").as_path().is_dir())
+            .flat_map(|(root, _, _)| {
+                GIT_READ_ONLY
+                    .iter()
+                    .map(|name| read(root.join(".git").join(name)))
+            })
+            .collect();
+
         // Keep every denial, and the grants and read-only carveouts that lie
         // inside the roots, except the one on `.git`: the roots are fully
-        // writable. All other grants are dropped.
+        // writable. All other grants are dropped. The read-only git entries are
+        // added at the end.
         for entry in &policy.entries {
             let keep = entry.access == FileSystemAccessMode::Deny
-                || matches!(
+                || (matches!(
                     &entry.path,
                     FileSystemPath::Path { path }
                         if path.to_abs_path().is_ok_and(|path| {
                             self.contains(&path) && !self.is_git_dir(&path)
                         })
-                );
+                ) && !git_read_only.contains(entry));
             if keep && !entries.contains(entry) {
                 entries.push(entry.clone());
             }
         }
 
         // The roots themselves get whatever the original policy gave them.
-        for root in &self.roots {
-            let writable = unrestricted
-                || policy.can_write_local_path_with_cwd(root.as_path(), root.as_path());
-            let readable =
-                writable || policy.can_read_local_path_with_cwd(root.as_path(), root.as_path());
-            let has_entry = entries.iter().any(|entry| {
+        for (root, readable, writable) in &root_access {
+            let is_root_entry = |entry: &FileSystemSandboxEntry| {
                 matches!(&entry.path, FileSystemPath::Path { path }
-                    if path.to_abs_path().is_ok_and(|path| path == *root))
-            });
-            if readable && !has_entry {
-                let access = if writable {
+                    if path.to_abs_path().is_ok_and(|path| path == **root))
+            };
+            if *writable {
+                // boa-codex: a read entry on the root itself comes from the read-only
+                // carveouts above when the launch directory is one of them (Codex started
+                // in its own home). It must not stand in for the write entry, or a profile
+                // that may write the launch directory would be read-only there. Denials,
+                // on the root or below it (the secrets of the Codex home), are kept.
+                entries.retain(|entry| {
+                    !(entry.access == FileSystemAccessMode::Read && is_root_entry(entry))
+                });
+            }
+            let has_entry = entries.iter().any(is_root_entry);
+            if *readable && !has_entry {
+                let access = if *writable {
                     FileSystemAccessMode::Write
                 } else {
                     FileSystemAccessMode::Read
                 };
-                entries.push(FileSystemSandboxEntry::new(root.clone().into(), access));
+                entries.push(FileSystemSandboxEntry::new((*root).clone().into(), access));
             }
-            if writable {
+        }
+        for (root, _, writable) in &root_access {
+            if *writable {
                 // Without an explicit entry the sandbox protects `.git` itself.
                 entries.push(FileSystemSandboxEntry::new(
                     root.join(".git").into(),
                     FileSystemAccessMode::Write,
                 ));
-                entries.extend(
-                    GIT_READ_ONLY
-                        .iter()
-                        .map(|name| root.join(".git").join(name))
-                        .filter(|path| path.as_path().exists())
-                        .map(read),
-                );
             }
         }
+        entries.extend(git_read_only);
 
         let mut confined = FileSystemSandboxPolicy::restricted(entries);
         confined.glob_scan_max_depth = policy.glob_scan_max_depth;

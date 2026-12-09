@@ -5,17 +5,25 @@ use codex_protocol::models::ActivePermissionProfile;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::models::PermissionProfileSnapshot;
 use codex_protocol::models::ProfileWorkspaceRoot;
+use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_path_uri::PathUri;
 
 /// boa-codex: narrows a baseline profile to the installed cwd confinement.
-fn confine(snapshot: PermissionProfileSnapshot) -> PermissionProfileSnapshot {
+///
+/// `workspace_roots` is what symbolic `:workspace_roots` entries refer to. `None` is the
+/// launch directory (and `--add-dir`), which is what a session gets. A one-off command
+/// with its own working directory and profile passes that directory, so that a grant
+/// written relative to the workspace root lands where the command runs; a directory
+/// outside the confinement gets nothing either way.
+fn confine(
+    snapshot: PermissionProfileSnapshot,
+    workspace_roots: Option<&[AbsolutePathBuf]>,
+) -> PermissionProfileSnapshot {
     if cwd_confinement::active().is_none() {
         return snapshot;
     }
-    let profile = cwd_confinement::confine_profile(
-        snapshot.permission_profile(),
-        /*workspace_roots*/ None,
-    );
+    let profile =
+        cwd_confinement::confine_profile(snapshot.permission_profile(), workspace_roots);
     match snapshot.active_permission_profile() {
         Some(active) => PermissionProfileSnapshot::active_with_profile_workspace_roots(
             profile,
@@ -26,9 +34,24 @@ fn confine(snapshot: PermissionProfileSnapshot) -> PermissionProfileSnapshot {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub(crate) struct PermissionProfileState {
     permission_profile: Constrained<PermissionProfileSnapshot>,
+    /// boa-codex: the profile as it was last given, before the cwd confinement narrowed
+    /// it. Only for a process that confines each command to a launch directory of its
+    /// own (the shared sandbox launcher): the process-wide confinement belongs to the
+    /// first command, and a profile already narrowed to that one has lost what the next
+    /// command's own root is granted. Nothing that runs a command may use this without
+    /// applying a confinement to it first.
+    before_confinement: PermissionProfile,
+}
+
+/// boa-codex: two states are the same when their effective profiles are. What the
+/// profile looked like before it was confined is not part of a session's settings.
+impl PartialEq for PermissionProfileState {
+    fn eq(&self, other: &Self) -> bool {
+        self.permission_profile == other.permission_profile
+    }
 }
 
 impl PermissionProfileState {
@@ -37,13 +60,18 @@ impl PermissionProfileState {
     ) -> ConstraintResult<Self> {
         let snapshot =
             PermissionProfileSnapshot::legacy(constrained_permission_profile.get().clone());
-        Self::from_constrained_snapshot(constrained_permission_profile, snapshot)
+        Self::from_constrained_snapshot(
+            constrained_permission_profile,
+            snapshot,
+            /*confinement_workspace_roots*/ None,
+        )
     }
 
     pub(crate) fn from_constrained_active_profile(
         constrained_permission_profile: Constrained<PermissionProfile>,
         active_permission_profile: Option<ActivePermissionProfile>,
         profile_workspace_roots: Vec<PathUri>,
+        confinement_workspace_roots: Option<&[AbsolutePathBuf]>,
     ) -> ConstraintResult<Self> {
         let permission_profile = constrained_permission_profile.get().clone();
         let snapshot = match active_permission_profile {
@@ -59,17 +87,32 @@ impl PermissionProfileState {
             }
             None => PermissionProfileSnapshot::legacy(permission_profile),
         };
-        Self::from_constrained_snapshot(constrained_permission_profile, snapshot)
+        Self::from_constrained_snapshot(
+            constrained_permission_profile,
+            snapshot,
+            confinement_workspace_roots,
+        )
     }
 
     pub(crate) fn from_constrained_snapshot(
         constrained_permission_profile: Constrained<PermissionProfile>,
         permission_profile: PermissionProfileSnapshot,
+        confinement_workspace_roots: Option<&[AbsolutePathBuf]>,
     ) -> ConstraintResult<Self> {
-        let permission_profile = Constrained::new(confine(permission_profile), move |candidate| {
-            constrained_permission_profile.can_set(candidate.permission_profile())
-        })?;
-        Ok(Self { permission_profile })
+        let before_confinement = permission_profile.permission_profile().clone();
+        let permission_profile = Constrained::new(
+            confine(permission_profile, confinement_workspace_roots),
+            move |candidate| constrained_permission_profile.can_set(candidate.permission_profile()),
+        )?;
+        Ok(Self {
+            permission_profile,
+            before_confinement,
+        })
+    }
+
+    /// boa-codex: see the field. Not confined; do not run anything with it as it is.
+    pub(crate) fn permission_profile_before_confinement(&self) -> &PermissionProfile {
+        &self.before_confinement
     }
 
     pub(crate) fn permission_profile(&self) -> &PermissionProfile {
@@ -107,11 +150,17 @@ impl PermissionProfileState {
         &mut self,
         snapshot: PermissionProfileSnapshot,
     ) -> ConstraintResult<()> {
-        self.permission_profile.set(confine(snapshot))
+        let before_confinement = snapshot.permission_profile().clone();
+        self.permission_profile
+            .set(confine(snapshot, /*workspace_roots*/ None))?;
+        self.before_confinement = before_confinement;
+        Ok(())
     }
 
-    /// Re-applies the cwd confinement after it has been installed.
+    /// Re-applies the cwd confinement after it has been installed. What the profile was
+    /// before stays as it is.
     pub(crate) fn reconfine(&mut self) -> ConstraintResult<()> {
-        self.set_permission_profile_snapshot(self.snapshot())
+        self.permission_profile
+            .set(confine(self.snapshot(), /*workspace_roots*/ None))
     }
 }

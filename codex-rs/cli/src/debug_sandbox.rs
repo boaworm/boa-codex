@@ -370,7 +370,14 @@ async fn start_command_under_sandbox(
             }
             permission_profile => permission_profile.clone(),
         },
-        None => config.permissions.permission_profile().clone(),
+        // boa-codex: before the confinement, which is applied below. In the shared
+        // sandbox launcher the config of a second helper is built while the first
+        // helper's confinement is installed, and its profile comes out narrowed to the
+        // first helper's root, with the grant on its own root already dropped.
+        None => config
+            .permissions
+            .permission_profile_before_confinement()
+            .clone(),
     };
     if matches!(base_profile, PermissionProfile::Disabled) && sandbox_state_disable_network {
         anyhow::bail!(
@@ -392,11 +399,18 @@ async fn start_command_under_sandbox(
     } else {
         base_profile
     };
-    config.install_cwd_confinement();
-    let permission_profile = codex_protocol::cwd_confinement::confine_profile(
-        &permission_profile,
-        /*workspace_roots*/ None,
-    );
+    // boa-codex: the confinement of *this* command, applied directly. The process-wide
+    // one is installed by the first command and never replaced, which is right for
+    // `codex sandbox` (one command per process) but not for the shared sandbox launcher,
+    // which starts commands for several launch directories: the second helper would be
+    // held to the first one's root and refused its own. The value comes from this
+    // command's own config, the same source the installed one would have had; nothing a
+    // sandboxed command says reaches it. Installing still happens, so that code that only
+    // asks whether a confinement is active sees one.
+    let permission_profile = match config.install_cwd_confinement() {
+        Some(confinement) => confinement.apply(&permission_profile, /*workspace_roots*/ None),
+        None => permission_profile,
+    };
     let use_legacy_landlock = sandbox_state.as_ref().map_or_else(
         || config.features.use_legacy_landlock(),
         |state| state.use_legacy_landlock,

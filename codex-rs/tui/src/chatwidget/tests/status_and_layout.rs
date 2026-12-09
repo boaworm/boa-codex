@@ -4057,7 +4057,8 @@ async fn status_line_model_with_reasoning_speed_footer_snapshots() {
     ]);
     chat.model_catalog = Arc::new(ModelCatalog::new(vec![preset]));
 
-    // The endpoint host follows the model, and a terminal-title part is cut at 32 characters.
+    // The endpoint host follows the model. In the terminal title the part may be 48
+    // characters and the host is not what gets cut.
     for (tier_id, title, snapshot) in [
         (
             ServiceTier::Fast.request_value(),
@@ -4066,7 +4067,7 @@ async fn status_line_model_with_reasoning_speed_footer_snapshots() {
         ),
         (
             "ultrafast",
-            "gpt-5.4 xhigh Ultrafast · 127...",
+            "gpt-5.4 xhigh Ultrafast · 127.0.0.1",
             "status_line_model_with_reasoning_ultrafast_footer",
         ),
     ] {
@@ -4090,6 +4091,34 @@ async fn status_line_model_with_reasoning_speed_footer_snapshots() {
 
     chat.set_service_tier(Some("low_latency".to_string()));
     insta::assert_snapshot!(status_line_text(&chat).expect("status line"), @"gpt-5.4 xhigh low latency · 127.0.0.1");
+
+    // boa-codex: the terminal title keeps the host readable. A long DNS label is cut on
+    // the right, an IP address is never cut, and the status line is left as it is.
+    chat.local_settings.tui.terminal_title = Some(vec!["model-with-reasoning".to_string()]);
+    chat.set_service_tier(Some("ultrafast".to_string()));
+    for (base_url, title) in [
+        (
+            "https://gh200-1.labs.example/v1",
+            "gpt-5.4 xhigh Ultrafast · gh200-1",
+        ),
+        (
+            "https://inference-gateway-production-01.labs.example/v1",
+            "gpt-5.4 xhigh Ultrafast · inference-gatew…",
+        ),
+        (
+            "http://[2001:db8:85a3:8d3:1319:8a2e:370:7348]:8080/v1",
+            "gpt-5.... · 2001:db8:85a3:8d3:1319:8a2e:370:7348",
+        ),
+    ] {
+        chat.config.model_provider.base_url = Some(base_url.to_string());
+        chat.refresh_terminal_title();
+        assert_eq!(chat.last_terminal_title.as_deref(), Some(title), "{base_url}");
+    }
+    chat.refresh_status_line();
+    assert_eq!(
+        status_line_text(&chat).expect("status line"),
+        "gpt-5.4 xhigh ultrafast · 2001:db8:85a3:8d3:1319:8a2e:370:7348"
+    );
 }
 
 #[tokio::test]

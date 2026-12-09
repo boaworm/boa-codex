@@ -53,6 +53,7 @@ pub use provider::ProviderUnauthorizedRecovery;
 pub use provider::SharedModelProvider;
 pub use provider::create_model_provider;
 pub use provider::create_model_provider_from_local_config;
+pub use provider::create_model_provider_with_hosted_tools_for_tests;
 pub use provider::provider_uses_first_party_auth_path;
 pub use provider::resolve_api_provider;
 

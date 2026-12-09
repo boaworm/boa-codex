@@ -76,8 +76,8 @@ a first-party or cloud service is removed, not just disabled.
 - Dependencies gone from `Cargo.lock`: `spiffe`, `aws-sigv4`, `aws-credential-types`,
   `aws-smithy*`, `opentelemetry-otlp`, `opentelemetry-http`, `opentelemetry-proto`,
   `tonic-types`.
-- An endpoint with id `openai` in `boa-config.json` is refused: several first-party code paths
-  switch on the provider id.
+- A `[model_providers.openai]` block in `config.toml` is refused: several first-party code
+  paths switch on the provider id (`config/src/config_toml.rs`, `RETIRED_MODEL_PROVIDER_IDS`).
 
 **Added**
 
@@ -142,26 +142,25 @@ credential helper without a terminal, LFS transfer); Linux. `rustfmt` was not ru
 
 | # | Where | What |
 |---|---|---|
-| 1 | `cli/src/debug_sandbox.rs:395` | Shared sandbox launcher installs the confinement per helper, but `cwd_confinement::install` is process-wide and first wins, so a second helper is refused its own root. Fails closed. Test `shared_sandbox_launcher::helpers_cannot_write_to_each_others_roots` fails. |
 | 2 | `cli/tests/worktree.rs` | `interactive_worktree_start_and_fork_bind_owner_before_turn` needs a rewrite. |
-| 3 | sandboxed `sh -lc` | Prints `sh: ~/.profile: Operation not permitted` on stderr; the model sees it. The confined profile does not grant shell startup files (`protocol/src/cwd_confinement.rs:504-553`) and the shell tool uses a login shell (`core/src/shell.rs:27`, `allow_login_shell` default true). Six app-server `command_exec` tests fail on it; they pass with an empty `HOME`. Fix options: no login shell for confined commands, or grant startup files after a secret scan. |
-| 4 | `command/exec` | A request cwd outside the launch directory is accepted but unreadable, so `apply_patch` fails with `Failed to determine current directory` (`apply-patch/src/standalone_executable.rs:51`). Should be refused with a clear error, or the cwd treated as a root. |
+| 3 | `command/exec` clients | The model's shell tool no longer uses a login shell under the confinement (fixed after v24). A client that sends its own `sh -lc` through `command/exec` still gets `sh: ~/.profile: Operation not permitted` on stderr. |
 | 5 | `tui/src/app/tests.rs:4160` | `handle_start_side_seeds_navigation_before_thread_started` fails: "New activity" label missing. Owned-transcript mode, which the fork does not start in. Not known whether it is a product bug. |
-| 6 | granted `.git` | Only existing `config` and `hooks` are made read-only; a missing one can be created. `config.worktree` is not protected. |
 | 7 | `git_config_scan.rs` | The secret scan has four rules only. |
 | 8 | `git_remote` | Refuses reftable repositories on push. A global URL rewrite in the user's own git config can change the real destination. Config sections that are not allow-listed are checked against a deny list only. |
 | 9 | `tui/tests/all` | 10 pty tests stop at the endpoint picker; they need a harness that serves `/v1/models`. |
 | 10 | `runtime-agent-instance` tests | 18 fail and one hangs. Not analysed. |
 | 11 | `terminal_size_telemetry.rs:9` | Still treats `otlp-http` / `otlp-grpc` as enabled exporters; those config values still parse although nothing exports. |
-| 12 | terminal title | The endpoint host in the status line pushes the title past its 32-character cut. |
 | 13 | housekeeping | Dev-dependencies not pruned; `deny.toml` `allow-git` leftovers; orphaned `.snap` files of deleted app-server and core tests; about 25 TUI snapshots hard-code `v0.173.0`; the fixture generator's last step fails because `sdk/python` is gone (the JSON and TS schemas are written before it). |
-| 14 | `core/src/config/resolved_permission_profile.rs:15` | `confine_profile(…, None)` binds `:workspace_roots` to the launch directory, not the command cwd, so a root granted relative to the cwd is not writable. Test `command_exec_permission_profile_project_roots_use_command_cwd::local_core`. |
-| 15 | `protocol/src/cwd_confinement.rs:561-572` | When the launch directory is the Codex home, a full-access profile becomes read-only there: the read entry for the Codex home counts as "root already has an entry". |
-| 16 | `protocol/src/cwd_confinement.rs:522-535` | Deny entries for `sessions`, `history.jsonl` and similar are added only if the path exists, so the profile changes after the first rollout is written. Resume then writes a new settings checkpoint and daemon recovery refuses to continue (`app-server/src/request_processors/daemon_continuation.rs:83`). Four app-server tests. Fix: add the entries regardless of existence. |
-| 17 | `model-provider/src/capabilities.rs:21-31` | `ProviderCapabilities::default()` reports `image_generation` and `web_search` as true for a local endpoint; test `read_local_endpoint_provider_capabilities` expects false. One of the two is wrong. |
+| 14 | `:workspace_roots` | Fixed for `command/exec` with an explicit profile. Sessions and threads still bind `:workspace_roots` to the launch directory, on purpose: binding to the thread cwd would make only that subfolder writable. |
+| 16 | Linux, unverified | Secret paths in the Codex home and `config` / `config.worktree` / `hooks` in `.git` are now denied whether or not they exist. On Linux a denied missing path inside a writable root is bound as an empty placeholder file while a command runs (read from `linux-sandbox/src/bwrap.rs`, never run); this could collide with Codex creating `sessions/` when the Codex home is inside the launch directory. A granted file or socket must still skip `.git` protection (v22 fix). |
 | 18 | `core/tests` `wake_reservation` | `guardian_policy_refresh_blocks_turns_and_resumes_queued_work`: after a rejected policy refresh an empty settings update fails validation (`core/src/session/step_settings.rs:329-359`). Not known whether fork regression or already failing upstream. |
 | 19 | session file approval | Seen in one test, not investigated: a file outside the launch directory approved for the session in turn 1 cannot be updated in turn 2 (`apply_patch verification failed … Operation not permitted`, no prompt). |
 | 20 | tests write to `~/.codex` | The app-server test binary writes `tmp/arg0-macos/` and `mcp-oauth-locks/` under `$CODEX_HOME`, which defaults to `~/.codex`. Run tests with `CODEX_HOME` and `TMPDIR` set to scratch directories. |
+| 21 | tests after `config.toml` (v21) | Not finished. `codex-exec` 7 failing (sandbox and project behaviour, never measured before v21); `codex-app-server` `tests/all` about 44, of which about 31 expect the old behaviour changed after v24 (`-lc` login shell, hosted image generation and web search offered) and need their expectations updated or deleted; `codex-tui --lib` 5 new; `codex-mcp` 1; `codex-sandboxing` 2 (suspected `TMPDIR` inside a repository). |
+| 22 | tests and `TMPDIR` | `codex-config` `projectless_directory_tests` (3) and `git_info_tests::resolve_root_git_project_for_trust_returns_none_outside_repo` fail whenever `TMPDIR` is inside a git repository: the project-root walk ignores `GIT_CEILING_DIRECTORIES` (`config/src/loader/mod.rs:1605`). |
+| 23 | `codex-model-provider` tests | 24 fail (auth, models endpoint, runtime auth; expect `chatgpt.com` URLs and an `OpenAI` provider). Not analysed; not known since when. |
+| 24 | local endpoints | Hosted web search and image generation are never offered for a configured endpoint (after v24). The code is still there: candidate for removal. |
+| 25 | Codex home as launch directory | Now writable under full access, secrets excepted; `config.toml` there is writable by confined commands. Accepted by the owner 2026-12-09. |
 
 **Deferred to a later run (decided 2026-12-08)**
 

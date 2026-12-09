@@ -450,6 +450,22 @@ pub async fn create_model_provider_from_local_config(
     Ok(create_model_provider(provider_info, Some(credentials)))
 }
 
+/// boa-codex: a provider that reports hosted image generation and hosted web search as
+/// available, which no provider built from `config.toml` does any more (see
+/// `ProviderCapabilities::default`). The code that offers those tools is kept, and its
+/// tests need a provider to offer them for. Nothing outside tests calls this, and no
+/// configuration value leads here.
+#[doc(hidden)]
+pub fn create_model_provider_with_hosted_tools_for_tests(
+    provider_info: ModelProviderInfo,
+    auth_manager: Option<Arc<AuthManager>>,
+) -> SharedModelProvider {
+    let mut provider =
+        ConfiguredModelProvider::new(provider_info, auth_manager, /*runtime_auth*/ None);
+    provider.hosted_tools_for_tests = true;
+    Arc::new(provider)
+}
+
 pub(crate) fn create_model_provider_with_runtime(
     provider_info: ModelProviderInfo,
     auth_manager: Option<Arc<AuthManager>>,
@@ -471,6 +487,9 @@ struct ConfiguredModelProvider {
     gateway_auth_manager: Option<Result<Arc<GatewayAuthManager>, String>>,
     runtime_auth: Option<(Arc<RuntimeAuthManager>, RuntimeAuthMode)>,
     catalog_runtime_auth: Option<(Arc<RuntimeAuthManager>, RuntimeAuthMode)>,
+    /// boa-codex: see [`create_model_provider_with_hosted_tools_for_tests`]. Never set
+    /// from configuration.
+    hosted_tools_for_tests: bool,
 }
 
 impl ConfiguredModelProvider {
@@ -509,6 +528,7 @@ impl ConfiguredModelProvider {
             gateway_auth_manager,
             runtime_auth: inference_runtime_auth,
             catalog_runtime_auth,
+            hosted_tools_for_tests: false,
         }
     }
 
@@ -549,7 +569,15 @@ impl ModelProvider for ConfiguredModelProvider {
     }
 
     fn capabilities(&self) -> ProviderCapabilities {
-        ProviderCapabilities::from_config(&self.info)
+        let capabilities = ProviderCapabilities::from_config(&self.info);
+        if self.hosted_tools_for_tests {
+            return ProviderCapabilities {
+                image_generation: true,
+                web_search: true,
+                ..capabilities
+            };
+        }
+        capabilities
     }
 
     fn approval_review_preferred_model(&self) -> &'static str {

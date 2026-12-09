@@ -41,7 +41,6 @@ fn sandbox_unavailable(stderr: &str) -> Result<bool> {
 #[test]
 fn sandbox_with_network_proxy_blocks_direct_loopback_access() -> Result<()> {
     let codex_home = TempDir::new()?;
-    common::write_boa_config(codex_home.path())?;
     let listener = TcpListener::bind((LOOPBACK, 0))?;
     let port = listener.local_addr()?.port();
     std::fs::write(
@@ -61,6 +60,7 @@ enabled = true
 mode = "full"
 "#,
     )?;
+    common::write_provider_config(codex_home.path())?;
 
     let url = format!("http://{LOOPBACK}:{port}/");
     let output = std::process::Command::new(codex_utils_cargo_bin::cargo_bin("codex")?)
@@ -103,7 +103,6 @@ mode = "full"
 #[tokio::test]
 async fn sandbox_with_network_proxy_allows_explicit_loopback_access() -> Result<()> {
     let codex_home = TempDir::new()?;
-    common::write_boa_config(codex_home.path())?;
     let listener = TcpListener::bind((LOOPBACK, 0))?;
     let port = listener.local_addr()?.port();
     let server = MockServer::builder().listener(listener).start().await;
@@ -135,6 +134,7 @@ allow_local_binding = false
 "#
         ),
     )?;
+    common::write_provider_config(codex_home.path())?;
 
     let url = format!("http://{LOOPBACK}:{port}/");
     let output = tokio::process::Command::new(codex_utils_cargo_bin::cargo_bin("codex")?)

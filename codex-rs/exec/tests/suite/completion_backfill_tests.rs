@@ -87,8 +87,9 @@ async fn ignores_unrelated_turn_completion_before_backfilling_primary_turn() -> 
         "model_providers.mock_provider={{name=\"Mock provider for test\",base_url=\"{}/v1\",wire_api=\"responses\",supports_websockets=false}}",
         server.uri()
     );
+    // boa-codex: `cmd_with_server` makes the server answer the startup endpoint probe.
     let output = test
-        .cmd()
+        .cmd_with_server(&server)
         .env("RUST_LOG", TRACE_REQUESTS)
         .arg("--skip-git-repo-check")
         .arg("--json")

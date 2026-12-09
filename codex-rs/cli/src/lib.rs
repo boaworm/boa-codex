@@ -1,3 +1,9 @@
+// boa-codex: the unit tests of this library build a `Config` from a `config.toml` that
+// declares no `[model_providers.<id>]`. Linking `core_test_support` runs its `#[ctor]`,
+// which registers the test endpoint (`set_test_local_endpoints`).
+#[cfg(test)]
+use core_test_support as _;
+
 pub mod config_load;
 pub(crate) mod debug_sandbox;
 mod exit_status;

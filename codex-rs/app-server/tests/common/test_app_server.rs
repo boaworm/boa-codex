@@ -268,25 +268,15 @@ impl TestAppServer {
         env_overrides: &[(&str, Option<&str>)],
         args: &[&str],
     ) -> anyhow::Result<Self> {
-        // The spawned server takes its model endpoints from `$CODEX_HOME/config.toml` and
-        // refuses to start without a provider. Port 9 (discard) is unroutable on purpose, as in
-        // `cli/tests/common/mod.rs`, so a test that forgets to point at its own mock server
-        // fails fast instead of reaching something real. A test that lists its own
-        // `local_endpoints` keeps them.
-        let config_path = codex_home.join("config.toml");
-        let existing = std::fs::read_to_string(&config_path).unwrap_or_default();
-        if !existing.contains("local_endpoints") {
-            let mut text = String::from("local_endpoints = [\"local-test\"]\n");
-            text.push_str(&existing);
-            if !existing.contains("[model_providers.local-test]") {
-                text.push_str(
-                    "\n[model_providers.local-test]\nname = \"Local test endpoint\"\n\
-                     base_url = \"http://127.0.0.1:9/v1\"\n",
-                );
-            }
-            std::fs::write(&config_path, text)
-                .context("write config.toml for the spawned app server")?;
-        }
+        // The spawned server refuses to start without a model provider, and the only source
+        // is a `[model_providers.<id>]` table. A test that declares none gets one as a `-c`
+        // override, which leaves `config.toml` exactly as the test wrote it. Port 9
+        // (discard) is unroutable on purpose, as in `cli/tests/common/mod.rs`, so a test
+        // that forgets to point at its own mock server fails fast instead of reaching
+        // something real.
+        let existing = std::fs::read_to_string(codex_home.join("config.toml")).unwrap_or_default();
+        let needs_provider = !existing.contains("model_providers")
+            && !args.iter().any(|arg| arg.contains("model_providers."));
 
         let mut cmd = Command::new(program);
 
@@ -302,6 +292,12 @@ impl TestAppServer {
             codex_home.join("managed_config.toml"),
         );
         cmd.env_remove(CODEX_INTERNAL_ORIGINATOR_OVERRIDE_ENV_VAR);
+        if needs_provider {
+            cmd.args([
+                "-c",
+                "model_providers.local-test={name=\"Local test endpoint\",base_url=\"http://127.0.0.1:9/v1\"}",
+            ]);
+        }
         cmd.args(args);
 
         for (k, v) in env_overrides {

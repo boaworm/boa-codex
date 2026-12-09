@@ -310,6 +310,37 @@ fn test_get_command_respects_explicit_cmd_shell() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// boa-codex: under the cwd confinement a command never gets a login shell, asked for or
+/// not, so the shell does not try to read startup files the sandbox denies.
+#[test]
+fn test_get_command_uses_no_login_shell_under_confinement() -> anyhow::Result<()> {
+    let shell = Arc::new(get_shell(ShellType::Bash).expect("bash should be available"));
+    for json in [
+        r#"{"cmd": "echo hello"}"#,
+        r#"{"cmd": "echo hello", "login": true}"#,
+        r#"{"cmd": "echo hello", "login": false}"#,
+    ] {
+        let mut args: ExecCommandArgs = parse_arguments(json)?;
+        args.login = login_under_confinement(args.login, /*confined*/ true);
+        let resolved = get_command(&args, Arc::clone(&shell), /*allow_login_shell*/ true)
+            .map_err(anyhow::Error::msg)?;
+        assert_eq!(resolved.command[1], "-c", "{json}");
+        assert!(!resolved.shell.use_login_shell, "{json}");
+    }
+
+    // Without the confinement the request stands.
+    assert_eq!(login_under_confinement(None, /*confined*/ false), None);
+    assert_eq!(
+        login_under_confinement(Some(true), /*confined*/ false),
+        Some(true)
+    );
+    let args: ExecCommandArgs = parse_arguments(r#"{"cmd": "echo hello"}"#)?;
+    let resolved = get_command(&args, shell, /*allow_login_shell*/ true)
+        .map_err(anyhow::Error::msg)?;
+    assert_eq!(resolved.command[1], "-lc");
+    Ok(())
+}
+
 #[test]
 fn test_get_command_rejects_explicit_login_when_disallowed() -> anyhow::Result<()> {
     let json = r#"{"cmd": "echo hello", "login": true}"#;

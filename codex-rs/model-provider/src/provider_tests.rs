@@ -119,6 +119,52 @@ async fn scoped_auth_ignores_scope_for_non_openai_provider() {
     assert!(auth.auth.to_auth_headers().unwrap().is_empty());
 }
 
+/// boa-codex: an endpoint from `config.toml` never reports hosted image generation or
+/// hosted web search, so the model is not offered those tools. The capabilities table of
+/// a provider has no key for either; the keys it has still apply.
+#[test]
+fn configured_endpoints_report_no_hosted_image_generation_or_web_search() {
+    for info in [
+        ModelProviderInfo {
+            name: "local".to_string(),
+            base_url: Some("http://127.0.0.1:9/v1".to_string()),
+            ..Default::default()
+        },
+        ModelProviderInfo::create_openai_provider(/*base_url*/ None),
+        ModelProviderInfo {
+            name: "local".to_string(),
+            capabilities: Some(codex_model_provider_info::ModelProviderCapabilities {
+                external_web_access: Some(false),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    ] {
+        let external_web_access = info
+            .capabilities
+            .and_then(|capabilities| capabilities.external_web_access)
+            .unwrap_or(true);
+        let capabilities =
+            create_model_provider(info.clone(), /*auth_manager*/ None).capabilities();
+        assert!(!capabilities.image_generation, "{}", info.name);
+        assert!(!capabilities.web_search, "{}", info.name);
+        assert_eq!(capabilities.external_web_access, external_web_access);
+
+        // The seam the tool tests use turns exactly these two on.
+        let for_tests =
+            create_model_provider_with_hosted_tools_for_tests(info, /*auth_manager*/ None)
+                .capabilities();
+        assert_eq!(
+            for_tests,
+            ProviderCapabilities {
+                image_generation: true,
+                web_search: true,
+                ..capabilities
+            }
+        );
+    }
+}
+
 #[test]
 fn openai_provider_enables_remote_compaction() {
     let provider = create_model_provider(
