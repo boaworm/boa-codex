@@ -956,6 +956,15 @@ pub(crate) fn create_seatbelt_command_args_with_profile(
         policy_sections.push(daemon::protection_policy(&directory)?);
     }
     policy_sections.push("(deny mach-lookup (xpc-service-name-prefix \"\"))".to_string());
+    // boa-codex: the user allowed Apple's `container` for this session. It talks to one
+    // launchd service; nothing else is opened. Kept after the deny above, which would
+    // otherwise come last.
+    if codex_protocol::container_runtime::apple_container_granted() {
+        policy_sections.push(format!(
+            "(allow mach-lookup (global-name \"{}\"))",
+            codex_protocol::container_runtime::APPLE_CONTAINER_MACH_SERVICE
+        ));
+    }
     policy_sections.push(deny_read_policy);
     // Renaming an allowed ancestor relocates its protected descendants past
     // their pathname carveouts. Keep these denies last so no broader allowance

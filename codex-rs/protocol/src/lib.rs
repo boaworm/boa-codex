@@ -30,6 +30,7 @@ pub mod approvals;
 pub mod capabilities;
 mod codex_error_info;
 pub mod config_types;
+pub mod container_runtime;
 pub mod cwd_confinement;
 pub mod git_config_scan;
 mod guardian_transcript;

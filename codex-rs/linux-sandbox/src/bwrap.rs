@@ -787,6 +787,12 @@ fn append_metadata_path_masks_for_writable_root(
     root: &Path,
     protected_metadata_names: &[String],
 ) {
+    // boa-codex: a granted file or socket (for example `/run/docker.sock`) has no children.
+    // Protecting `<socket>/.git` made bubblewrap try to create a directory under it and
+    // fail every command in the session.
+    if !root.is_dir() {
+        return;
+    }
     for name in protected_metadata_names {
         let path = root.join(name);
         if !read_only_subpaths.iter().any(|subpath| subpath == &path) {

@@ -28,6 +28,7 @@ use crate::tools::handlers::TestSyncHandler;
 use crate::tools::handlers::ToolSearchHandlerCache;
 use crate::tools::handlers::ViewImageHandler;
 use crate::tools::handlers::WaitForEnvironmentHandler;
+use crate::tools::handlers::ContainerAccessHandler;
 use crate::tools::handlers::GitRemoteHandler;
 use crate::tools::handlers::TerminateProcessHandler;
 use crate::tools::handlers::WriteStdinHandler;
@@ -1235,6 +1236,8 @@ fn add_shell_tools(context: &CoreToolPlanContext<'_>, registry: &mut ToolRegistr
     // fetches and pushes for them. Without the confinement git works from the shell.
     if context.confinement_active {
         registry.add(GitRemoteHandler);
+        // boa-codex: containers are off inside the sandbox; the model asks for them.
+        registry.add(ContainerAccessHandler);
     }
 }
 
