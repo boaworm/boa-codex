@@ -78,7 +78,12 @@ pub(crate) async fn review(invocation: &ToolInvocation) -> Result<(), FunctionCa
         FunctionCallError::RespondToModel("automatic approval review did not complete".to_owned())
     })?;
     match decision {
-        None | Some(ReviewDecision::Approved | ReviewDecision::ApprovedForSession) => Ok(()),
+        None
+        | Some(
+            ReviewDecision::Approved
+            | ReviewDecision::ApprovedForSession
+            | ReviewDecision::ApprovedPrefixesForSession { .. },
+        ) => Ok(()),
         Some(ReviewDecision::Denied { rejection }) => {
             Err(FunctionCallError::RespondToModel(rejection))
         }

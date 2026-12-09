@@ -95,6 +95,79 @@ pub(crate) fn command_entry(
     }
 }
 
+/// What an approval for the session remembers, one entry per tool, the way codex-core
+/// stores it (`ApprovalAction::session_store_keys`): the default scope of each tool for a
+/// plain "don't ask again"; with `prefixes`, the shortest chosen prefix a tool starts
+/// with; and the exact command line when there are no prefixes or the command cannot be
+/// split into tools.
+pub(crate) fn approved_entries(
+    thread_id: ThreadId,
+    command: &[String],
+    cwd: &str,
+    prefixes: Option<&[Vec<String>]>,
+) -> Vec<Entry> {
+    use codex_shell_command::session_scope::session_tool_uses;
+
+    let entry = |scope: String| Entry {
+        thread_id,
+        subject: Subject::Command {
+            scope,
+            cwd: cwd.to_string(),
+        },
+        verdict: Verdict::Approved,
+    };
+    match (session_tool_uses(command), prefixes) {
+        (Some(uses), None) => uses
+            .iter()
+            .map(|tool_use| entry(tool_use.default_scope().join(" ")))
+            .collect(),
+        (Some(uses), Some(prefixes)) if !prefixes.is_empty() => uses
+            .iter()
+            .map(|tool_use| {
+                let scope = prefixes
+                    .iter()
+                    .filter(|prefix| tool_use.starts_with(prefix))
+                    .min_by_key(|prefix| prefix.len())
+                    .cloned()
+                    .unwrap_or_else(|| tool_use.default_scope());
+                entry(scope.join(" "))
+            })
+            .collect(),
+        _ => vec![entry(strip_bash_lc_and_escape(command))],
+    }
+}
+
+/// The tools of `command` that no approval remembered here covers yet: the ones a prompt
+/// is about. All of them when every one looks covered, since the core asked anyway.
+/// `None` when the command can only be approved word for word.
+pub(crate) fn tools_to_approve(
+    thread_id: ThreadId,
+    command: &[String],
+    cwd: &str,
+) -> Option<Vec<codex_shell_command::session_scope::ToolUse>> {
+    let uses = codex_shell_command::session_scope::session_tool_uses(command)?;
+    let ledger = ledger();
+    let covered = |tool_use: &codex_shell_command::session_scope::ToolUse| {
+        (1..=tool_use.words.len()).any(|length| {
+            let subject = Subject::Command {
+                scope: tool_use.words[..length].join(" "),
+                cwd: cwd.to_string(),
+            };
+            ledger.iter().any(|entry| {
+                entry.thread_id == thread_id
+                    && entry.subject == subject
+                    && entry.verdict == Verdict::Approved
+            })
+        })
+    };
+    let pending: Vec<_> = uses
+        .iter()
+        .filter(|tool_use| !covered(tool_use))
+        .cloned()
+        .collect();
+    Some(if pending.is_empty() { uses } else { pending })
+}
+
 /// What the user decided for this command in this directory, if anything.
 pub(crate) fn lookup_command(
     thread_id: ThreadId,

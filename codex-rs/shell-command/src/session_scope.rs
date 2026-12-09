@@ -33,6 +33,8 @@ const HARMLESS: &[&str] = &[
     "read", "sleep", "local", "declare", "break", "continue", "exit", "return", "wait", "shift",
     "cat", "head", "tail", "wc", "cut", "tr", "uniq", "grep", "seq", "date", "basename", "dirname",
     "ls",
+    // Writes what it reads to a file, like a `>` redirect: the sandbox decides where.
+    "tee",
 ];
 
 /// Variables that change which program a name runs, or what it loads on the way.
@@ -57,10 +59,77 @@ const EXEC_VARIABLES: &[&str] = &[
     "GIT_EXEC_PATH",
 ];
 
-/// The tools a "don't ask again" answer for `command` covers, each as `[program]` or
-/// `[program, subcommand]`, in the order they appear. `None` when the answer has to cover
-/// the exact command line instead.
-pub fn session_tool_scopes(command: &[String]) -> Option<Vec<Vec<String>>> {
+/// One tool a command runs, as far as its words are written out in the script.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ToolUse {
+    /// The program and the arguments after it, up to the first one whose value is only
+    /// known at run time (`$i`, `$(...)`, a glob).
+    pub words: Vec<String>,
+    /// How many of `words` a plain "don't ask again" remembers: the program, or the
+    /// program and its subcommand.
+    pub default_len: usize,
+}
+
+impl ToolUse {
+    /// What a plain "don't ask again" remembers: `[aws, ssm]`.
+    pub fn default_scope(&self) -> Vec<String> {
+        self.words[..self.default_len].to_vec()
+    }
+
+    /// The prefixes of this use that can be approved, shortest first: the program, the
+    /// program with its subcommands, and then one more option (with its value) at a time.
+    /// `aws ssm get-command-invocation --profile dev --region us-west-2 --command-id x`
+    /// gives `aws`, `aws ssm`, `aws ssm get-command-invocation`, `... --profile dev` and
+    /// `... --profile dev --region us-west-2`.
+    pub fn ladder(&self) -> Vec<Vec<String>> {
+        let mut lengths = vec![1, self.default_len];
+        // Subcommand words after the program: two for a program that has them.
+        let subcommands = if has_subcommands(&self.words[0]) { 2 } else { 1 };
+        let mut end = 1;
+        while end < self.words.len()
+            && end <= subcommands
+            && looks_like_subcommand(&self.words[end])
+        {
+            end += 1;
+        }
+        lengths.push(end.max(self.default_len));
+        let mut end = end.max(self.default_len);
+        for _ in 0..MAX_OPTION_STEPS {
+            let Some(option) = self.words.get(end).filter(|word| word.starts_with('-')) else {
+                break;
+            };
+            // `--profile dev` is two words, `--profile=dev` and `--details` are one.
+            let takes_value = !option.contains('=')
+                && self
+                    .words
+                    .get(end + 1)
+                    .is_some_and(|value| !value.starts_with('-'));
+            end += if takes_value { 2 } else { 1 };
+            lengths.push(end);
+        }
+        lengths.sort_unstable();
+        lengths.dedup();
+        lengths
+            .into_iter()
+            .map(|length| self.words[..length].to_vec())
+            .collect()
+    }
+
+    /// True when an approval of `prefix` covers this use.
+    pub fn starts_with(&self, prefix: &[String]) -> bool {
+        !prefix.is_empty() && self.words.starts_with(prefix)
+    }
+}
+
+/// How many options after the subcommand [`ToolUse::ladder`] offers, one step each.
+const MAX_OPTION_STEPS: usize = 2;
+
+/// The tools `command` runs that an approval has to cover, in the order they appear.
+/// `None` when the command can only be approved as the exact command line.
+///
+/// Harmless words (`cd`, `echo`, `head`, ...) are left out next to a real tool; a command
+/// made of them only is still asked about, so they are returned then.
+pub fn session_tool_uses(command: &[String]) -> Option<Vec<ToolUse>> {
     if dangerous_command_match(command).is_some() {
         return None;
     }
@@ -75,22 +144,47 @@ pub fn session_tool_scopes(command: &[String]) -> Option<Vec<Vec<String>>> {
             }]
         }
     };
-    let mut tools: Vec<Vec<String>> = Vec::new();
-    let mut harmless: Vec<Vec<String>> = Vec::new();
+    let mut tools: Vec<ToolUse> = Vec::new();
+    let mut harmless: Vec<ToolUse> = Vec::new();
     for invocation in &invocations {
         let scope = invocation.scope()?;
-        let list = if HARMLESS.contains(&scope[0].as_str()) {
+        let is_harmless = HARMLESS.contains(&scope[0].as_str());
+        let tool_use = ToolUse {
+            // The text after `echo` or `printf` is not something to approve by.
+            words: if is_harmless {
+                scope.clone()
+            } else {
+                std::iter::once(invocation.name.clone())
+                    .chain(invocation.args.iter().map_while(Clone::clone))
+                    .collect()
+            },
+            default_len: scope.len(),
+        };
+        let list = if is_harmless {
             &mut harmless
         } else {
             &mut tools
         };
-        if !list.contains(&scope) {
-            list.push(scope);
+        if !list.contains(&tool_use) {
+            list.push(tool_use);
         }
     }
-    // A command made of harmless words only is still asked about by name.
-    let scopes = if tools.is_empty() { harmless } else { tools };
-    (!scopes.is_empty()).then_some(scopes)
+    let uses = if tools.is_empty() { harmless } else { tools };
+    (!uses.is_empty()).then_some(uses)
+}
+
+/// The tools a plain "don't ask again" answer for `command` remembers, each as `[program]`
+/// or `[program, subcommand]`, in the order they appear. `None` when the answer has to
+/// cover the exact command line instead.
+pub fn session_tool_scopes(command: &[String]) -> Option<Vec<Vec<String>>> {
+    let mut scopes: Vec<Vec<String>> = Vec::new();
+    for tool_use in session_tool_uses(command)? {
+        let scope = tool_use.default_scope();
+        if !scopes.contains(&scope) {
+            scopes.push(scope);
+        }
+    }
+    Some(scopes)
 }
 
 /// How a prompt names the tools: `aws ssm, python3`. Programs are shown without their
@@ -104,10 +198,10 @@ pub fn tool_scopes_label(scopes: &[Vec<String>]) -> String {
                 .file_name()
                 .and_then(|name| name.to_str())
                 .unwrap_or(program);
-            match scope.get(1) {
-                Some(subcommand) => format!("{program} {subcommand}"),
-                None => program.to_string(),
-            }
+            std::iter::once(program)
+                .chain(scope.iter().skip(1).map(String::as_str))
+                .collect::<Vec<_>>()
+                .join(" ")
         })
         .collect::<Vec<_>>()
         .join(", ")

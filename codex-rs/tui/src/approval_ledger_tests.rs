@@ -19,8 +19,8 @@ fn plain_commands_are_remembered_as_program_and_subcommand() {
 #[test]
 fn scripts_are_remembered_as_the_tools_they_run() {
     assert_eq!(
-        scope_of(&shell("cargo build 2>&1 | tee build.log")),
-        "cargo build, tee"
+        scope_of(&shell("cargo build 2>&1 | sed -n 1p")),
+        "cargo build, sed"
     );
     assert_eq!(
         session_scope_label(&shell("cargo build && cargo test")),
@@ -169,4 +169,56 @@ fn destructive_commands_are_remembered_with_their_operands() {
 fn long_commands_are_not_spelled_out_in_the_prompt() {
     let script = format!("rm -r tmp {} && true", "--features x ".repeat(8));
     assert_eq!(scope_label(&shell(&script)), "this exact command");
+}
+
+#[test]
+fn an_approval_is_remembered_per_tool_at_the_chosen_depth() {
+    let words = |text: &str| -> Vec<String> { text.split(' ').map(str::to_string).collect() };
+    let scopes = |entries: Vec<Entry>| -> Vec<String> {
+        entries
+            .into_iter()
+            .map(|entry| match entry.subject {
+                Subject::Command { scope, .. } => scope,
+                Subject::Path(path) => path,
+            })
+            .collect()
+    };
+    let thread_id = ThreadId::new();
+    let script = shell("aws ssm list-commands --profile dev | sed -n 1p");
+
+    assert_eq!(
+        scopes(approved_entries(thread_id, &script, "/w", /*prefixes*/ None)),
+        vec!["aws ssm", "sed"]
+    );
+    assert_eq!(
+        scopes(approved_entries(
+            thread_id,
+            &script,
+            "/w",
+            Some(&[words("aws ssm list-commands")])
+        )),
+        vec!["aws ssm list-commands", "sed"]
+    );
+    assert_eq!(
+        scopes(approved_entries(thread_id, &script, "/w", Some(&[]))),
+        vec!["aws ssm list-commands --profile dev | sed -n 1p"]
+    );
+
+    // What is remembered is left out of the next prompt for the same directory.
+    let pending = |command: &[String], cwd: &str| -> Vec<String> {
+        tools_to_approve(thread_id, command, cwd)
+            .expect("tools")
+            .iter()
+            .map(|tool_use| tool_use.default_scope().join(" "))
+            .collect()
+    };
+    assert_eq!(pending(&script, "/w"), vec!["aws ssm", "sed"]);
+    for entry in approved_entries(thread_id, &script, "/w", Some(&[words("aws")])) {
+        remember(entry);
+    }
+    let next = shell("aws s3 ls | sed -n 1p | sort -u");
+    assert_eq!(pending(&next, "/w"), vec!["sort"]);
+    assert_eq!(pending(&next, "/elsewhere"), vec!["aws s3", "sed", "sort"]);
+    // Everything looks covered, but there is a prompt: all of it is offered again.
+    assert_eq!(pending(&shell("aws s3 ls"), "/w"), vec!["aws s3"]);
 }

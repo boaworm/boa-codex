@@ -208,6 +208,34 @@
         },
         {
           "additionalProperties": false,
+          "description": "boa-codex: user approved the command and chose how much of it is remembered for the session: the leading words of each tool it runs. No prefixes means this exact command line only.",
+          "properties": {
+            "acceptPrefixesForSession": {
+              "properties": {
+                "prefixes": {
+                  "items": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "prefixes"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "acceptPrefixesForSession"
+          ],
+          "title": "AcceptPrefixesForSessionCommandExecutionApprovalDecision",
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "User approved the command, and wants to apply the proposed execpolicy amendment so future matching commands can run without prompting.",
           "properties": {
             "acceptWithExecpolicyAmendment": {

@@ -998,6 +998,7 @@ impl NetworkApprovalService {
             ReviewDecision::Approved
                 | ReviewDecision::ApprovedExecpolicyAmendment { .. }
                 | ReviewDecision::ApprovedForSession
+                | ReviewDecision::ApprovedPrefixesForSession { .. }
                 | ReviewDecision::NetworkPolicyAmendment { .. }
         ) {
             Some(self.session_policy_commit_lock.lock().await)
@@ -1007,7 +1008,9 @@ impl NetworkApprovalService {
         let mut telemetry_decision = approval_decision.clone();
         let mut network_policy_amendment_applied = false;
         let resolved = match approval_decision {
-            ReviewDecision::Approved | ReviewDecision::ApprovedExecpolicyAmendment { .. } => {
+            ReviewDecision::Approved
+            | ReviewDecision::ApprovedPrefixesForSession { .. }
+            | ReviewDecision::ApprovedExecpolicyAmendment { .. } => {
                 if self.session_denied_hosts.lock().await.contains(&key) {
                     if let Some(owner_call) = owner_call.as_ref() {
                         self.record_call_outcome(

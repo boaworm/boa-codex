@@ -311,6 +311,7 @@ pub(crate) async fn handle_mcp_tool_call(
         let result = match approval.decision {
             decision @ (ReviewDecision::Approved
             | ReviewDecision::ApprovedForSession
+            | ReviewDecision::ApprovedPrefixesForSession { .. }
             | ReviewDecision::ApprovedMcpPolicyAmendment
             | ReviewDecision::ApprovedExecpolicyAmendment { .. }
             | ReviewDecision::NetworkPolicyAmendment { .. }) => {
@@ -2564,6 +2565,7 @@ async fn apply_mcp_tool_approval_decision(
             }
         }
         ReviewDecision::Approved
+        | ReviewDecision::ApprovedPrefixesForSession { .. }
         | ReviewDecision::ApprovedExecpolicyAmendment { .. }
         | ReviewDecision::NetworkPolicyAmendment { .. }
         | ReviewDecision::Denied { .. }

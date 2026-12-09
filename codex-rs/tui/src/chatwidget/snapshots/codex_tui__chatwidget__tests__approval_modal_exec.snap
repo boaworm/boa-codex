@@ -12,10 +12,11 @@ expression: terminal.backend().vt100().screen().contents()
 
 
 › 1. Yes, proceed (y)                                                                               
-  2. Yes, and don't ask again for [echo] in this session (a)
-  3. Yes, and don't ask again for commands that start with `echo hello world` (p)
-  4. No, continue without running it (d)
-  5. No, and don't ask again for [echo] in this session
-  6. No, and tell Codex what to do differently (esc)
+  2. Yes, and don't ask again for this exact command in this session
+  3. Yes, and don't ask again for [echo ...] in this session (a)
+  4. Yes, and don't ask again for commands that start with `echo hello world` (p)
+  5. No, continue without running it (d)
+  6. No, and don't ask again for [echo] in this session
+  7. No, and tell Codex what to do differently (esc)
 
   Press enter to confirm or esc to cancel

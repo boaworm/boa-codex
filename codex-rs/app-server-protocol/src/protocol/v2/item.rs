@@ -74,6 +74,10 @@ pub enum CommandExecutionApprovalDecision {
     /// User approved the command and future prompts in the same session-scoped
     /// approval cache should run without prompting.
     AcceptForSession,
+    /// boa-codex: user approved the command and chose how much of it is remembered for the
+    /// session: the leading words of each tool it runs. No prefixes means this exact
+    /// command line only.
+    AcceptPrefixesForSession { prefixes: Vec<Vec<String>> },
     /// User approved the command, and wants to apply the proposed execpolicy amendment so future
     /// matching commands can run without prompting.
     AcceptWithExecpolicyAmendment {
@@ -102,6 +106,9 @@ impl From<CoreReviewDecision> for CommandExecutionApprovalDecision {
                 execpolicy_amendment: proposed_execpolicy_amendment.into(),
             },
             CoreReviewDecision::ApprovedForSession => Self::AcceptForSession,
+            CoreReviewDecision::ApprovedPrefixesForSession { prefixes } => {
+                Self::AcceptPrefixesForSession { prefixes }
+            }
             CoreReviewDecision::NetworkPolicyAmendment {
                 network_policy_amendment,
             } => Self::ApplyNetworkPolicyAmendment {

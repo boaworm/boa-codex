@@ -1,6 +1,7 @@
 //! Central approval policy-stage execution and reviewer routing.
 //! Managed human checkpoints cannot be satisfied by hooks, automated review, or reusable approvals.
 
+use crate::command_canonicalization::exact_approval_scope;
 use crate::command_canonicalization::session_approval_scopes;
 use crate::exec_policy::prompt_is_rejected_by_policy;
 use crate::guardian::GuardianNetworkAccessTrigger;
@@ -121,6 +122,41 @@ fn asks_for_new_paths(
             .count()
     });
     asked > allowed
+}
+
+/// One sentence for the prompt on why a command is asked about: the tools in it that no
+/// "don't ask again" answer covers yet, or that it is remembered word for word. `None`
+/// when there is nothing to add.
+fn why_asked(
+    unapproved: &[&ApprovalCacheKey],
+    exact: bool,
+    network: bool,
+    new_paths: bool,
+) -> Option<String> {
+    let scopes: Vec<&Vec<String>> = unapproved
+        .iter()
+        .filter_map(|key| match key {
+            ApprovalCacheKey::ExecCommand(key) => Some(&key.command),
+            ApprovalCacheKey::ApplyPatch(_) => None,
+        })
+        .collect();
+    if exact && !scopes.is_empty() {
+        return Some(
+            "Asked because this command is only remembered word for word, and this exact one \
+             was not approved for the session."
+                .to_string(),
+        );
+    }
+    if !scopes.is_empty() {
+        let tools = codex_shell_command::session_scope::tool_scopes_label(
+            &scopes.into_iter().cloned().collect::<Vec<_>>(),
+        );
+        let access = if network { " with network access" } else { "" };
+        return Some(format!(
+            "Asked because not approved{access} for the session yet: {tools}."
+        ));
+    }
+    new_paths.then(|| "Asked because it wants a path that is not opened up yet.".to_string())
 }
 
 fn wants_network(permissions: Option<&AdditionalPermissionProfile>) -> bool {
@@ -346,13 +382,87 @@ impl ApprovalAction {
         payload
     }
 
+    /// The cache key for one scope of this command: a tool prefix or the exact command.
+    fn exec_cache_key(&self, scope: Vec<String>, network: bool) -> Option<ApprovalCacheKey> {
+        let Self::ExecCommand {
+            environment_id,
+            command,
+            cwd,
+            tty,
+            sandbox_permissions,
+            additional_permissions,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let escalated = sandbox_permissions.requires_escalated_permissions();
+        Some(ApprovalCacheKey::ExecCommand(UnifiedExecApprovalKey {
+            environment_id: environment_id.clone(),
+            executable: command.first().cloned(),
+            command: scope,
+            cwd: cwd.clone(),
+            tty: *tty,
+            sandbox_permissions: exec_key_sandbox_permissions(escalated, network),
+            additional_permissions: if escalated {
+                additional_permissions.clone()
+            } else {
+                exec_key_network(network)
+            },
+        }))
+    }
+
+    /// boa-codex: what an approval for the session remembers. A plain "don't ask again"
+    /// remembers [`Self::cache_keys`]. With prefixes chosen by the user, each tool the
+    /// command runs is remembered under the shortest chosen prefix it starts with, and a
+    /// tool none of them fits under its default scope; a prefix that fits no tool of
+    /// this command is ignored, so an answer can never approve something the command
+    /// did not show. No prefixes remembers this exact command line.
+    pub(crate) fn session_store_keys(&self, decision: &ReviewDecision) -> Vec<ApprovalCacheKey> {
+        let prefixes = match decision {
+            ReviewDecision::ApprovedForSession => return self.cache_keys(),
+            ReviewDecision::ApprovedPrefixesForSession { prefixes } => prefixes,
+            _ => return Vec::new(),
+        };
+        let Self::ExecCommand {
+            command,
+            sandbox_permissions,
+            additional_permissions,
+            ..
+        } = self
+        else {
+            return Vec::new();
+        };
+        // Outside the sandbox the scope is not the user's to widen.
+        if sandbox_permissions.requires_escalated_permissions() {
+            return self.cache_keys();
+        }
+        let network = wants_network(additional_permissions.as_ref());
+        let uses = codex_shell_command::session_scope::session_tool_uses(command);
+        let scopes: Vec<Vec<String>> = match uses {
+            Some(uses) if !prefixes.is_empty() => uses
+                .iter()
+                .map(|tool_use| {
+                    prefixes
+                        .iter()
+                        .filter(|prefix| tool_use.starts_with(prefix))
+                        .min_by_key(|prefix| prefix.len())
+                        .cloned()
+                        .unwrap_or_else(|| tool_use.default_scope())
+                })
+                .collect(),
+            _ => vec![exact_approval_scope(command)],
+        };
+        scopes
+            .into_iter()
+            .filter_map(|scope| self.exec_cache_key(scope, network))
+            .collect()
+    }
+
     pub(crate) fn cache_keys(&self) -> Vec<ApprovalCacheKey> {
         match self {
             Self::ExecCommand {
-                environment_id,
                 command,
-                cwd,
-                tty,
                 sandbox_permissions,
                 additional_permissions,
                 ..
@@ -363,21 +473,7 @@ impl ApprovalAction {
                 let network = !escalated && wants_network(additional_permissions.as_ref());
                 session_approval_scopes(command, escalated)
                     .into_iter()
-                    .map(|scope| {
-                        ApprovalCacheKey::ExecCommand(UnifiedExecApprovalKey {
-                            environment_id: environment_id.clone(),
-                            executable: command.first().cloned(),
-                            command: scope,
-                            cwd: cwd.clone(),
-                            tty: *tty,
-                            sandbox_permissions: exec_key_sandbox_permissions(escalated, network),
-                            additional_permissions: if escalated {
-                                additional_permissions.clone()
-                            } else {
-                                exec_key_network(network)
-                            },
-                        })
-                    })
+                    .filter_map(|scope| self.exec_cache_key(scope, network))
                     .collect()
             }
             Self::McpToolCall { .. }
@@ -426,26 +522,53 @@ impl ApprovalAction {
                         .collect()
                 })
                 .collect(),
-            // boa-codex: a tool approved with the network is approved without it too.
-            Self::ExecCommand { .. } => self
-                .cache_keys()
-                .into_iter()
-                .map(|key| match &key {
-                    ApprovalCacheKey::ExecCommand(exec)
-                        if exec.sandbox_permissions == SandboxPermissions::UseDefault =>
-                    {
-                        let with_network = ApprovalCacheKey::ExecCommand(UnifiedExecApprovalKey {
-                            sandbox_permissions: exec_key_sandbox_permissions(
-                                /*escalated*/ false, /*network*/ true,
-                            ),
-                            additional_permissions: exec_key_network(/*network*/ true),
-                            ..exec.clone()
-                        });
-                        vec![key, with_network]
-                    }
-                    _ => vec![key],
-                })
-                .collect(),
+            // boa-codex: a tool is covered by an approval of any prefix of its words
+            // (`aws`, `aws ssm`, `aws ssm get-command-invocation`, ...), with the default
+            // scope first, or by an approval of this exact command line. An approval with
+            // the network covers the same thing without it.
+            Self::ExecCommand {
+                command,
+                sandbox_permissions,
+                additional_permissions,
+                ..
+            } => {
+                let escalated = sandbox_permissions.requires_escalated_permissions();
+                let network = !escalated && wants_network(additional_permissions.as_ref());
+                let with_alternatives = |scopes: Vec<Vec<String>>| -> Vec<ApprovalCacheKey> {
+                    scopes
+                        .into_iter()
+                        .flat_map(|scope| {
+                            let without = self.exec_cache_key(scope.clone(), network);
+                            let with = (!escalated && !network)
+                                .then(|| self.exec_cache_key(scope, /*network*/ true))
+                                .flatten();
+                            without.into_iter().chain(with)
+                        })
+                        .collect()
+                };
+                let uses = (!escalated)
+                    .then(|| codex_shell_command::session_scope::session_tool_uses(command))
+                    .flatten();
+                match uses {
+                    Some(uses) => uses
+                        .iter()
+                        .map(|tool_use| {
+                            let mut scopes = vec![tool_use.default_scope()];
+                            scopes.extend(
+                                (1..=tool_use.words.len())
+                                    .filter(|length| *length != tool_use.default_len)
+                                    .map(|length| tool_use.words[..length].to_vec()),
+                            );
+                            scopes.push(exact_approval_scope(command));
+                            with_alternatives(scopes)
+                        })
+                        .collect(),
+                    None => session_approval_scopes(command, escalated)
+                        .into_iter()
+                        .map(|scope| with_alternatives(vec![scope]))
+                        .collect(),
+                }
+            }
             _ => self
                 .cache_keys()
                 .into_iter()
@@ -969,6 +1092,7 @@ impl Session {
                 environment_id,
                 command,
                 cwd,
+                sandbox_permissions,
                 additional_permissions,
                 justification,
                 proposed_execpolicy_amendment,
@@ -980,6 +1104,13 @@ impl Session {
                     .or_else(|| ctx.approval_reason.clone())
                     .or_else(|| justification.clone());
                 let human_once = ctx.requires_human_approval();
+                let policy_fingerprint = ctx
+                    .review_context
+                    .environments()
+                    .turn_environments()
+                    .find(|environment| environment.selection.environment_id == *environment_id)
+                    .and_then(|environment| environment.config().exec_policy.as_ref())
+                    .map(codex_execpolicy::RequirementsExecPolicy::fingerprint);
                 // boa-codex: tell the prompt which permissions are new; display only.
                 let permission_origins = ctx
                     .review_context
@@ -994,6 +1125,62 @@ impl Session {
                             additional_permissions.as_ref(),
                         )
                     });
+                // boa-codex: the prompt is skipped when every tool the command runs was
+                // approved for the session. A request for a path that is not granted yet
+                // gets a group nothing satisfies, so it is always shown; the answer is
+                // remembered all the same.
+                let probe_groups: Vec<Vec<_>> = action
+                    .cache_probe_groups()
+                    .into_iter()
+                    .map(|group| {
+                        group
+                            .into_iter()
+                            .map(|key| (key, &policy_fingerprint))
+                            .collect()
+                    })
+                    .collect();
+                let new_paths =
+                    asks_for_new_paths(additional_permissions.as_ref(), permission_origins.as_ref());
+                // Say why the user is asked although they may have answered "don't ask
+                // again" before: which tools that answer did not cover.
+                let mut already_approved = false;
+                let reason = if human_once {
+                    reason
+                } else {
+                    let unapproved: Vec<&ApprovalCacheKey> = {
+                        let store = self.services.tool_approvals.lock().await;
+                        probe_groups
+                            .iter()
+                            .filter(|group| {
+                                !group.iter().any(|key| {
+                                    matches!(
+                                        store.get(key),
+                                        Some(ReviewDecision::ApprovedForSession)
+                                    )
+                                })
+                            })
+                            .filter_map(|group| group.first().map(|(key, _)| key))
+                            .collect()
+                    };
+                    already_approved =
+                        unapproved.is_empty() && !probe_groups.is_empty() && !new_paths;
+                    // Outside the sandbox nothing is added: the prompt says so itself.
+                    let why = if sandbox_permissions.requires_escalated_permissions() {
+                        None
+                    } else {
+                        why_asked(
+                            &unapproved,
+                            codex_shell_command::session_scope::session_tool_scopes(command)
+                                .is_none(),
+                            wants_network(additional_permissions.as_ref()),
+                            new_paths,
+                        )
+                    };
+                    match (why, reason) {
+                        (Some(why), Some(reason)) => Some(format!("{why} {reason}")),
+                        (why, reason) => why.or(reason),
+                    }
+                };
                 let request = || async {
                     self.request_command_approval(
                         ctx.review_context.turn(),
@@ -1048,47 +1235,34 @@ impl Session {
                 if human_once {
                     request().await
                 } else {
-                    let tool_name = "unified_exec";
-                    let policy_fingerprint = ctx
-                        .review_context
-                        .environments()
-                        .turn_environments()
-                        .find(|environment| environment.selection.environment_id == *environment_id)
-                        .and_then(|environment| environment.config().exec_policy.as_ref())
-                        .map(codex_execpolicy::RequirementsExecPolicy::fingerprint);
-                    // boa-codex: the prompt is skipped when every tool the command runs
-                    // was approved for the session. A request for a path that is not
-                    // granted yet gets a group nothing satisfies, so it is always shown;
-                    // the answer is remembered all the same.
-                    let mut probe_groups: Vec<Vec<_>> = action
-                        .cache_probe_groups()
-                        .into_iter()
-                        .map(|group| {
-                            group
-                                .into_iter()
-                                .map(|key| (key, &policy_fingerprint))
-                                .collect()
-                        })
-                        .collect();
-                    if asks_for_new_paths(
-                        additional_permissions.as_ref(),
-                        permission_origins.as_ref(),
-                    ) {
-                        probe_groups.push(Vec::new());
+                    if already_approved {
+                        ReviewDecision::ApprovedForSession
+                    } else {
+                        let decision = request().await;
+                        self.services.session_telemetry.counter(
+                            "codex.approval.requested",
+                            /*inc*/ 1,
+                            &[
+                                ("tool", "unified_exec"),
+                                ("approved", decision.to_opaque_string()),
+                            ],
+                        );
+                        let keys = action.session_store_keys(&decision);
+                        if !keys.is_empty() {
+                            let mut store = self.services.tool_approvals.lock().await;
+                            for key in keys {
+                                store.put((key, &policy_fingerprint), ReviewDecision::ApprovedForSession);
+                            }
+                        }
+                        // How much was remembered is settled here; to the rest of the
+                        // turn it is an approval for the session.
+                        match decision {
+                            ReviewDecision::ApprovedPrefixesForSession { .. } => {
+                                ReviewDecision::ApprovedForSession
+                            }
+                            decision => decision,
+                        }
                     }
-                    let cache_keys = action
-                        .cache_keys()
-                        .into_iter()
-                        .map(|key| (key, &policy_fingerprint))
-                        .collect();
-                    with_cached_approval_scoped(
-                        &self.services,
-                        tool_name,
-                        probe_groups,
-                        cache_keys,
-                        request,
-                    )
-                    .await
                 }
             }
             ApprovalAction::WriteStdin {

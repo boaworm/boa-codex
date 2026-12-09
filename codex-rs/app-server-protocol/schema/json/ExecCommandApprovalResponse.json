@@ -66,6 +66,34 @@
           "type": "string"
         },
         {
+          "additionalProperties": false,
+          "description": "boa-codex: like `ApprovedForSession`, but the user chose how much of the command is remembered. Each prefix is the leading words of one tool the command runs (`[\"aws\", \"ssm\", \"get-command-invocation\"]`); later commands whose tools all start with an approved prefix run without a prompt. No prefixes means this exact command line only.",
+          "properties": {
+            "approved_prefixes_for_session": {
+              "properties": {
+                "prefixes": {
+                  "items": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "prefixes"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "approved_prefixes_for_session"
+          ],
+          "title": "ApprovedPrefixesForSessionReviewDecision",
+          "type": "object"
+        },
+        {
           "description": "User has approved this MCP tool call and wants to amend its policy so matching future calls are automatically approved across sessions.",
           "enum": [
             "approved_mcp_policy_amendment"

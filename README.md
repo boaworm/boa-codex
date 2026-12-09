@@ -136,8 +136,8 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
   A script is remembered as the tools it runs, also inside pipes, loops, `$(...)` and
   `cd x && ...`: approving `cd x && aws ssm send-command ... | head` remembers
   `aws ssm`, and a later command asks only when it runs a tool that has not been
-  approved yet. Builtins and read-only filters (`cd`, `echo`, `cat`, `head`, `grep`,
-  ...) are not asked about next to a real tool. An interpreter (`python3`, `node`,
+  approved yet. Builtins and read-only filters (`cd`, `echo`, `sleep`, `cat`, `head`,
+  `grep`, `tee`, ...) are not asked about next to a real tool. An interpreter (`python3`, `node`,
   `bash`, ...) is remembered as the program, so approving it approves any code it is
   given. The network goes with the tool: `aws ssm` approved with network access keeps
   it, a tool approved without it asks again when it wants it, and a command that asks
@@ -151,8 +151,18 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
   named by a variable, a redirect to a computed target or to `/dev/tcp`, a changed
   `PATH`, a shell function. Outside the sandbox, scripts and interpreters are always
   remembered word for word.
-  The prompt shows what will be remembered, such as `[cargo build]` or
-  `[python3, aws ssm]`. There is also
+  **You choose how much is remembered.** The prompt lists one "don't ask again" option
+  per depth, widest first: `[aws ...]`, `[aws ssm ...]`,
+  `[aws ssm get-command-invocation ...]`, then one more option with its value at a time
+  (`... --profile dev ...`, `... --profile dev --region us-west-2 ...`), and "this exact
+  command". The `a` key is on the program-and-subcommand one. An approved prefix covers
+  any command that starts with those words, whatever follows them; it never covers a
+  second command in the same line (`... ; make deploy`, `... && rm -r x`, `$(...)`),
+  which needs its own approval. When a command runs several tools that are not approved
+  yet, the options are for the first of them and the others are remembered as program
+  and subcommand; the label names them. A prompt that comes although you answered
+  "don't ask again" before says why on its `Reason:` line: which tools are not approved
+  yet, that the command is only remembered word for word, or that it wants a new path. There is also
   "No, and don't ask again", which refuses the same command in the same directory for the
   rest of the session without asking. `/approvals` lists everything remembered for the
   session, sorted, with the paths you opened up; select a refusal and press `d` or Delete

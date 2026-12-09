@@ -33,7 +33,7 @@ fn a_script_is_the_tools_it_runs() {
     );
     assert_eq!(
         label("cargo build && cargo test | tee out.log").as_deref(),
-        Some("cargo build, cargo test, tee")
+        Some("cargo build, cargo test")
     );
 }
 
@@ -130,4 +130,50 @@ fn plain_redirects_and_assignments_do_not_matter() {
         label("printf 'commands=' > tmp/p.txt && cat tmp/a.sh >> tmp/p.txt && make").as_deref(),
         Some("make")
     );
+}
+
+fn ladder(script: &str) -> Vec<String> {
+    let uses = session_tool_uses(&shell(script)).expect("tools");
+    assert_eq!(uses.len(), 1, "{uses:?}");
+    uses[0].ladder().iter().map(|prefix| prefix.join(" ")).collect()
+}
+
+#[test]
+fn a_tool_can_be_approved_at_several_depths() {
+    assert_eq!(
+        ladder(
+            "sleep 35; AWS_EC2_METADATA_DISABLED=true aws ssm get-command-invocation \
+             --profile henrik-sso-dev --region us-west-2 --command-id 2a9f --instance-id i-0c \
+             --query 'StandardOutputContent' --output text 2>&1 | tee ~/AWS/tmp/out.txt"
+        ),
+        vec![
+            "aws",
+            "aws ssm",
+            "aws ssm get-command-invocation",
+            "aws ssm get-command-invocation --profile henrik-sso-dev",
+            "aws ssm get-command-invocation --profile henrik-sso-dev --region us-west-2",
+        ]
+    );
+    assert_eq!(ladder("python3 tools/x.py --fast"), vec!["python3"]);
+    assert_eq!(
+        ladder("cargo build --release -p codex-cli"),
+        vec!["cargo", "cargo build", "cargo build --release", "cargo build --release -p codex-cli"]
+    );
+    assert_eq!(ladder("make"), vec!["make"]);
+    assert_eq!(ladder("sed -n 1,5p a.txt"), vec!["sed", "sed -n 1,5p"]);
+}
+
+#[test]
+fn the_words_of_a_tool_stop_at_the_first_computed_one() {
+    let uses = session_tool_uses(&shell(
+        "for i in a b; do aws ssm get-command-invocation --instance-id $i --output text; done",
+    ))
+    .expect("tools");
+    assert_eq!(
+        uses[0].words.join(" "),
+        "aws ssm get-command-invocation --instance-id"
+    );
+    assert!(uses[0].starts_with(&["aws".to_string(), "ssm".to_string()]));
+    assert!(!uses[0].starts_with(&["aws".to_string(), "s3".to_string()]));
+    assert!(!uses[0].starts_with(&[]));
 }

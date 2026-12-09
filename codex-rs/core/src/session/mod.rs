@@ -3484,6 +3484,7 @@ impl Session {
             if let Some(decision) = decision {
                 let (permissions, scope) = match decision {
                     ReviewDecision::Approved
+                    | ReviewDecision::ApprovedPrefixesForSession { .. }
                     | ReviewDecision::ApprovedExecpolicyAmendment { .. }
                     | ReviewDecision::NetworkPolicyAmendment {
                         network_policy_amendment:

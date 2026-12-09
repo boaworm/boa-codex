@@ -1889,6 +1889,9 @@ async fn on_command_execution_request_approval_response(
                     CommandExecutionApprovalDecision::AcceptForSession => {
                         (ReviewDecision::ApprovedForSession, None)
                     }
+                    CommandExecutionApprovalDecision::AcceptPrefixesForSession { prefixes } => {
+                        (ReviewDecision::ApprovedPrefixesForSession { prefixes }, None)
+                    }
                     CommandExecutionApprovalDecision::AcceptWithExecpolicyAmendment {
                         execpolicy_amendment,
                     } => (

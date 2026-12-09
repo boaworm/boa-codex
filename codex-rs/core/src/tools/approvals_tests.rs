@@ -650,7 +650,16 @@ fn network_and_read(path: &str) -> Option<AdditionalPermissionProfile> {
 
 /// Whether a session approval of `approved` answers `asked` without a prompt.
 fn covered_by(approved: &ApprovalAction, asked: &ApprovalAction) -> bool {
-    let stored = approved.cache_keys();
+    covered_by_answer(approved, &ReviewDecision::ApprovedForSession, asked)
+}
+
+/// The same, for an answer that chose how much to remember.
+fn covered_by_answer(
+    approved: &ApprovalAction,
+    answer: &ReviewDecision,
+    asked: &ApprovalAction,
+) -> bool {
+    let stored = approved.session_store_keys(answer);
     asked
         .cache_probe_groups()
         .iter()
@@ -678,7 +687,7 @@ fn exec_cache_keys_are_the_tools_a_script_runs() {
     );
     assert_eq!(
         exec_scopes(&action.cache_keys()),
-        vec![format!("__codex_shell_script__ -lc {script}")]
+        vec![format!("__boa_exact_command__ __codex_shell_script__ -lc {script}")]
     );
 }
 
@@ -801,4 +810,229 @@ fn a_path_that_is_not_granted_yet_is_always_asked_about() {
         exec_key_network(/*network*/ true).as_ref(),
         /*origins*/ None
     ));
+}
+
+/// Asks for `action` and answers a prompt, if one comes, with `decision`. Returns whether
+/// the user was asked.
+async fn exec_prompted(
+    session: &Arc<Session>,
+    turn: &Arc<TurnContext>,
+    events: &async_channel::Receiver<Event>,
+    action: &ApprovalAction,
+    decision: ReviewDecision,
+) -> bool {
+    let mut review_context = GuardianReviewContext::from(turn);
+    review_context.approval_policy = AskForApproval::OnRequest;
+    review_context.approvals_reviewer = ApprovalsReviewer::User;
+    let context = ApprovalContext {
+        exec_requirement: None,
+        review_context,
+        cancellation_token: None,
+        call_id: uuid::Uuid::new_v4().to_string(),
+        tool_name: ToolName::plain("exec_command"),
+        strict_auto_review: false,
+        approval_reason: None,
+        retry_reason: None,
+        network_approval_context: None,
+    };
+    let prompt = session.request_user_approval(action, &context);
+    tokio::pin!(prompt);
+    tokio::select! {
+        biased;
+        resolution = &mut prompt => {
+            assert!(
+                matches!(
+                    resolution.decision,
+                    ReviewDecision::Approved | ReviewDecision::ApprovedForSession
+                ),
+                "unexpected {resolution:?}"
+            );
+            return false;
+        }
+        event = events.recv() => {
+            let EventMsg::ExecApprovalRequest(request) = event.expect("approval event").msg
+            else {
+                panic!("expected a command approval request");
+            };
+            session.notify_approval(&request.call_id, decision).await;
+        }
+    }
+    prompt.await;
+    true
+}
+
+#[tokio::test]
+async fn a_session_answer_with_network_covers_later_scripts_with_the_same_tools() {
+    let (session, turn, events) = make_session_and_context_with_rx().await;
+    *session.active_turn.lock().await = Some(crate::state::ActiveTurn::default());
+    let with_network = |script: &str| {
+        let mut action = exec_action(
+            script,
+            SandboxPermissions::WithAdditionalPermissions,
+            exec_key_network(/*network*/ true),
+        );
+        if let ApprovalAction::ExecCommand { environment_id, .. } = &mut action {
+            *environment_id = codex_exec_server::LOCAL_ENVIRONMENT_ID.to_string();
+        }
+        action
+    };
+
+    let first = with_network("cd x && python3 - <<'PY' > p.json\nprint(1)\nPY\naws ssm send-command --parameters file://p.json");
+    assert!(
+        exec_prompted(&session, &turn, &events, &first, ReviewDecision::ApprovedForSession).await
+    );
+    let later = with_network(
+        "for i in a b; do aws ssm get-command-invocation --instance-id $i 2>&1 | head -3; done",
+    );
+    assert!(!exec_prompted(&session, &turn, &events, &later, ReviewDecision::Approved).await);
+    let other_tool = with_network("aws s3 ls");
+    assert!(exec_prompted(&session, &turn, &events, &other_tool, ReviewDecision::Approved).await);
+}
+
+#[test]
+fn the_prompt_says_which_tools_are_not_approved_yet() {
+    let action = exec_action(
+        "python3 x.py && aws ssm list-commands",
+        SandboxPermissions::WithAdditionalPermissions,
+        exec_key_network(/*network*/ true),
+    );
+    let keys = action.cache_keys();
+    let python_only: Vec<&ApprovalCacheKey> = keys.iter().take(1).collect();
+    assert_eq!(
+        why_asked(&python_only, /*exact*/ false, /*network*/ true, /*new_paths*/ false),
+        Some("Asked because not approved with network access for the session yet: python3.".into())
+    );
+    let all: Vec<&ApprovalCacheKey> = keys.iter().collect();
+    assert_eq!(
+        why_asked(&all, /*exact*/ false, /*network*/ false, /*new_paths*/ true),
+        Some("Asked because not approved for the session yet: python3, aws ssm.".into())
+    );
+    assert_eq!(
+        why_asked(&all, /*exact*/ true, /*network*/ true, /*new_paths*/ false),
+        Some(
+            "Asked because this command is only remembered word for word, and this exact one \
+             was not approved for the session."
+                .into()
+        )
+    );
+    assert_eq!(
+        why_asked(&[], /*exact*/ false, /*network*/ true, /*new_paths*/ true),
+        Some("Asked because it wants a path that is not opened up yet.".into())
+    );
+    assert_eq!(
+        why_asked(&[], /*exact*/ false, /*network*/ true, /*new_paths*/ false),
+        None
+    );
+}
+
+fn prefixes(prefixes: &[&str]) -> ReviewDecision {
+    ReviewDecision::ApprovedPrefixesForSession {
+        prefixes: prefixes
+            .iter()
+            .map(|prefix| prefix.split_whitespace().map(str::to_string).collect())
+            .collect(),
+    }
+}
+
+#[test]
+fn a_chosen_prefix_decides_how_much_is_remembered() {
+    let with_network = |script: &str| {
+        exec_action(
+            script,
+            SandboxPermissions::WithAdditionalPermissions,
+            exec_key_network(/*network*/ true),
+        )
+    };
+    let approved = with_network(
+        "sleep 35; AWS_EC2_METADATA_DISABLED=true aws ssm get-command-invocation --profile dev \
+         --region us-west-2 --command-id abc --output text 2>&1 | tee ~/AWS/tmp/out.txt",
+    );
+    let other_id = with_network(
+        "aws ssm get-command-invocation --profile dev --region us-west-2 --command-id xyz",
+    );
+    let other_profile =
+        with_network("aws ssm get-command-invocation --profile prod --region us-west-2");
+    let other_subcommand = with_network("aws ssm send-command --profile dev");
+    let other_service = with_network("aws s3 ls");
+
+    // The whole program.
+    let answer = prefixes(&["aws"]);
+    for asked in [&other_id, &other_profile, &other_subcommand, &other_service] {
+        assert!(covered_by_answer(&approved, &answer, asked));
+    }
+    // One subcommand.
+    let answer = prefixes(&["aws ssm get-command-invocation"]);
+    assert!(covered_by_answer(&approved, &answer, &other_id));
+    assert!(covered_by_answer(&approved, &answer, &other_profile));
+    assert!(!covered_by_answer(&approved, &answer, &other_subcommand));
+    assert!(!covered_by_answer(&approved, &answer, &other_service));
+    // One subcommand for one profile.
+    let answer = prefixes(&["aws ssm get-command-invocation --profile dev"]);
+    assert!(covered_by_answer(&approved, &answer, &other_id));
+    assert!(!covered_by_answer(&approved, &answer, &other_profile));
+    // Whatever follows the approved words is free, but another command is not: each
+    // one in a script needs its own approval.
+    assert!(!covered_by_answer(
+        &approved,
+        &answer,
+        &with_network("aws ssm get-command-invocation --profile dev; make deploy")
+    ));
+    assert!(!covered_by_answer(
+        &approved,
+        &answer,
+        &with_network("aws ssm get-command-invocation --profile dev && rm -r tmp")
+    ));
+    assert!(!covered_by_answer(
+        &approved,
+        &answer,
+        &with_network("aws ssm get-command-invocation --profile dev --x $(make deploy)")
+    ));
+}
+
+#[test]
+fn a_prefix_must_fit_a_tool_the_command_runs() {
+    let approved = exec_action(
+        "aws ssm list-commands | sed -n 1p",
+        SandboxPermissions::UseDefault,
+        /*additional_permissions*/ None,
+    );
+    // `make` is not in the command: it is not remembered, and both tools the command
+    // does run fall back to their default scope.
+    let stored = approved.session_store_keys(&prefixes(&["make", "aws ssm list-commands"]));
+    assert_eq!(
+        exec_scopes(&stored),
+        vec!["aws ssm list-commands".to_string(), "sed".to_string()]
+    );
+    assert_eq!(
+        exec_scopes(&approved.session_store_keys(&prefixes(&["make"]))),
+        vec!["aws ssm".to_string(), "sed".to_string()]
+    );
+}
+
+#[test]
+fn no_prefixes_remembers_the_exact_command_only() {
+    let script = "aws ssm list-commands --profile dev";
+    let approved = exec_action(
+        script,
+        SandboxPermissions::UseDefault,
+        /*additional_permissions*/ None,
+    );
+    let answer = prefixes(&[]);
+    assert!(covered_by_answer(&approved, &answer, &approved));
+    assert!(!covered_by_answer(
+        &approved,
+        &answer,
+        &exec_action(
+            "aws ssm list-commands --profile prod",
+            SandboxPermissions::UseDefault,
+            /*additional_permissions*/ None,
+        )
+    ));
+    // An exact approval of a short command is not a prefix for longer ones.
+    let short = exec_action(
+        "aws ssm",
+        SandboxPermissions::UseDefault,
+        /*additional_permissions*/ None,
+    );
+    assert!(!covered_by_answer(&short, &answer, &approved));
 }

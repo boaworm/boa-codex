@@ -296,12 +296,18 @@ impl ApprovalOverlay {
                     )
                 };
                 (
-                    exec_options(
+                    exec_options_for(
                         &request.command,
                         &request.available_decisions,
                         request.network_approval_context.as_ref(),
                         request.additional_permissions.as_ref(),
                         approval_keymap,
+                        request
+                            .cwd
+                            .as_deref()
+                            .map(|cwd| (request.thread_id, cwd)),
+                        /*split_into_tools*/
+                        request.kind != CommandExecutionApprovalKind::WriteStdin,
                     ),
                     title,
                 )
@@ -373,14 +379,47 @@ impl ApprovalOverlay {
                     ApprovalDecision::RememberCommand { decision, verdict },
                 ) => {
                     if let Some(cwd) = request.cwd.as_deref() {
-                        approval_ledger::remember(approval_ledger::command_entry(
+                        match verdict {
+                            Verdict::Approved => {
+                                for entry in approval_ledger::approved_entries(
+                                    request.thread_id,
+                                    &request.command,
+                                    cwd,
+                                    /*prefixes*/ None,
+                                ) {
+                                    approval_ledger::remember(entry);
+                                }
+                            }
+                            Verdict::Rejected => {
+                                approval_ledger::remember(approval_ledger::command_entry(
+                                    request.thread_id,
+                                    &request.command,
+                                    cwd,
+                                    *verdict,
+                                ));
+                            }
+                        }
+                    }
+                    self.handle_exec_decision(&request.id, &request.command, decision.clone());
+                }
+                (ApprovalRequest::Exec(request), ApprovalDecision::RememberPrefixes { prefixes }) => {
+                    if let Some(cwd) = request.cwd.as_deref() {
+                        for entry in approval_ledger::approved_entries(
                             request.thread_id,
                             &request.command,
                             cwd,
-                            *verdict,
-                        ));
+                            Some(prefixes),
+                        ) {
+                            approval_ledger::remember(entry);
+                        }
                     }
-                    self.handle_exec_decision(&request.id, &request.command, decision.clone());
+                    self.handle_exec_decision(
+                        &request.id,
+                        &request.command,
+                        CommandExecutionApprovalDecision::AcceptPrefixesForSession {
+                            prefixes: prefixes.clone(),
+                        },
+                    );
                 }
                 (
                     ApprovalRequest::Permissions(request),
@@ -869,6 +908,11 @@ enum ApprovalDecision {
         decision: CommandExecutionApprovalDecision,
         verdict: Verdict,
     },
+    /// Approves the command and remembers these prefixes of its tools for the session;
+    /// none means the exact command line.
+    RememberPrefixes {
+        prefixes: Vec<Vec<String>>,
+    },
     FileChange(FileChangeApprovalDecision),
     Permissions(PermissionsDecision),
     McpElicitation(McpServerElicitationAction),
@@ -894,7 +938,10 @@ fn command_decision_to_review_decision(
 ) -> ReviewDecision {
     match decision {
         CommandExecutionApprovalDecision::Accept => ReviewDecision::Approved,
-        CommandExecutionApprovalDecision::AcceptForSession => ReviewDecision::ApprovedForSession,
+        CommandExecutionApprovalDecision::AcceptForSession
+        | CommandExecutionApprovalDecision::AcceptPrefixesForSession { .. } => {
+            ReviewDecision::ApprovedForSession
+        }
         CommandExecutionApprovalDecision::AcceptWithExecpolicyAmendment {
             execpolicy_amendment,
         } => ReviewDecision::ApprovedExecpolicyAmendment {
@@ -910,6 +957,65 @@ fn command_decision_to_review_decision(
     }
 }
 
+/// boa-codex: the "don't ask again" options for a command that can be split into tools:
+/// this exact command, and then one option per depth at which the tool the prompt is
+/// about can be approved, widest first (`aws`, `aws ssm`, `aws ssm get-command-invocation`,
+/// `... --profile dev`). Other tools of the command that are not approved yet go along
+/// under their default scope and are named in the label. `None` when the command can
+/// only be remembered word for word; the single session option says so then.
+fn prefix_options(
+    command: &[String],
+    network: bool,
+    remembered: Option<(ThreadId, &str)>,
+    keymap: &ApprovalKeymap,
+) -> Option<Vec<ApprovalOption>> {
+    use codex_shell_command::session_scope::session_tool_uses;
+    use codex_shell_command::session_scope::tool_scopes_label;
+
+    let uses = match remembered {
+        Some((thread_id, cwd)) => approval_ledger::tools_to_approve(thread_id, command, cwd),
+        None => session_tool_uses(command),
+    }?;
+    let (tool, others) = uses.split_first()?;
+    let others: Vec<Vec<String>> = others.iter().map(|other| other.default_scope()).collect();
+    let also = if others.is_empty() {
+        String::new()
+    } else {
+        format!(" and [{}]", tool_scopes_label(&others))
+    };
+    let access = if network { " with network access" } else { "" };
+    let mut options = vec![ApprovalOption {
+        label: format!("Yes, and don't ask again for this exact command{access} in this session"),
+        decision: ApprovalDecision::RememberPrefixes {
+            prefixes: Vec::new(),
+        },
+        shortcuts: Vec::new(),
+    }];
+    let default_scope = tool.default_scope();
+    for prefix in tool.ladder() {
+        let shown = tool_scopes_label(std::slice::from_ref(&prefix));
+        // Too long or multi-line to read in a list: the narrower options stop here.
+        if shown.chars().count() > 80 || shown.contains('\n') {
+            break;
+        }
+        options.push(ApprovalOption {
+            label: format!(
+                "Yes, and don't ask again for [{shown} ...]{also}{access} in this session"
+            ),
+            shortcuts: if prefix == default_scope {
+                keymap.approve_for_session.clone()
+            } else {
+                Vec::new()
+            },
+            decision: ApprovalDecision::RememberPrefixes {
+                prefixes: std::iter::once(prefix).chain(others.iter().cloned()).collect(),
+            },
+        });
+    }
+    Some(options)
+}
+
+#[cfg(test)]
 fn exec_options(
     command: &[String],
     available_decisions: &[CommandExecutionApprovalDecision],
@@ -917,9 +1023,69 @@ fn exec_options(
     additional_permissions: Option<&AdditionalPermissionProfile>,
     keymap: &ApprovalKeymap,
 ) -> Vec<ApprovalOption> {
+    exec_options_for(
+        command,
+        available_decisions,
+        network_approval_context,
+        additional_permissions,
+        keymap,
+        /*remembered*/ None,
+        /*split_into_tools*/ true,
+    )
+}
+
+/// `remembered` is the thread and directory of the request, to leave out of the options
+/// the tools an earlier answer already covers. `split_into_tools` is false for a request
+/// that is not a shell command (input to a running one).
+fn exec_options_for(
+    command: &[String],
+    available_decisions: &[CommandExecutionApprovalDecision],
+    network_approval_context: Option<&NetworkApprovalContext>,
+    additional_permissions: Option<&AdditionalPermissionProfile>,
+    keymap: &ApprovalKeymap,
+    remembered: Option<(ThreadId, &str)>,
+    split_into_tools: bool,
+) -> Vec<ApprovalOption> {
+    let wants_network =
+        additional_permissions.is_some_and(|permissions| permissions.network.is_some());
     let mut options: Vec<ApprovalOption> = available_decisions
         .iter()
-        .filter_map(|decision| match decision {
+        .flat_map(|decision| match decision {
+            // boa-codex: a command that can be split into tools gets one option per
+            // depth it can be approved at, instead of the single session option.
+            CommandExecutionApprovalDecision::AcceptForSession
+                if split_into_tools
+                    && network_approval_context.is_none()
+                    && (additional_permissions.is_none() || wants_network) =>
+            {
+                prefix_options(command, wants_network, remembered, keymap)
+            }
+            _ => None,
+        }
+        .unwrap_or_else(|| {
+            single_exec_option(
+                decision,
+                command,
+                network_approval_context,
+                additional_permissions,
+                keymap,
+            )
+            .into_iter()
+            .collect()
+        }))
+        .collect();
+    add_refusal_options(&mut options, command, network_approval_context, keymap);
+    options
+}
+
+fn single_exec_option(
+    decision: &CommandExecutionApprovalDecision,
+    command: &[String],
+    network_approval_context: Option<&NetworkApprovalContext>,
+    additional_permissions: Option<&AdditionalPermissionProfile>,
+    keymap: &ApprovalKeymap,
+) -> Option<ApprovalOption> {
+    match decision {
             CommandExecutionApprovalDecision::Accept => Some(ApprovalOption {
                 label: if network_approval_context.is_some() {
                     "Yes, just this once".to_string()
@@ -1012,8 +1178,17 @@ fn exec_options(
                 decision: ApprovalDecision::Command(CommandExecutionApprovalDecision::Cancel),
                 shortcuts: keymap.decline.clone(),
             }),
-        })
-        .collect();
+            // Only ever built here, by `prefix_options`; never offered by the core.
+            CommandExecutionApprovalDecision::AcceptPrefixesForSession { .. } => None,
+    }
+}
+
+fn add_refusal_options(
+    options: &mut Vec<ApprovalOption>,
+    command: &[String],
+    network_approval_context: Option<&NetworkApprovalContext>,
+    keymap: &ApprovalKeymap,
+) {
     // boa-codex: a refusal can be kept for the session too. The answer sent is a plain
     // refusal; the TUI keeps the "always" and answers the same request itself next time.
     if network_approval_context.is_none() {
@@ -1051,7 +1226,6 @@ fn exec_options(
         });
         options.splice(at..at, refusals);
     }
-    options
 }
 
 /// boa-codex: what an approval prompt shows of `additional_permissions`: every permission
@@ -2107,24 +2281,116 @@ mod tests {
         .label
     }
 
+    /// Labels of the "Yes, and don't ask again" options, `(a)` marking the one on the key.
+    fn session_labels(script: &str, network: bool) -> Vec<String> {
+        let keymap = crate::keymap::RuntimeKeymap::defaults();
+        let permissions = AdditionalPermissionProfile {
+            network: Some(
+                NetworkPermissions {
+                    enabled: Some(true),
+                }
+                .into(),
+            ),
+            file_system: None,
+        };
+        exec_options(
+            &["bash".to_string(), "-lc".to_string(), script.to_string()],
+            &[CommandExecutionApprovalDecision::AcceptForSession],
+            /*network_approval_context*/ None,
+            network.then_some(&permissions),
+            &keymap.approval,
+        )
+        .into_iter()
+        .filter(|option| option.label.starts_with("Yes"))
+        .map(|option| {
+            let label = option
+                .label
+                .trim_start_matches("Yes, and don't ask again for ")
+                .trim_end_matches(" in this session")
+                .to_string();
+            if option.shortcuts.is_empty() {
+                label
+            } else {
+                format!("{label} (a)")
+            }
+        })
+        .collect()
+    }
+
     #[test]
-    fn session_option_names_the_program_and_subcommand() {
+    fn a_tool_can_be_approved_at_several_depths() {
         assert_eq!(
-            session_label(&["bash", "-lc", "cargo build --release"]),
-            "Yes, and don't ask again for [cargo build] in this session"
+            session_labels("cargo build --release", /*network*/ false),
+            vec![
+                "this exact command",
+                "[cargo ...]",
+                "[cargo build ...] (a)",
+                "[cargo build --release ...]",
+            ]
         );
         assert_eq!(
-            session_label(&["ls", "-l", "src"]),
-            "Yes, and don't ask again for [ls] in this session"
+            session_labels(
+                "sleep 35; AWS_EC2_METADATA_DISABLED=true aws ssm get-command-invocation \
+                 --profile henrik-sso-dev --region us-west-2 --command-id 2a9f --output text \
+                 2>&1 | tee ~/AWS/tmp/out.txt",
+                /*network*/ true
+            ),
+            vec![
+                "this exact command with network access",
+                "[aws ...] with network access",
+                "[aws ssm ...] with network access (a)",
+                "[aws ssm get-command-invocation ...] with network access",
+                "[aws ssm get-command-invocation --profile henrik-sso-dev ...] with network access",
+                "[aws ssm get-command-invocation --profile henrik-sso-dev --region us-west-2 ...] with network access",
+            ]
+        );
+        // The other tools of the command go along under their default scope.
+        assert_eq!(
+            session_labels("python3 x.py && aws ssm list-commands | sed -n 1p", /*network*/ false),
+            vec![
+                "this exact command",
+                "[python3 ...] and [aws ssm, sed] (a)",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_chosen_depth_is_sent_as_prefixes() {
+        let keymap = crate::keymap::RuntimeKeymap::defaults();
+        let options = exec_options(
+            &[
+                "bash".to_string(),
+                "-lc".to_string(),
+                "aws ssm list-commands --profile dev | sed -n 1p".to_string(),
+            ],
+            &[CommandExecutionApprovalDecision::AcceptForSession],
+            /*network_approval_context*/ None,
+            /*additional_permissions*/ None,
+            &keymap.approval,
+        );
+        let prefixes: Vec<Vec<String>> = options
+            .iter()
+            .filter_map(|option| match &option.decision {
+                ApprovalDecision::RememberPrefixes { prefixes } => Some(
+                    prefixes.iter().map(|prefix| prefix.join(" ")).collect(),
+                ),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            prefixes,
+            vec![
+                Vec::<String>::new(),
+                vec!["aws".to_string(), "sed".to_string()],
+                vec!["aws ssm".to_string(), "sed".to_string()],
+                vec!["aws ssm list-commands".to_string(), "sed".to_string()],
+                vec!["aws ssm list-commands --profile dev".to_string(), "sed".to_string()],
+            ]
         );
     }
 
     #[test]
     fn session_option_shows_the_exact_command_when_that_is_what_is_remembered() {
-        assert_eq!(
-            session_label(&["bash", "-lc", "cargo build && cargo test"]),
-            "Yes, and don't ask again for [cargo build, cargo test] in this session"
-        );
         assert_eq!(
             session_label(&["bash", "-lc", "cargo build && rm -r tmp"]),
             "Yes, and don't ask again for [cargo build && rm -r tmp] in this session"

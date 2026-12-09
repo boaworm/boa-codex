@@ -37,26 +37,38 @@ pub(crate) fn canonicalize_command_for_approval(command: &[String]) -> Vec<Strin
     command.to_vec()
 }
 
-/// Local patch (M1.7): the scopes a "don't ask again for this session" answer covers, one
-/// per tool the command runs.
+/// First word of a scope that stands for one exact command line. A tool scope is the
+/// leading words of a command (`["aws", "ssm"]`); the marker keeps an exact scope such as
+/// `rm -r tmp` from ever being read as the prefix of another command.
+const EXACT_SCOPE_MARKER: &str = "__boa_exact_command__";
+
+/// The scope that covers `command` and nothing else.
+pub(crate) fn exact_approval_scope(command: &[String]) -> Vec<String> {
+    std::iter::once(EXACT_SCOPE_MARKER.to_string())
+        .chain(canonicalize_command_for_approval(command))
+        .collect()
+}
+
+/// Local patch (M1.7): the scopes a plain "don't ask again for this session" answer covers,
+/// one per tool the command runs.
 ///
 /// A tool is remembered as its program plus subcommand (`git status`, `aws ssm`, `sed`), so
 /// the next `sed -i ...` with different arguments does not ask again, and a script is
 /// remembered as the tools in it (`codex_shell_command::session_scope`). A command that
 /// cannot be read that way, or that the dangerous-command classifier or the exact-scope
-/// list flags (forced `rm`, `sudo`, ...), keeps the exact canonical command as its only
-/// scope, so one answer never widens to it.
+/// list flags (forced `rm`, `sudo`, ...), keeps the exact command as its only scope, so
+/// one answer never widens to it.
 ///
 /// `escalated` is a command that runs outside the sandbox. Nothing confines it, so there a
 /// script and an interpreter (`python3`, `bash`) stay exact as well.
 pub(crate) fn session_approval_scopes(command: &[String], escalated: bool) -> Vec<Vec<String>> {
     if !escalated {
         return codex_shell_command::session_scope::session_tool_scopes(command)
-            .unwrap_or_else(|| vec![canonicalize_command_for_approval(command)]);
+            .unwrap_or_else(|| vec![exact_approval_scope(command)]);
     }
     let canonical = canonicalize_command_for_approval(command);
     let Some(program) = canonical.first() else {
-        return vec![canonical];
+        return vec![exact_approval_scope(command)];
     };
     if program == CANONICAL_BASH_SCRIPT_PREFIX
         || program == CANONICAL_POWERSHELL_SCRIPT_PREFIX
@@ -65,7 +77,7 @@ pub(crate) fn session_approval_scopes(command: &[String], escalated: bool) -> Ve
         || codex_shell_command::exact_scope::requires_exact_scope(&canonical)
         || codex_shell_command::exact_scope::runs_given_code(&canonical)
     {
-        return vec![canonical];
+        return vec![exact_approval_scope(command)];
     }
     let mut scope = vec![program.clone()];
     if let Some(subcommand) = canonical.get(1)

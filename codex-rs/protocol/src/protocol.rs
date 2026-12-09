@@ -4128,6 +4128,13 @@ pub enum ReviewDecision {
     /// remainder of the session.
     ApprovedForSession,
 
+    /// boa-codex: like `ApprovedForSession`, but the user chose how much of the command
+    /// is remembered. Each prefix is the leading words of one tool the command runs
+    /// (`["aws", "ssm", "get-command-invocation"]`); later commands whose tools all start
+    /// with an approved prefix run without a prompt. No prefixes means this exact command
+    /// line only.
+    ApprovedPrefixesForSession { prefixes: Vec<Vec<String>> },
+
     /// User has approved this MCP tool call and wants to amend its policy so
     /// matching future calls are automatically approved across sessions.
     ApprovedMcpPolicyAmendment,
@@ -4171,7 +4178,8 @@ impl ReviewDecision {
         match self {
             ReviewDecision::Approved => "approved",
             ReviewDecision::ApprovedExecpolicyAmendment { .. } => "approved_with_amendment",
-            ReviewDecision::ApprovedForSession => "approved_for_session",
+            ReviewDecision::ApprovedForSession
+            | ReviewDecision::ApprovedPrefixesForSession { .. } => "approved_for_session",
             ReviewDecision::ApprovedMcpPolicyAmendment => "approved_mcp_policy_amendment",
             ReviewDecision::NetworkPolicyAmendment {
                 network_policy_amendment,
