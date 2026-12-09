@@ -75,7 +75,11 @@ pub(crate) fn apply_sandbox_policies_to_current_thread(
     }
 
     if let Some(mode) = network_seccomp_mode {
-        install_network_seccomp_filter_on_current_thread(mode, managed_network)?;
+        install_network_seccomp_filter_with_unix_socket_grant(
+            mode,
+            managed_network,
+            grants_unix_socket(file_system_sandbox_policy, cwd),
+        )?;
     }
 
     if apply_landlock_fs && !file_system_sandbox_policy.has_full_disk_write_access() {
@@ -95,6 +99,22 @@ pub(crate) fn apply_sandbox_policies_to_current_thread(
     }
 
     Ok(())
+}
+
+/// boa-codex: whether the policy grants write access to a path that is a unix socket. That
+/// is how `request_container_access` grants Docker's socket on Linux. Seccomp cannot tell
+/// one socket path from another, so such a grant lets commands talk to any unix socket they
+/// can see. Docker's socket alone already gives root on the machine, so this adds nothing
+/// that grant does not already give. IP networking stays as the policy says.
+fn grants_unix_socket(file_system_sandbox_policy: &FileSystemSandboxPolicy, cwd: &Path) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    file_system_sandbox_policy
+        .get_writable_roots_with_cwd(cwd)
+        .iter()
+        .any(|writable_root| {
+            std::fs::metadata(writable_root.root.as_path())
+                .is_ok_and(|metadata| metadata.file_type().is_socket())
+        })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,13 +199,30 @@ fn install_filesystem_landlock_rules_on_current_thread(
     Ok(())
 }
 
+/// The filter without a unix socket grant, as upstream installs it.
+#[cfg(test)]
+fn install_network_seccomp_filter_on_current_thread(
+    mode: NetworkSeccompMode,
+    managed_network: Option<&ManagedNetworkSandboxContext>,
+) -> std::result::Result<(), SandboxErr> {
+    install_network_seccomp_filter_with_unix_socket_grant(
+        mode,
+        managed_network,
+        /*unix_socket_granted*/ false,
+    )
+}
+
 /// Installs a seccomp filter for Linux network sandboxing.
 ///
 /// The filter is applied to the current thread so only the sandboxed child
 /// inherits it.
-fn install_network_seccomp_filter_on_current_thread(
+///
+/// `unix_socket_granted`: see [`grants_unix_socket`]. It lets unix sockets connect; the
+/// socket families allowed for IP and the rest of the filter are unchanged.
+fn install_network_seccomp_filter_with_unix_socket_grant(
     mode: NetworkSeccompMode,
     managed_network: Option<&ManagedNetworkSandboxContext>,
+    unix_socket_granted: bool,
 ) -> std::result::Result<(), SandboxErr> {
     fn deny_syscall(rules: &mut BTreeMap<i64, Vec<SeccompRule>>, nr: i64) {
         add_syscall_rules(rules, nr, vec![]); // empty rule vec = unconditional match
@@ -243,23 +280,28 @@ fn install_network_seccomp_filter_on_current_thread(
 
     match mode {
         NetworkSeccompMode::Restricted => {
-            deny_syscall(&mut rules, libc::SYS_connect);
             deny_syscall(&mut rules, libc::SYS_accept);
             deny_syscall(&mut rules, libc::SYS_accept4);
             deny_syscall(&mut rules, libc::SYS_bind);
             deny_syscall(&mut rules, libc::SYS_listen);
-            deny_syscall(&mut rules, libc::SYS_getpeername);
-            deny_syscall(&mut rules, libc::SYS_getsockname);
-            deny_syscall(&mut rules, libc::SYS_shutdown);
-            deny_syscall(&mut rules, libc::SYS_sendto);
-            deny_syscall(&mut rules, libc::SYS_sendmmsg);
-            // NOTE: allowing recvfrom allows some tools like: `cargo clippy`
-            // to run with their socketpair + child processes for sub-proc
-            // management.
-            // deny_syscall(&mut rules, libc::SYS_recvfrom);
-            deny_syscall(&mut rules, libc::SYS_recvmmsg);
-            deny_syscall(&mut rules, libc::SYS_getsockopt);
-            deny_syscall(&mut rules, libc::SYS_setsockopt);
+            // boa-codex: with a granted unix socket, a client must be able to connect and
+            // use the connection. `socket` below still only creates AF_UNIX sockets, so
+            // these calls cannot reach the network; listening stays denied.
+            if !unix_socket_granted {
+                deny_syscall(&mut rules, libc::SYS_connect);
+                deny_syscall(&mut rules, libc::SYS_getpeername);
+                deny_syscall(&mut rules, libc::SYS_getsockname);
+                deny_syscall(&mut rules, libc::SYS_shutdown);
+                deny_syscall(&mut rules, libc::SYS_sendto);
+                deny_syscall(&mut rules, libc::SYS_sendmmsg);
+                // NOTE: allowing recvfrom allows some tools like: `cargo clippy`
+                // to run with their socketpair + child processes for sub-proc
+                // management.
+                // deny_syscall(&mut rules, libc::SYS_recvfrom);
+                deny_syscall(&mut rules, libc::SYS_recvmmsg);
+                deny_syscall(&mut rules, libc::SYS_getsockopt);
+                deny_syscall(&mut rules, libc::SYS_setsockopt);
+            }
 
             // For `socket` we allow AF_UNIX (arg0 == AF_UNIX) and deny
             // everything else.
@@ -292,7 +334,9 @@ fn install_network_seccomp_filter_on_current_thread(
                     libc::AF_INET6 as u64,
                 )?,
             ];
-            if managed_network.is_some_and(|context| context.dangerously_allow_all_unix_sockets) {
+            if unix_socket_granted
+                || managed_network.is_some_and(|context| context.dangerously_allow_all_unix_sockets)
+            {
                 denied_socket_conditions.push(SeccompCondition::new(
                     0,
                     SeccompCmpArgLen::Dword,

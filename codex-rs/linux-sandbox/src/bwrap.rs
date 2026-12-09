@@ -1370,6 +1370,11 @@ fn first_writable_symlink_component_in_path(
 ///
 /// Mounting `/dev/null` on the first missing component prevents the sandboxed
 /// process from creating the protected path hierarchy.
+///
+/// boa-codex: returns `None` when the missing component sits under something that is not a
+/// directory (a granted socket such as `/run/docker.sock`, or a file). Nothing can be
+/// created there, so there is nothing to mask, and bubblewrap cannot create a mount point
+/// under it: it failed every command with "Can't mkdir parents for /run/docker.sock/.agents".
 fn find_first_non_existent_component(target_path: &Path) -> Option<PathBuf> {
     let mut current = PathBuf::new();
 
@@ -1390,6 +1395,9 @@ fn find_first_non_existent_component(target_path: &Path) -> Option<PathBuf> {
         }
 
         if !current.exists() {
+            if current.parent().is_some_and(|parent| !parent.is_dir()) {
+                return None;
+            }
             return Some(current);
         }
     }

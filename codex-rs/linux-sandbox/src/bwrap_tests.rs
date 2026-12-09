@@ -1643,3 +1643,28 @@ fn synthetic_mount_target_paths(args: &BwrapArgs) -> Vec<PathBuf> {
         .map(|target| target.path().to_path_buf())
         .collect()
 }
+
+/// boa-codex: a granted socket (Docker's) or file has no children, so there is no missing
+/// component to mask under it; bubblewrap failed every command trying to create one.
+#[test]
+fn nothing_is_masked_under_a_socket_or_a_file() {
+    let dir = TempDir::new().expect("tempdir");
+    let socket = dir.path().join("docker.sock");
+    let _listener = std::os::unix::net::UnixListener::bind(&socket).expect("bind socket");
+    let file = dir.path().join("plain");
+    std::fs::write(&file, "").expect("write file");
+
+    assert_eq!(
+        find_first_non_existent_component(&socket.join(".agents")),
+        None
+    );
+    assert_eq!(
+        find_first_non_existent_component(&file.join(".aws").join("x")),
+        None
+    );
+    // Under a directory the first missing component is still masked.
+    assert_eq!(
+        find_first_non_existent_component(&dir.path().join(".agents").join("x")),
+        Some(dir.path().join(".agents"))
+    );
+}

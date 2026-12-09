@@ -408,12 +408,24 @@ fn preapproved_permission_profile(
     }
     let unchanged = match (effective.file_system, granted.file_system) {
         (Some(effective), Some(granted)) => {
+            // boa-codex: a read of a path the grant already lets the command write adds
+            // nothing (writing includes reading), so it does not make the request new. Only
+            // exact same-path entries count; anything else still compares as before. The
+            // command runs with the stored grant either way.
+            let entries: Vec<_> = effective
+                .entries
+                .iter()
+                .filter(|entry| {
+                    !(entry.access == codex_protocol::permissions::FileSystemAccessMode::Read
+                        && granted.entries.iter().any(|granted_entry| {
+                            granted_entry.access == codex_protocol::permissions::FileSystemAccessMode::Write
+                                && granted_entry.path == entry.path
+                        }))
+                })
+                .collect();
             effective.glob_scan_max_depth == granted.glob_scan_max_depth
-                && effective.entries.len() == granted.entries.len()
-                && effective
-                    .entries
-                    .iter()
-                    .all(|entry| granted.entries.contains(entry))
+                && entries.len() == granted.entries.len()
+                && entries.iter().all(|entry| granted.entries.contains(entry))
         }
         (None, None) => true,
         (Some(_), None) | (None, Some(_)) => false,

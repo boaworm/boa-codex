@@ -95,3 +95,50 @@ fn preapproval_fails_closed_when_materialization_rejects_both_profiles() {
         None
     );
 }
+
+/// boa-codex: a granted write covers reading the same path. Asking for read and write on
+/// a path granted for writing (Docker's socket after `request_container_access`) asks for
+/// nothing new and must not prompt again.
+#[test]
+fn preapproval_accepts_a_read_of_a_path_already_granted_for_writing() {
+    let cwd = tempdir().expect("tempdir");
+    let root = AbsolutePathBuf::from_absolute_path(cwd.path()).expect("absolute cwd");
+    let socket = root.join("docker.sock");
+    let granted = file_system_permissions(vec![FileSystemSandboxEntry::new(
+        socket.clone().into(),
+        FileSystemAccessMode::Write,
+    )]);
+    let requested = file_system_permissions(vec![
+        FileSystemSandboxEntry::new(socket.clone().into(), FileSystemAccessMode::Read),
+        FileSystemSandboxEntry::new(socket.into(), FileSystemAccessMode::Write),
+    ]);
+    let effective = merge_permission_profiles(Some(&requested), Some(&granted)).expect("permissions");
+    let cwd = PathUri::from_host_native_path(cwd.path()).expect("cwd URI");
+
+    assert_eq!(
+        preapproved_permission_profile(&effective, &granted, &local_context(&cwd)),
+        Some(granted)
+    );
+}
+
+/// A read of a path granted only for reading elsewhere, or of a new path, still prompts.
+#[test]
+fn preapproval_still_prompts_for_a_read_of_a_path_not_granted_for_writing() {
+    let cwd = tempdir().expect("tempdir");
+    let root = AbsolutePathBuf::from_absolute_path(cwd.path()).expect("absolute cwd");
+    let granted = file_system_permissions(vec![FileSystemSandboxEntry::new(
+        root.join("docker.sock").into(),
+        FileSystemAccessMode::Write,
+    )]);
+    let requested = file_system_permissions(vec![FileSystemSandboxEntry::new(
+        root.join("other.sock").into(),
+        FileSystemAccessMode::Read,
+    )]);
+    let effective = merge_permission_profiles(Some(&requested), Some(&granted)).expect("permissions");
+    let cwd = PathUri::from_host_native_path(cwd.path()).expect("cwd URI");
+
+    assert_eq!(
+        preapproved_permission_profile(&effective, &granted, &local_context(&cwd)),
+        None
+    );
+}

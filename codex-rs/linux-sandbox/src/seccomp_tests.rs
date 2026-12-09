@@ -261,3 +261,86 @@ fn x32_preserves_allowed_calls_and_socket_conditions(mode: NetworkSeccompMode) {
     .join()
     .expect("seccomp probe thread should succeed");
 }
+
+/// boa-codex: a granted unix socket (Docker's) must be reachable in both modes that block
+/// unix sockets, while IP sockets stay denied as before.
+#[test_case(NetworkSeccompMode::Restricted, libc::AF_INET; "restricted")]
+#[test_case(NetworkSeccompMode::ProxyRouted(ProxyRouting::Explicit), libc::AF_PACKET; "explicit_proxy")]
+fn a_granted_unix_socket_can_be_used(mode: NetworkSeccompMode, still_denied_family: i32) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("docker.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&path).expect("bind socket");
+    std::thread::spawn(move || {
+        super::install_network_seccomp_filter_with_unix_socket_grant(
+            mode, /*managed_network*/ None, /*unix_socket_granted*/ true,
+        )
+        .expect("install seccomp filter on the disposable thread");
+        let mut stream = std::os::unix::net::UnixStream::connect(&path).expect("connect");
+        std::io::Write::write_all(&mut stream, b"ping").expect("write");
+        assert_eq!(
+            syscall_result(libc::SYS_socket, i64::from(still_denied_family)),
+            Err(libc::EPERM)
+        );
+        if mode == NetworkSeccompMode::Restricted {
+            // Listening stays denied.
+            assert_eq!(syscall_result(libc::SYS_listen, -1), Err(libc::EPERM));
+        }
+    })
+    .join()
+    .expect("seccomp thread");
+    let (mut accepted, _) = listener.accept().expect("accept");
+    let mut buf = [0u8; 4];
+    std::io::Read::read_exact(&mut accepted, &mut buf).expect("read");
+    assert_eq!(&buf, b"ping");
+}
+
+#[test_case(NetworkSeccompMode::Restricted; "restricted")]
+#[test_case(NetworkSeccompMode::ProxyRouted(ProxyRouting::Explicit); "explicit_proxy")]
+fn without_a_grant_unix_sockets_stay_blocked(mode: NetworkSeccompMode) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("docker.sock");
+    let _listener = std::os::unix::net::UnixListener::bind(&path).expect("bind socket");
+    std::thread::spawn(move || {
+        install_network_seccomp_filter_on_current_thread(mode, /*managed_network*/ None)
+            .expect("install seccomp filter on the disposable thread");
+        let err = std::os::unix::net::UnixStream::connect(&path).expect_err("connect denied");
+        assert_eq!(err.raw_os_error(), Some(libc::EPERM));
+    })
+    .join()
+    .expect("seccomp thread");
+}
+
+#[test]
+fn only_a_write_grant_on_a_socket_counts_as_a_unix_socket_grant() {
+    use codex_protocol::protocol::FileSystemAccessMode;
+    use codex_protocol::protocol::FileSystemPath;
+    use codex_protocol::protocol::FileSystemSandboxEntry;
+    use codex_protocol::protocol::FileSystemSandboxPolicy;
+    use codex_utils_absolute_path::AbsolutePathBuf;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let socket = dir.path().join("docker.sock");
+    let _listener = std::os::unix::net::UnixListener::bind(&socket).expect("bind socket");
+    let policy = |path: &std::path::Path, access| {
+        FileSystemSandboxPolicy::restricted(vec![FileSystemSandboxEntry {
+            path: FileSystemPath::Path {
+                path: AbsolutePathBuf::try_from(path).expect("absolute").into(),
+            },
+            access,
+            missing_path_behavior: None,
+        }])
+    };
+    let cwd = dir.path();
+    assert!(super::grants_unix_socket(
+        &policy(&socket, FileSystemAccessMode::Write),
+        cwd
+    ));
+    assert!(!super::grants_unix_socket(
+        &policy(&socket, FileSystemAccessMode::Read),
+        cwd
+    ));
+    assert!(!super::grants_unix_socket(
+        &policy(dir.path(), FileSystemAccessMode::Write),
+        cwd
+    ));
+}
