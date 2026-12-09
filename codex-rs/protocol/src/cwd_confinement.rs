@@ -329,6 +329,25 @@ pub fn set_startup_grants(entries: Vec<FileSystemSandboxEntry>) {
         .unwrap_or_else(PoisonError::into_inner) = entries;
 }
 
+/// Adds to the startup grants, keeping the ones already there. For answers the user gives
+/// after startup, such as `/skills-claude`: they take effect from the next turn and last
+/// for the session.
+pub fn add_startup_grants(entries: Vec<FileSystemSandboxEntry>) {
+    let mut grants = STARTUP_GRANTS
+        .write()
+        .unwrap_or_else(PoisonError::into_inner);
+    for entry in entries {
+        if !grants.contains(&entry) {
+            grants.push(entry);
+        }
+    }
+}
+
+/// A read-only grant for `path`.
+pub fn read_grant(path: AbsolutePathBuf) -> FileSystemSandboxEntry {
+    read(path)
+}
+
 /// The startup grants as permissions to merge with a session's own, or `None` when
 /// there are none or nothing is confined.
 pub fn startup_grants() -> Option<AdditionalPermissionProfile> {

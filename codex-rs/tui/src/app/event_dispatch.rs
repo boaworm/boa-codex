@@ -3018,6 +3018,16 @@ impl App {
             AppEvent::OpenManageSkillsPopup => {
                 self.chat_widget.open_manage_skills_popup();
             }
+            AppEvent::OpenClaudeSkillsList => {
+                self.chat_widget.open_claude_skills_list();
+            }
+            AppEvent::UseClaudeSkill {
+                name,
+                description,
+                dir,
+            } => {
+                self.chat_widget.use_claude_skill(name, description, dir);
+            }
             AppEvent::SetSkillEnabled { path, enabled } => {
                 match crate::config_update::write_skill_enabled(
                     app_server.request_handle(),

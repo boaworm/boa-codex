@@ -426,6 +426,9 @@ impl ChatWidget {
             SlashCommand::Skills => {
                 self.open_skills_menu();
             }
+            SlashCommand::SkillsClaude => {
+                self.open_claude_skills_question();
+            }
             SlashCommand::Import => {
                 self.app_event_tx
                     .send(AppEvent::OpenExternalAgentConfigMigration);
@@ -1203,6 +1206,7 @@ impl ChatWidget {
             | SlashCommand::Exit
             | SlashCommand::Mention
             | SlashCommand::Skills
+            | SlashCommand::SkillsClaude
             | SlashCommand::Import
             | SlashCommand::Hooks
             | SlashCommand::Title

@@ -1468,6 +1468,16 @@ pub(crate) enum AppEvent {
     /// Open the skills enable/disable picker.
     OpenManageSkillsPopup,
 
+    /// boa-codex: list the Claude skills (`/skills-claude`), after the user said yes.
+    OpenClaudeSkillsList,
+
+    /// boa-codex: use a Claude skill: read access to its folder, instruction in the composer.
+    UseClaudeSkill {
+        name: String,
+        description: String,
+        dir: PathBuf,
+    },
+
     /// Enable or disable a skill by path.
     SetSkillEnabled {
         path: PathUri,

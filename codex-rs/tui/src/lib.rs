@@ -169,6 +169,7 @@ pub(crate) mod onboarding;
 mod oss_selection;
 mod pager_overlay;
 mod approval_ledger;
+mod claude_skills;
 mod git_dir_question;
 mod parent_items;
 mod projectless;
