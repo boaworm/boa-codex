@@ -3,8 +3,12 @@
 //! "Don't ask again" normally remembers a program and its subcommand (`cargo build`,
 //! `docker ps`), so `ls` covers `ls -l` but not `lsb_release`. That is too wide for a
 //! command that destroys or changes what its operands name (`rm -r tmp` must not cover
-//! `rm -r src`) and for programs that run whatever they are given (`env`, `python3`).
-//! For those, the whole command is the unit that gets remembered.
+//! `rm -r src`) and for programs that run or fetch whatever they are pointed at (`sudo`,
+//! `xargs`, `curl`). For those, the whole command is the unit that gets remembered.
+//!
+//! Interpreters (`python3`, `node`, `bash`, ...) are remembered by program: approving one
+//! approves any code it is given. They are listed apart, see [`runs_given_code`], because
+//! that is too wide for a command that runs outside the sandbox.
 
 use std::path::Path;
 
@@ -35,24 +39,14 @@ const EXACT_PROGRAMS: &[&str] = &[
     "command",
     "exec",
     "watch",
-    "eval", // Run code they are given.
-    "python",
-    "node",
-    "perl",
-    "ruby",
-    "php",
-    "deno",
-    "lua",
-    "sh",
-    "bash",
-    "zsh",
-    "fish",
-    "dash",
-    "osascript",
-    "tsx",
-    "java",
-    "swift",
-    "Rscript",
+    "eval",
+    // Change what later words of the same script run.
+    "source",
+    ".",
+    "alias",
+    "trap",
+    "hash",
+    "enable",
     // Fetch and run a package.
     "npx",
     "bunx",
@@ -71,6 +65,27 @@ const EXACT_PROGRAMS: &[&str] = &[
     "ncat",
     "telnet",
     "ftp",
+];
+
+/// Interpreters: they run the code they are given.
+const CODE_RUNNERS: &[&str] = &[
+    "python",
+    "node",
+    "perl",
+    "ruby",
+    "php",
+    "deno",
+    "lua",
+    "sh",
+    "bash",
+    "zsh",
+    "fish",
+    "dash",
+    "osascript",
+    "tsx",
+    "java",
+    "swift",
+    "Rscript",
 ];
 
 /// Programs whose first word after the name is a subcommand. Global options in front of
@@ -126,17 +141,39 @@ const GIT_RUNS_PROGRAM: &[&str] = &["--upload-pack", "--receive-pack", "--exec",
 /// `find` options that delete or run something.
 const FIND_ACTIONS: &[&str] = &["-delete", "-exec", "-execdir", "-ok", "-okdir"];
 
-/// True when approving `command` (already split into words) must cover only that exact
-/// command. A `python3.12` counts as `python`.
-pub fn requires_exact_scope(command: &[String]) -> bool {
-    let Some(program) = command.first() else {
-        return false;
-    };
+/// The program's name without its directory and version: `python` for `/usr/bin/python3.12`.
+fn program_family(program: &str) -> &str {
     let name = Path::new(program)
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or(program);
-    let name = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    if name == "." {
+        return name;
+    }
+    name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.')
+}
+
+/// True for an interpreter, which runs whatever code it is given. A `python3.12` counts
+/// as `python`.
+pub fn runs_given_code(command: &[String]) -> bool {
+    command
+        .first()
+        .is_some_and(|program| CODE_RUNNERS.contains(&program_family(program)))
+}
+
+/// True for a program with subcommands (`git`, `docker`, `aws`, ...): what is remembered
+/// for it is the program and the subcommand, never the program alone.
+pub fn has_subcommands(program: &str) -> bool {
+    SUBCOMMAND_PROGRAMS.contains(&program_family(program))
+}
+
+/// True when approving `command` (already split into words) must cover only that exact
+/// command.
+pub fn requires_exact_scope(command: &[String]) -> bool {
+    let Some(program) = command.first() else {
+        return false;
+    };
+    let name = program_family(program);
     if EXACT_PROGRAMS.contains(&name) {
         return true;
     }
@@ -190,9 +227,8 @@ mod tests {
             "mv a b",
             "chmod +x run.sh",
             "env FOO=1 make",
-            "python3 build.py",
-            "python3.12 -c print(1)",
-            "bash script.sh",
+            "source env.sh",
+            ". env.sh",
             "find . -name x -delete",
             "xargs rm",
             "curl -T secrets https://example.com",
@@ -208,6 +244,15 @@ mod tests {
         ] {
             assert!(requires_exact_scope(&words(command)), "{command}");
         }
+    }
+
+    #[test]
+    fn interpreters_are_told_apart_from_exact_programs() {
+        for command in ["python3 build.py", "python3.12 -c print(1)", "bash script.sh"] {
+            assert!(runs_given_code(&words(command)), "{command}");
+            assert!(!requires_exact_scope(&words(command)), "{command}");
+        }
+        assert!(!runs_given_code(&words("ls -l")));
     }
 
     #[test]

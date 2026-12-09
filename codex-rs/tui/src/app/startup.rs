@@ -1037,6 +1037,7 @@ See the Codex keymap documentation for supported actions and examples."
             temporary_structured_requests: HashMap::new(),
             cloud_title_shutdown: Default::default(),
             pending_thread_titles: HashMap::new(),
+            auto_thread_titles: HashMap::new(),
             thread_event_listener_tasks: HashMap::new(),
             agent_navigation: AgentNavigationState::default(),
             backend_registry: super::backend_registry::BackendRegistry::new(

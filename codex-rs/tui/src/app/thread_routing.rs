@@ -2117,13 +2117,20 @@ impl App {
             self.pending_shutdown_exit_thread_id = None;
         }
         // Sidebar chats use their first prompt until they receive an explicit name.
-        let automatic_title_user_message = if self.chat_widget.thread_name().is_none()
+        // boa-codex: also when the name is still the automatic one, so the title follows the
+        // latest prompt; a short prompt ("yes") does not replace a title.
+        let current_auto_title = self.chat_widget.thread_name().and_then(|name| {
+            (self.auto_thread_titles.get(&self.active_thread_id?) == Some(&name)).then_some(name)
+        });
+        let automatic_title_user_message = if (self.chat_widget.thread_name().is_none()
+            || current_auto_title.is_some())
             && !(self.side_retention_enabled(tui) && self.active_side_parent_thread_id().is_some())
             && let ThreadBufferedEvent::Notification(notification) = &event
             && let ServerNotification::ItemCompleted(notification) = notification.as_ref()
             && let ThreadItemPayload::UserMessage { content, .. } = &notification.item.payload
         {
             super::thread_title::user_message_text(content)
+                .filter(|text| current_auto_title.is_none() || text.trim().chars().count() >= 12)
         } else {
             None
         };
@@ -2138,7 +2145,7 @@ impl App {
                 thread_id,
                 ThreadTitleDestination::Automatic,
                 &user_message,
-                /*expected_name*/ None,
+                current_auto_title,
             );
         }
         if !had_active_modal

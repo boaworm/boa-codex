@@ -1,7 +1,7 @@
 //! Central approval policy-stage execution and reviewer routing.
 //! Managed human checkpoints cannot be satisfied by hooks, automated review, or reusable approvals.
 
-use crate::command_canonicalization::session_approval_scope;
+use crate::command_canonicalization::session_approval_scopes;
 use crate::exec_policy::prompt_is_rejected_by_policy;
 use crate::guardian::GuardianNetworkAccessTrigger;
 use crate::guardian::GuardianReviewContext;
@@ -21,7 +21,6 @@ use crate::tools::sandboxing::ApprovalRequestReasons;
 use crate::tools::sandboxing::ExecApprovalRequirement;
 use crate::tools::sandboxing::PermissionRequestPayload;
 use crate::tools::sandboxing::ToolError;
-use crate::tools::sandboxing::with_cached_approval;
 use crate::tools::sandboxing::with_cached_approval_scoped;
 use codex_analytics::GuardianApprovalRequestSource;
 use codex_config::types::AppToolApproval;
@@ -69,6 +68,61 @@ pub(crate) struct ApprovalContext {
 }
 
 /// True when a command is to run with network access.
+/// boa-codex: what a remembered command approval says about the sandbox. Only two things
+/// tell approvals of one tool apart: whether it runs outside the sandbox, and whether it
+/// has the network. The paths a command is given are not part of it; they are remembered
+/// for the session on their own (`outside_access::remember`), and a command that asks for
+/// a path not yet granted is always shown to the user, see `asks_for_new_paths`.
+fn exec_key_sandbox_permissions(escalated: bool, network: bool) -> SandboxPermissions {
+    if escalated {
+        SandboxPermissions::RequireEscalated
+    } else if network {
+        SandboxPermissions::WithAdditionalPermissions
+    } else {
+        SandboxPermissions::UseDefault
+    }
+}
+
+fn exec_key_network(network: bool) -> Option<AdditionalPermissionProfile> {
+    network.then(|| AdditionalPermissionProfile {
+        network: Some(codex_protocol::models::NetworkPermissions {
+            enabled: Some(true),
+        }),
+        ..Default::default()
+    })
+}
+
+/// True when `permissions` opens a path that neither the profile nor an earlier answer
+/// allows. `origins` is what the prompt would show for the same request; a path without
+/// an origin cannot be told to be allowed already, so it counts as new.
+fn asks_for_new_paths(
+    permissions: Option<&AdditionalPermissionProfile>,
+    origins: Option<&codex_protocol::approvals::PermissionOrigins>,
+) -> bool {
+    let asked = permissions
+        .and_then(|permissions| permissions.file_system.as_ref())
+        .map_or(0, |file_system| {
+            file_system
+                .entries
+                .iter()
+                .filter(|entry| {
+                    !matches!(
+                        entry.access,
+                        codex_protocol::permissions::FileSystemAccessMode::Deny
+                    )
+                })
+                .count()
+        });
+    let allowed = origins.map_or(0, |origins| {
+        origins
+            .file_system
+            .iter()
+            .filter(|path| !matches!(path.origin, codex_protocol::approvals::PermissionOrigin::New))
+            .count()
+    });
+    asked > allowed
+}
+
 fn wants_network(permissions: Option<&AdditionalPermissionProfile>) -> bool {
     permissions.is_some_and(|permissions| {
         permissions
@@ -302,16 +356,30 @@ impl ApprovalAction {
                 sandbox_permissions,
                 additional_permissions,
                 ..
-            } => vec![ApprovalCacheKey::ExecCommand(UnifiedExecApprovalKey {
-                environment_id: environment_id.clone(),
-                executable: command.first().cloned(),
-                // Local patch (M1.7): program + subcommand, not the exact argv.
-                command: session_approval_scope(command),
-                cwd: cwd.clone(),
-                tty: *tty,
-                sandbox_permissions: *sandbox_permissions,
-                additional_permissions: additional_permissions.clone(),
-            })],
+            } => {
+                // Local patch (M1.7): one key per tool the command runs (program +
+                // subcommand), not the exact argv.
+                let escalated = sandbox_permissions.requires_escalated_permissions();
+                let network = !escalated && wants_network(additional_permissions.as_ref());
+                session_approval_scopes(command, escalated)
+                    .into_iter()
+                    .map(|scope| {
+                        ApprovalCacheKey::ExecCommand(UnifiedExecApprovalKey {
+                            environment_id: environment_id.clone(),
+                            executable: command.first().cloned(),
+                            command: scope,
+                            cwd: cwd.clone(),
+                            tty: *tty,
+                            sandbox_permissions: exec_key_sandbox_permissions(escalated, network),
+                            additional_permissions: if escalated {
+                                additional_permissions.clone()
+                            } else {
+                                exec_key_network(network)
+                            },
+                        })
+                    })
+                    .collect()
+            }
             Self::McpToolCall { .. }
             | Self::NetworkAccess { .. }
             | Self::RequestPermissions { .. }
@@ -356,6 +424,26 @@ impl ApprovalAction {
                             path: scope,
                         }))
                         .collect()
+                })
+                .collect(),
+            // boa-codex: a tool approved with the network is approved without it too.
+            Self::ExecCommand { .. } => self
+                .cache_keys()
+                .into_iter()
+                .map(|key| match &key {
+                    ApprovalCacheKey::ExecCommand(exec)
+                        if exec.sandbox_permissions == SandboxPermissions::UseDefault =>
+                    {
+                        let with_network = ApprovalCacheKey::ExecCommand(UnifiedExecApprovalKey {
+                            sandbox_permissions: exec_key_sandbox_permissions(
+                                /*escalated*/ false, /*network*/ true,
+                            ),
+                            additional_permissions: exec_key_network(/*network*/ true),
+                            ..exec.clone()
+                        });
+                        vec![key, with_network]
+                    }
+                    _ => vec![key],
                 })
                 .collect(),
             _ => self
@@ -968,12 +1056,39 @@ impl Session {
                         .find(|environment| environment.selection.environment_id == *environment_id)
                         .and_then(|environment| environment.config().exec_policy.as_ref())
                         .map(codex_execpolicy::RequirementsExecPolicy::fingerprint);
+                    // boa-codex: the prompt is skipped when every tool the command runs
+                    // was approved for the session. A request for a path that is not
+                    // granted yet gets a group nothing satisfies, so it is always shown;
+                    // the answer is remembered all the same.
+                    let mut probe_groups: Vec<Vec<_>> = action
+                        .cache_probe_groups()
+                        .into_iter()
+                        .map(|group| {
+                            group
+                                .into_iter()
+                                .map(|key| (key, &policy_fingerprint))
+                                .collect()
+                        })
+                        .collect();
+                    if asks_for_new_paths(
+                        additional_permissions.as_ref(),
+                        permission_origins.as_ref(),
+                    ) {
+                        probe_groups.push(Vec::new());
+                    }
                     let cache_keys = action
                         .cache_keys()
                         .into_iter()
                         .map(|key| (key, &policy_fingerprint))
                         .collect();
-                    with_cached_approval(&self.services, tool_name, cache_keys, request).await
+                    with_cached_approval_scoped(
+                        &self.services,
+                        tool_name,
+                        probe_groups,
+                        cache_keys,
+                        request,
+                    )
+                    .await
                 }
             }
             ApprovalAction::WriteStdin {

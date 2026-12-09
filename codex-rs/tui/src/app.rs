@@ -621,6 +621,9 @@ pub(crate) struct App {
     /// Each pending Cloud title holds a receiver until its name has been saved.
     cloud_title_shutdown: tokio::sync::watch::Sender<()>,
     pending_thread_titles: HashMap<(ThreadId, ThreadTitleDestination), CancellationToken>,
+    /// boa-codex: the last automatic title of each thread. While the thread still has that
+    /// name (nobody renamed it), every new prompt gets a new automatic title.
+    auto_thread_titles: HashMap<ThreadId, String>,
     thread_event_listener_tasks: HashMap<ThreadId, JoinHandle<()>>,
     agent_navigation: AgentNavigationState,
     agents_overview: agents_overview::AgentsOverviewState,

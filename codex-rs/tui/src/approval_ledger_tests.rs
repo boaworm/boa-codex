@@ -17,13 +17,28 @@ fn plain_commands_are_remembered_as_program_and_subcommand() {
 }
 
 #[test]
-fn scripts_are_remembered_word_for_word() {
-    let script = "cargo build 2>&1 | tee build.log";
-    assert_eq!(scope_of(&shell(script)), script);
+fn scripts_are_remembered_as_the_tools_they_run() {
+    assert_eq!(
+        scope_of(&shell("cargo build 2>&1 | tee build.log")),
+        "cargo build, tee"
+    );
     assert_eq!(
         session_scope_label(&shell("cargo build && cargo test")),
-        None
+        Some("cargo build, cargo test".to_string())
     );
+    assert_eq!(
+        scope_label(&shell(
+            "cd ~/AWS && ~/AWS/aws_env/bin/python -c 'print(1)' && aws ssm send-command | head -3"
+        )),
+        "[python, aws ssm]"
+    );
+    // Too many tools to show; still remembered as tools, and said so.
+    let many = "alpha-tool-one x && bravo-tool-two x && charlie-tool-three x && delta-tool-four x";
+    assert_eq!(scope_label(&shell(many)), "the tools in this command");
+    // A script that cannot be read for certain is remembered word for word.
+    let script = "$TOOL build 2>&1 | tee build.log";
+    assert_eq!(scope_of(&shell(script)), script);
+    assert_eq!(session_scope_label(&shell(script)), None);
     // A program that sends or fetches whatever it is pointed at is remembered exactly.
     assert_eq!(
         scope_of(&command(&["curl", "-s", "https://example.com"])),
@@ -152,6 +167,6 @@ fn destructive_commands_are_remembered_with_their_operands() {
 
 #[test]
 fn long_commands_are_not_spelled_out_in_the_prompt() {
-    let script = format!("cargo build {} && true", "--features x ".repeat(8));
+    let script = format!("rm -r tmp {} && true", "--features x ".repeat(8));
     assert_eq!(scope_label(&shell(&script)), "this exact command");
 }

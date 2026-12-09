@@ -84,8 +84,13 @@ impl App {
                 if !self.side_threads.contains_key(&thread_id)
                     && let Some(title) = &fallback
                 {
-                    self.chat_widget
-                        .display_thread_name(thread_id, title.clone());
+                    // A thread that already has an automatic title keeps it until the
+                    // new one is ready, so the title does not flicker.
+                    if expected_name.is_none() {
+                        self.chat_widget
+                            .display_thread_name(thread_id, title.clone());
+                        self.auto_thread_titles.insert(thread_id, title.clone());
+                    }
                 }
                 (thread_title_prompt(source_text), fallback)
             }

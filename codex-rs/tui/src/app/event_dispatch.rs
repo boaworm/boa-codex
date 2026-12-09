@@ -2808,6 +2808,14 @@ impl App {
                     return Ok(AppRunControl::Continue);
                 }
                 self.finish_thread_title_generation(thread_id, destination);
+                if destination == ThreadTitleDestination::Automatic
+                    && let Some(title) = result
+                        .as_deref()
+                        .ok()
+                        .and_then(super::thread_title::parse_thread_title)
+                {
+                    self.auto_thread_titles.insert(thread_id, title);
+                }
                 if let ThreadTitleDestination::RenameSuggestion { request_id } = destination {
                     let suggestion = result.ok()
                         .and_then(|response| super::thread_title::parse_thread_title(&response));

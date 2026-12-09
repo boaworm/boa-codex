@@ -2739,6 +2739,178 @@ enabled = true
     Ok(())
 }
 
+/// boa-codex: a profile saved under the cwd confinement names concrete paths, so it never
+/// equals the canonical read-only profile. It reads concrete paths, writes nothing and has
+/// no network, so it is read-only: it must restore as such rather than be dropped in favour
+/// of the configured profile, which writes and reaches the network.
+#[tokio::test]
+async fn confined_read_only_saved_profile_restores_as_read_only() -> anyhow::Result<()> {
+    let codex_home = TempDir::new()?;
+    let cwd = TempDir::new()?;
+    let persisted = PermissionProfile::from_runtime_permissions(
+        &FileSystemSandboxPolicy::restricted(vec![FileSystemSandboxEntry::new(
+            AbsolutePathBuf::from_absolute_path(cwd.path().join("notes.txt"))?.into(),
+            FileSystemAccessMode::Read,
+        )]),
+        NetworkSandboxPolicy::Restricted,
+    );
+    let config_toml = toml::from_str(
+        r#"
+default_permissions = "dev"
+
+[permissions.dev.filesystem]
+":workspace_roots" = "write"
+
+[permissions.dev.network]
+enabled = true
+"#,
+    )?;
+    let config = Config::load_from_base_config_with_overrides(
+        config_toml,
+        ConfigOverrides {
+            cwd: Some(cwd.path().to_path_buf()),
+            persisted_permission_profile: Some(persisted),
+            ..Default::default()
+        },
+        codex_home.abs(),
+    )
+    .await?;
+    let (file_system, network) = config
+        .permissions
+        .effective_permission_profile()
+        .to_runtime_permissions();
+    let cwd = cwd.path();
+    assert_eq!(
+        (
+            file_system.can_read_local_path_with_cwd(cwd, cwd),
+            file_system.can_write_local_path_with_cwd(cwd, cwd),
+            file_system.can_read_local_path_with_cwd(codex_home.path(), cwd),
+            network,
+        ),
+        (true, false, false, NetworkSandboxPolicy::Restricted)
+    );
+    assert!(config.permissions.network.is_none());
+    Ok(())
+}
+
+/// boa-codex: the rule above must not fire for a saved profile that may write. Such a
+/// profile is not portable and is dropped, so the configured profile stays in force; that
+/// is the behaviour it has today, and the profile is not promoted to read-only. The
+/// configured profile grants only the workspace roots, so the Codex home is not readable.
+#[tokio::test]
+async fn saved_profile_with_a_write_entry_is_not_treated_as_read_only() -> anyhow::Result<()> {
+    let codex_home = TempDir::new()?;
+    let cwd = TempDir::new()?;
+    let entry = |path: std::path::PathBuf, access: FileSystemAccessMode| {
+        anyhow::Ok(FileSystemSandboxEntry::new(
+            AbsolutePathBuf::from_absolute_path(path)?.into(),
+            access,
+        ))
+    };
+    let persisted = PermissionProfile::from_runtime_permissions(
+        &FileSystemSandboxPolicy::restricted(vec![
+            entry(cwd.path().join("notes.txt"), FileSystemAccessMode::Read)?,
+            entry(cwd.path().join("draft.txt"), FileSystemAccessMode::Write)?,
+        ]),
+        NetworkSandboxPolicy::Restricted,
+    );
+    let config_toml = toml::from_str(
+        r#"
+default_permissions = "dev"
+
+[permissions.dev.filesystem]
+":workspace_roots" = "write"
+
+[permissions.dev.network]
+enabled = true
+"#,
+    )?;
+    let config = Config::load_from_base_config_with_overrides(
+        config_toml,
+        ConfigOverrides {
+            cwd: Some(cwd.path().to_path_buf()),
+            persisted_permission_profile: Some(persisted),
+            ..Default::default()
+        },
+        codex_home.abs(),
+    )
+    .await?;
+    let (file_system, network) = config
+        .permissions
+        .effective_permission_profile()
+        .to_runtime_permissions();
+    let cwd = cwd.path();
+    assert_ne!(
+        config.permissions.effective_permission_profile(),
+        PermissionProfile::read_only()
+    );
+    assert_eq!(
+        (
+            file_system.can_read_local_path_with_cwd(cwd, cwd),
+            file_system.can_write_local_path_with_cwd(cwd, cwd),
+            file_system.can_read_local_path_with_cwd(codex_home.path(), cwd),
+            network,
+        ),
+        (true, true, false, NetworkSandboxPolicy::Enabled)
+    );
+    Ok(())
+}
+
+/// boa-codex: a saved profile that keeps the network is likewise not read-only, so the
+/// rule leaves it alone and the configured profile stays in force, as today.
+#[tokio::test]
+async fn saved_profile_with_network_is_not_treated_as_read_only() -> anyhow::Result<()> {
+    let codex_home = TempDir::new()?;
+    let cwd = TempDir::new()?;
+    let persisted = PermissionProfile::from_runtime_permissions(
+        &FileSystemSandboxPolicy::restricted(vec![FileSystemSandboxEntry::new(
+            AbsolutePathBuf::from_absolute_path(cwd.path().join("notes.txt"))?.into(),
+            FileSystemAccessMode::Read,
+        )]),
+        NetworkSandboxPolicy::Enabled,
+    );
+    let config_toml = toml::from_str(
+        r#"
+default_permissions = "dev"
+
+[permissions.dev.filesystem]
+":workspace_roots" = "write"
+
+[permissions.dev.network]
+enabled = true
+"#,
+    )?;
+    let config = Config::load_from_base_config_with_overrides(
+        config_toml,
+        ConfigOverrides {
+            cwd: Some(cwd.path().to_path_buf()),
+            persisted_permission_profile: Some(persisted),
+            ..Default::default()
+        },
+        codex_home.abs(),
+    )
+    .await?;
+    let (file_system, network) = config
+        .permissions
+        .effective_permission_profile()
+        .to_runtime_permissions();
+    let cwd = cwd.path();
+    assert_ne!(
+        config.permissions.effective_permission_profile(),
+        PermissionProfile::read_only()
+    );
+    assert_eq!(
+        (
+            file_system.can_read_local_path_with_cwd(cwd, cwd),
+            file_system.can_write_local_path_with_cwd(cwd, cwd),
+            file_system.can_read_local_path_with_cwd(codex_home.path(), cwd),
+            network,
+        ),
+        (true, true, false, NetworkSandboxPolicy::Enabled)
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn persisted_permissions_initialize_proxy_with_expandable_managed_allowlist()
 -> anyhow::Result<()> {

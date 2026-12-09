@@ -1,6 +1,7 @@
 //! Command parsing and safety utilities shared across Codex crates.
 
 pub mod exact_scope;
+pub mod session_scope;
 pub mod shell_detect;
 pub mod shell_snapshot;
 mod startup;

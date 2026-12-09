@@ -158,64 +158,36 @@ pub(crate) fn path_grants(permissions: &RequestPermissionProfile) -> Vec<String>
         .collect()
 }
 
-/// How a prompt names what "don't ask again" covers: `[cargo build]`, `[rm -fR tmp]`, or
-/// `this exact command` when the command line is too long to show.
+/// How a prompt names what "don't ask again" covers: `[cargo build]`, `[aws ssm, python3]`
+/// for a script that runs both, `[rm -fR tmp]`, or a description when that is too long to
+/// show.
 pub(crate) fn scope_label(command: &[String]) -> String {
     let scope = scope_of(command);
-    if scope.chars().count() > 60 || scope.contains('\n') {
-        "this exact command".to_string()
-    } else {
+    if scope.chars().count() <= 60 && !scope.contains('\n') {
         format!("[{scope}]")
+    } else if session_scope_label(command).is_some() {
+        "the tools in this command".to_string()
+    } else {
+        "this exact command".to_string()
     }
 }
 
-/// What "don't ask again in this session" covers for `command`: `cargo build` for a plain
-/// command, or the whole command line for a script (pipes, redirects, substitutions, ...).
-/// The first form mirrors `session_approval_scope` in codex-core, which decides what the
-/// core actually remembers.
+/// What "don't ask again in this session" covers for `command`: the tools it runs
+/// (`cargo build`, or `aws ssm, python3` for a script), or the whole command line when it
+/// has to be remembered exactly.
 pub(crate) fn scope_of(command: &[String]) -> String {
     session_scope_label(command).unwrap_or_else(|| strip_bash_lc_and_escape(command))
 }
 
-/// `Some("cargo build")` when only the program and subcommand are remembered, `None` when
-/// the exact command line is (a script, or a command such as `rm -r tmp` that must not
-/// cover `rm -r src`).
+/// `Some("cargo build")` when the tools are remembered, `None` when the exact command line
+/// is (a command such as `rm -r tmp` that must not cover `rm -r src`, or a script that
+/// cannot be read for certain). Shares `session_tool_scopes` with codex-core, which decides
+/// what is actually remembered.
 pub(crate) fn session_scope_label(command: &[String]) -> Option<String> {
-    use codex_shell_command::bash::extract_bash_command;
-    use codex_shell_command::bash::parse_shell_lc_plain_commands;
-    use codex_shell_command::is_dangerous_command::dangerous_command_match;
-    use codex_shell_command::powershell::extract_powershell_command;
+    use codex_shell_command::session_scope::session_tool_scopes;
+    use codex_shell_command::session_scope::tool_scopes_label;
 
-    let canonical = match parse_shell_lc_plain_commands(command) {
-        Some(mut commands) if commands.len() == 1 => commands.remove(0),
-        _ if extract_bash_command(command).is_some()
-            || extract_powershell_command(command).is_some() =>
-        {
-            return None;
-        }
-        _ => command.to_vec(),
-    };
-    if dangerous_command_match(command).is_some()
-        || dangerous_command_match(&canonical).is_some()
-        || codex_shell_command::exact_scope::requires_exact_scope(&canonical)
-    {
-        return None;
-    }
-    let program = std::path::Path::new(canonical.first()?)
-        .file_name()?
-        .to_str()?
-        .to_string();
-    let subcommand = canonical.get(1).filter(|word| {
-        !word.is_empty()
-            && !word.starts_with('-')
-            && word
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-    });
-    Some(match subcommand {
-        Some(subcommand) => format!("{program} {subcommand}"),
-        None => program,
-    })
+    session_tool_scopes(command).map(|scopes| tool_scopes_label(&scopes))
 }
 
 #[cfg(test)]

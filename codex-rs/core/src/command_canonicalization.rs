@@ -37,24 +37,35 @@ pub(crate) fn canonicalize_command_for_approval(command: &[String]) -> Vec<Strin
     command.to_vec()
 }
 
-/// Local patch (M1.7): the scope a "don't ask again for this session" answer covers.
+/// Local patch (M1.7): the scopes a "don't ask again for this session" answer covers, one
+/// per tool the command runs.
 ///
-/// A plain command is remembered as its program plus subcommand (`git status`, `cargo check`,
-/// `sed`), so the next `sed -i ...` with different arguments does not ask again. Scripts that
-/// cannot be tokenized and commands the dangerous-command classifier flags (forced `rm`, ...)
-/// keep the exact canonical command, so one answer never widens to them.
-pub(crate) fn session_approval_scope(command: &[String]) -> Vec<String> {
+/// A tool is remembered as its program plus subcommand (`git status`, `aws ssm`, `sed`), so
+/// the next `sed -i ...` with different arguments does not ask again, and a script is
+/// remembered as the tools in it (`codex_shell_command::session_scope`). A command that
+/// cannot be read that way, or that the dangerous-command classifier or the exact-scope
+/// list flags (forced `rm`, `sudo`, ...), keeps the exact canonical command as its only
+/// scope, so one answer never widens to it.
+///
+/// `escalated` is a command that runs outside the sandbox. Nothing confines it, so there a
+/// script and an interpreter (`python3`, `bash`) stay exact as well.
+pub(crate) fn session_approval_scopes(command: &[String], escalated: bool) -> Vec<Vec<String>> {
+    if !escalated {
+        return codex_shell_command::session_scope::session_tool_scopes(command)
+            .unwrap_or_else(|| vec![canonicalize_command_for_approval(command)]);
+    }
     let canonical = canonicalize_command_for_approval(command);
     let Some(program) = canonical.first() else {
-        return canonical;
+        return vec![canonical];
     };
     if program == CANONICAL_BASH_SCRIPT_PREFIX
         || program == CANONICAL_POWERSHELL_SCRIPT_PREFIX
         || codex_shell_command::is_dangerous_command::dangerous_command_match(command).is_some()
         || codex_shell_command::is_dangerous_command::dangerous_command_match(&canonical).is_some()
         || codex_shell_command::exact_scope::requires_exact_scope(&canonical)
+        || codex_shell_command::exact_scope::runs_given_code(&canonical)
     {
-        return canonical;
+        return vec![canonical];
     }
     let mut scope = vec![program.clone()];
     if let Some(subcommand) = canonical.get(1)
@@ -66,7 +77,7 @@ pub(crate) fn session_approval_scope(command: &[String]) -> Vec<String> {
     {
         scope.push(subcommand.clone());
     }
-    scope
+    vec![scope]
 }
 
 #[cfg(test)]

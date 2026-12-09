@@ -29,9 +29,7 @@ base_url = "https://gateway.example.test/v1"
 requires_openai_auth = true
 "#;
     std::fs::write(home.path().join("requirements.toml"), requirements)?;
-    std::fs::write(
-        home.path().join("config.toml"),
-        r#"
+    let local_config = r#"
 # Local patch (M1.10 item 6): a stale local selection; "openai" used to name a built-in
 # provider, and this test only needs an id the managed requirement overrides.
 model_provider = "other-gateway"
@@ -41,10 +39,33 @@ base_url = "https://local.example.test"
 env_key = "LOCAL_KEY"
 [model_providers.gateway.http_headers]
 X-Local = "no"
-"#,
-    )?;
+# boa-codex: the provider the test selects has to be configured, or the server answers
+# with "Model provider `other-gateway` is not configured" before the read-only check.
+# Port 9 is unroutable on purpose: nothing here connects to it.
+[model_providers.other-gateway]
+name = "Other gateway"
+base_url = "http://127.0.0.1:9/v1"
+"#;
+    std::fs::write(home.path().join("config.toml"), local_config)?;
     let expected: ConfigToml = toml::from_str(requirements)?;
     let expected_providers = json!(expected.model_providers);
+    // The managed overlay replaces only the provider block it names and leaves the rest
+    // alone, so the effective configuration lists the managed `gateway` next to the local
+    // `other-gateway`, each in the shape the server reports it.
+    let local: ConfigToml = toml::from_str(local_config)?;
+    let local_providers = json!(local.model_providers);
+    let mut expected_effective_providers = expected_providers
+        .as_object()
+        .expect("the managed provider list is an object")
+        .clone();
+    expected_effective_providers.insert(
+        "other-gateway".to_string(),
+        local_providers
+            .get("other-gateway")
+            .expect("the local configuration lists other-gateway")
+            .clone(),
+    );
+    let expected_effective_providers = serde_json::Value::Object(expected_effective_providers);
     let mut server = TestAppServer::builder()
         .with_codex_home(home.path())
         .build()
@@ -78,7 +99,7 @@ X-Local = "no"
             response.config.model_provider.as_deref(),
             response.config.additional.get("model_providers")
         ),
-        (Some("gateway"), Some(&expected_providers))
+        (Some("gateway"), Some(&expected_effective_providers))
     );
     assert!(
         !response

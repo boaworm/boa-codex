@@ -46,6 +46,13 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
   `.credentials.json`, `history.jsonl` and the saved sessions. Tokens written into
   `~/.cargo/config.toml` or `~/.codex/config.toml` are **not** hidden; cargo and Codex
   need those files. Writing to any of these asks.
+  The secret paths of the Codex home (`auth.json`, `.env`, `.credentials.json`,
+  `history.jsonl`, `sessions` and `archived_sessions`) are denied whether or not they
+  exist yet, so a session's permissions do not change when its first turn writes
+  `history.jsonl` or the `sessions` folder.
+  Started in its own home directory, that directory is the launch directory: under a
+  full-access profile it is writable, those paths excepted, so `config.toml` there is
+  writable by confined commands; that is accepted behaviour.
   **Rust:** cargo keeps its downloads in one folder for the whole machine (`~/.cargo`),
   and every Rust project you build compiles from it. In a Rust project (a `Cargo.toml` in
   the launch directory or one folder down) commands therefore get a cargo home of their
@@ -70,6 +77,9 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
   reads) and `--enable allow_outside_writes` (reads and writes; upstream sandbox
   and approval behaviour) are off by default; a project's `.codex/config.toml`
   cannot set them. MCP servers, hooks and your own `!` commands are not confined.
+  The app-server `command/exec` request refuses a working directory outside the launch
+  directory with an error instead of starting a command that could not read it, unless
+  the directory was added with `--add-dir` or `allow_outside_reads` is enabled.
 - **Git's configuration is readable, unless it holds a secret.** So that git has your
   identity and cargo finds your ignore file, commands can read: `$GIT_CONFIG_GLOBAL` if
   set, else `~/.gitconfig`; `$XDG_CONFIG_HOME/git/config` (default `~/.config/git/`) with
@@ -120,15 +130,29 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
   For push, fetch and pull the model has the `git_remote` tool instead, see "Git push and
   fetch" below; the prompt for those commands from the shell says so.
   `--enable allow_outside_writes` lifts all of this.
-- **Approvals are per command and directory, and you can see them.** "Yes, and don't ask
+- **Approvals are per tool and directory, and you can see them.** "Yes, and don't ask
   again" remembers a program and its subcommand in the directory it ran in: `ls` also
   covers `ls -l` but not `lsb_release`, and `docker ps` does not cover `docker rm`.
+  A script is remembered as the tools it runs, also inside pipes, loops, `$(...)` and
+  `cd x && ...`: approving `cd x && aws ssm send-command ... | head` remembers
+  `aws ssm`, and a later command asks only when it runs a tool that has not been
+  approved yet. Builtins and read-only filters (`cd`, `echo`, `cat`, `head`, `grep`,
+  ...) are not asked about next to a real tool. An interpreter (`python3`, `node`,
+  `bash`, ...) is remembered as the program, so approving it approves any code it is
+  given. The network goes with the tool: `aws ssm` approved with network access keeps
+  it, a tool approved without it asks again when it wants it, and a command that asks
+  for a path not opened up yet is always shown.
   Commands that change or run whatever you point them at (`rm`, `mv`, `chmod`, `env`,
-  `python3`, `find -delete`, `curl`, `ssh`, `npx`, `docker run`, `npm run`, `cargo run`,
-  ...), commands with options before the subcommand (`git -C x status`,
-  `docker --context y ps`) and scripts with pipes or redirects are remembered
-  with their exact arguments, so approving `rm -fR tmp` does not cover `rm -fR src`.
-  The prompt shows what will be remembered, such as `[cargo build]`. There is also
+  `sudo`, `xargs`, `find -delete`, `curl`, `ssh`, `npx`, `docker run`, `npm run`,
+  `cargo run`, ...) and commands with options before the subcommand (`git -C x status`,
+  `docker --context y ps`) are remembered with their exact arguments, so approving
+  `rm -fR tmp` does not cover `rm -fR src`; a script that contains one is remembered word
+  for word. So is a script that cannot be read for certain: a program or subcommand
+  named by a variable, a redirect to a computed target or to `/dev/tcp`, a changed
+  `PATH`, a shell function. Outside the sandbox, scripts and interpreters are always
+  remembered word for word.
+  The prompt shows what will be remembered, such as `[cargo build]` or
+  `[python3, aws ssm]`. There is also
   "No, and don't ask again", which refuses the same command in the same directory for the
   rest of the session without asking. `/approvals` lists everything remembered for the
   session, sorted, with the paths you opened up; select a refusal and press `d` or Delete
@@ -164,6 +188,10 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
   a GitHub repo on every start) and the startup announcement fetch are removed.
 - **No background daemon:** the TUI always runs the app-server embedded.
 - **TUI** does not use the terminal's alternate screen or capture the mouse.
+  The terminal title shows the endpoint host after the model. The model-and-host part is
+  at most 48 characters: an IP address is never cut, a host label of more than 16
+  characters is shortened to 15 plus `…`, and the model text in front of it is what
+  gives way; the context size is added only when all of it still fits.
 - **Builds with the system `protoc`** instead of a downloaded `protoc` binary.
 - **Windows support is removed.** Only Linux has been built and tested (Ubuntu, x86_64).
 - **No Bazel, npm wrapper, SDKs or installers.** Upstream's Bazel build, the `codex-cli`
@@ -356,3 +384,8 @@ The rules that come with deleting upstream's built-in providers:
 - `model_catalog_url` on a `[model_providers.<id>]` block points the model catalog at that
   endpoint. It used to also be supported as an override of the built-in OpenAI provider;
   that override is gone with the provider.
+- The hosted `web_search` and `image_generation` tools are never offered to a configured
+  endpoint: they are services of OpenAI's own API, so both capabilities report as absent
+  for every provider, and no config key turns them back on
+  (`[model_providers.<id>.capabilities]` knows only `external_web_access` and
+  `remote_compaction`).

@@ -605,3 +605,200 @@ async fn patch_retry_uses_the_session_grant() -> anyhow::Result<()> {
     assert_eq!(resolution.decision, ReviewDecision::Approved);
     Ok(())
 }
+
+fn exec_action(
+    script: &str,
+    sandbox_permissions: SandboxPermissions,
+    additional_permissions: Option<AdditionalPermissionProfile>,
+) -> ApprovalAction {
+    ApprovalAction::ExecCommand {
+        id: "exec-1".into(),
+        environment_id: "local".into(),
+        command: vec!["bash".into(), "-lc".into(), script.into()],
+        hook_command: script.into(),
+        cwd: PathUri::parse("file:///repo").expect("cwd uri"),
+        sandbox_permissions,
+        additional_permissions,
+        justification: None,
+        tty: false,
+        proposed_execpolicy_amendment: None,
+    }
+}
+
+fn exec_scopes(keys: &[ApprovalCacheKey]) -> Vec<String> {
+    keys.iter()
+        .map(|key| match key {
+            ApprovalCacheKey::ExecCommand(key) => key.command.join(" "),
+            ApprovalCacheKey::ApplyPatch(_) => panic!("expected an exec key"),
+        })
+        .collect()
+}
+
+fn network_and_read(path: &str) -> Option<AdditionalPermissionProfile> {
+    let path = AbsolutePathBuf::try_from(std::path::PathBuf::from(path)).expect("absolute path");
+    Some(AdditionalPermissionProfile {
+        network: exec_key_network(/*network*/ true).and_then(|profile| profile.network),
+        file_system: Some(
+            codex_protocol::models::FileSystemPermissions::from_read_write_roots(
+                Some(vec![path]),
+                /*write*/ None,
+            ),
+        ),
+        ..Default::default()
+    })
+}
+
+/// Whether a session approval of `approved` answers `asked` without a prompt.
+fn covered_by(approved: &ApprovalAction, asked: &ApprovalAction) -> bool {
+    let stored = approved.cache_keys();
+    asked
+        .cache_probe_groups()
+        .iter()
+        .all(|group| group.iter().any(|key| stored.contains(key)))
+}
+
+#[test]
+fn exec_cache_keys_are_the_tools_a_script_runs() {
+    let action = exec_action(
+        "cd sub && python3 - <<'PY'\nprint(1)\nPY\naws ssm send-command --instance-ids i-1 | head -3",
+        SandboxPermissions::UseDefault,
+        /*additional_permissions*/ None,
+    );
+    assert_eq!(
+        exec_scopes(&action.cache_keys()),
+        vec!["python3".to_string(), "aws ssm".to_string()]
+    );
+
+    // What changes its operands keeps the whole script as the one scope.
+    let script = "aws s3 ls && rm -r tmp";
+    let action = exec_action(
+        script,
+        SandboxPermissions::UseDefault,
+        /*additional_permissions*/ None,
+    );
+    assert_eq!(
+        exec_scopes(&action.cache_keys()),
+        vec![format!("__codex_shell_script__ -lc {script}")]
+    );
+}
+
+#[test]
+fn an_approved_tool_covers_other_scripts_that_run_it() {
+    let network = || exec_key_network(/*network*/ true);
+    let with_network = |script: &str| {
+        exec_action(
+            script,
+            SandboxPermissions::WithAdditionalPermissions,
+            network(),
+        )
+    };
+    let plain = |script: &str| {
+        exec_action(
+            script,
+            SandboxPermissions::UseDefault,
+            /*additional_permissions*/ None,
+        )
+    };
+    let approved = with_network("cd x && python3 -c 'print(1)' && aws ssm send-command | head -3");
+
+    // Other arguments, another shape, one tool less: no prompt.
+    assert!(covered_by(
+        &approved,
+        &with_network("for i in a b; do aws ssm get-command-invocation --instance-id $i; done")
+    ));
+    assert!(covered_by(&approved, &with_network("python3 tools/x.py")));
+    // With the network approved, the same tool without it is covered too.
+    assert!(covered_by(&approved, &plain("aws ssm list-commands")));
+
+    // A tool or subcommand that was not approved asks.
+    assert!(!covered_by(&approved, &with_network("aws s3 ls")));
+    assert!(!covered_by(
+        &approved,
+        &with_network("aws ssm list-commands | sed -n 1p")
+    ));
+    // An approval without the network does not give it.
+    assert!(!covered_by(
+        &plain("aws ssm list-commands"),
+        &with_network("aws ssm list-commands")
+    ));
+    // Neither does any of it cover running outside the sandbox.
+    assert!(!covered_by(
+        &approved,
+        &exec_action(
+            "aws ssm list-commands",
+            SandboxPermissions::RequireEscalated,
+            /*additional_permissions*/ None,
+        )
+    ));
+}
+
+#[test]
+fn granted_paths_do_not_change_what_is_remembered() {
+    let before = exec_action(
+        "aws ssm list-commands",
+        SandboxPermissions::WithAdditionalPermissions,
+        exec_key_network(/*network*/ true),
+    );
+    let after = exec_action(
+        "aws ssm list-commands",
+        SandboxPermissions::WithAdditionalPermissions,
+        network_and_read("/home/me/.aws"),
+    );
+    assert_eq!(before.cache_keys(), after.cache_keys());
+}
+
+#[test]
+fn interpreters_and_scripts_stay_exact_outside_the_sandbox() {
+    for script in ["python3 build.py", "cargo build && cargo test"] {
+        let action = exec_action(
+            script,
+            SandboxPermissions::RequireEscalated,
+            /*additional_permissions*/ None,
+        );
+        let scopes = exec_scopes(&action.cache_keys());
+        assert_eq!(scopes.len(), 1, "{script}");
+        assert!(scopes[0].ends_with(script), "{script}: {scopes:?}");
+    }
+    let action = exec_action(
+        "cargo build --release",
+        SandboxPermissions::RequireEscalated,
+        /*additional_permissions*/ None,
+    );
+    assert_eq!(exec_scopes(&action.cache_keys()), vec!["cargo build".to_string()]);
+}
+
+#[test]
+fn a_path_that_is_not_granted_yet_is_always_asked_about() {
+    use codex_protocol::approvals::FileSystemPermissionOrigin;
+    use codex_protocol::approvals::PermissionOrigin;
+    use codex_protocol::approvals::PermissionOrigins;
+
+    let permissions = network_and_read("/home/me/.aws");
+    let origins = |origin| PermissionOrigins {
+        network: Some(PermissionOrigin::New),
+        file_system: vec![FileSystemPermissionOrigin {
+            path: codex_utils_path_uri::LegacyAppPathString::from_abs_path(
+                &AbsolutePathBuf::try_from(std::path::PathBuf::from("/home/me/.aws"))
+                    .expect("absolute path"),
+            ),
+            write: false,
+            origin,
+        }],
+    };
+
+    assert!(asks_for_new_paths(
+        permissions.as_ref(),
+        Some(&origins(PermissionOrigin::New))
+    ));
+    assert!(!asks_for_new_paths(
+        permissions.as_ref(),
+        Some(&origins(PermissionOrigin::Session))
+    ));
+    // Nothing known about the paths: they count as new.
+    assert!(asks_for_new_paths(permissions.as_ref(), /*origins*/ None));
+    // The network alone opens no path.
+    assert!(!asks_for_new_paths(
+        exec_key_network(/*network*/ true).as_ref(),
+        /*origins*/ None
+    ));
+}

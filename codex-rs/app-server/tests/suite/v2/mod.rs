@@ -49,7 +49,6 @@ mod guardian_v2;
 mod history_notes_extension;
 mod hooks_list;
 mod host_skills;
-mod imagegen_extension;
 mod initialize;
 mod marketplace_add;
 mod marketplace_remove;
@@ -136,5 +135,4 @@ mod turn_settings_update;
 mod turn_start;
 mod turn_steer;
 mod view_image;
-mod web_search;
 

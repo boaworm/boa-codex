@@ -10,7 +10,7 @@ use app_test_support::create_final_assistant_message_sse_response;
 use app_test_support::create_mock_responses_server_repeating_assistant;
 use app_test_support::create_mock_responses_server_sequence;
 use app_test_support::create_mock_responses_server_sequence_unchecked;
-use app_test_support::format_with_current_shell_display;
+use app_test_support::format_with_current_shell_display_non_login;
 use app_test_support::write_models_cache;
 use app_test_support::write_models_cache_with_models;
 use codex_app_server::INPUT_TOO_LARGE_ERROR_CODE;
@@ -2365,7 +2365,8 @@ async fn turn_start_exec_approval_toggle_v2() -> Result<()> {
         "import sys, time; time.sleep(0.5); print(sys.argv[1].endswith('7890'))".to_string(),
         format!("Authorization: Bearer {bearer_token}"),
     ];
-    let expected_approval_command = format_with_current_shell_display(&shlex::try_join(
+    // boa-codex: confined commands do not get a login shell, whatever the model asks for.
+    let expected_approval_command = format_with_current_shell_display_non_login(&shlex::try_join(
         first_shell_command.iter().map(String::as_str),
     )?);
     let expected_display_command =
@@ -2608,7 +2609,8 @@ async fn run_turn_start_exec_approval_rejection_v2(
         "print(42)".to_string(),
         format!("Authorization: Bearer {bearer_token}"),
     ];
-    let expected_approval_command = format_with_current_shell_display(&shlex::try_join(
+    // boa-codex: confined commands do not get a login shell, whatever the model asks for.
+    let expected_approval_command = format_with_current_shell_display_non_login(&shlex::try_join(
         shell_command.iter().map(String::as_str),
     )?);
     let expected_display_command =
@@ -2936,7 +2938,7 @@ async fn turn_start_explicit_local_environment_updates_legacy_cwd_between_turns(
         unreachable!("loop ensures we break on command execution items");
     };
     assert_eq!(cwd.as_str(), second_cwd.to_string_lossy().as_ref());
-    let expected_command = format_with_current_shell_display("echo second turn");
+    let expected_command = format_with_current_shell_display_non_login("echo second turn");
     assert_eq!(command, expected_command);
     assert_eq!(status, CommandExecutionStatus::InProgress);
 

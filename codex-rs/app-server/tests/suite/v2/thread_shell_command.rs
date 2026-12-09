@@ -4,7 +4,7 @@ use app_test_support::TestAppServer;
 use app_test_support::create_escalated_command_execution_sse_response;
 use app_test_support::create_final_assistant_message_sse_response;
 use app_test_support::create_mock_responses_server_sequence;
-use app_test_support::format_with_current_shell_display;
+use app_test_support::format_with_current_shell_display_non_login;
 use codex_app_server::INVALID_PARAMS_ERROR_CODE;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::CommandExecutionApprovalDecision;
@@ -288,7 +288,7 @@ async fn check_thread_shell_command_in_active_turn(timeout_ms: Option<i64>) -> R
     assert_eq!(source, &CommandExecutionSource::Agent);
     assert_eq!(
         command,
-        &format_with_current_shell_display("python3 -c 'print(42)'")
+        &format_with_current_shell_display_non_login("python3 -c 'print(42)'")
     );
 
     let server_req = timeout(

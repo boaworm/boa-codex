@@ -15,7 +15,7 @@ bound=true 80x14
   [… 34 lines] ⌃g view all
 › 1. Yes, proceed (y)
   2. No, continue without running it (d)
-  3. No, and don't ask again for this exact command in this session
+  3. No, and don't ask again for [printf] in this session
   Press enter to confirm or esc to cancel
 
 bound=true 40x10
@@ -26,7 +26,7 @@ bound=true 40x10
   [… 43 lines] ⌃g view all
 › 1. Yes, proceed (y)
   2. No, continue without running it (d)
-  3. No, and don't ask again for this
+  3. No, and don't ask again for
   Press enter to confirm or esc to
   cancel
 
@@ -36,7 +36,7 @@ bound=true 40x8
   [… 43 lines] ⌃g view all
 › 1. Yes, proceed (y)
   2. No, continue without running it (d)
-  3. No, and don't ask again for this
+  3. No, and don't ask again for
   Press enter to confirm or esc to
   cancel
 
@@ -45,7 +45,7 @@ bound=true 40x7
   [… 43 lines] ⌃g view all
 › 1. Yes, proceed (y)
   2. No, continue without running it (d)
-  3. No, and don't ask again for this
+  3. No, and don't ask again for
   Press enter to confirm or esc to
   cancel
 
@@ -62,7 +62,7 @@ bound=false 80x14
   [… 34 lines]
 › 1. Yes, proceed (y)
   2. No, continue without running it (d)
-  3. No, and don't ask again for this exact command in this session
+  3. No, and don't ask again for [printf] in this session
   Press enter to confirm or esc to cancel
 
 bound=false 40x10
@@ -73,7 +73,7 @@ bound=false 40x10
   [… 43 lines]
 › 1. Yes, proceed (y)
   2. No, continue without running it (d)
-  3. No, and don't ask again for this
+  3. No, and don't ask again for
   Press enter to confirm or esc to
   cancel
 
@@ -83,7 +83,7 @@ bound=false 40x8
   [… 43 lines]
 › 1. Yes, proceed (y)
   2. No, continue without running it (d)
-  3. No, and don't ask again for this
+  3. No, and don't ask again for
   Press enter to confirm or esc to
   cancel
 
@@ -92,6 +92,6 @@ bound=false 40x7
   [… 43 lines]
 › 1. Yes, proceed (y)
   2. No, continue without running it (d)
-  3. No, and don't ask again for this
+  3. No, and don't ask again for
   Press enter to confirm or esc to
   cancel

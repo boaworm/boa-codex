@@ -2123,7 +2123,11 @@ mod tests {
     fn session_option_shows_the_exact_command_when_that_is_what_is_remembered() {
         assert_eq!(
             session_label(&["bash", "-lc", "cargo build && cargo test"]),
-            "Yes, and don't ask again for [cargo build && cargo test] in this session"
+            "Yes, and don't ask again for [cargo build, cargo test] in this session"
+        );
+        assert_eq!(
+            session_label(&["bash", "-lc", "cargo build && rm -r tmp"]),
+            "Yes, and don't ask again for [cargo build && rm -r tmp] in this session"
         );
         assert_eq!(
             session_label(&["bash", "-lc", "rm -fR tmp"]),
@@ -2133,7 +2137,7 @@ mod tests {
             session_label(&["curl", "-s", "https://example.com"]),
             "Yes, and don't ask again for [curl -s https://example.com] in this session"
         );
-        let long = format!("cargo build {}", "--features x ".repeat(8));
+        let long = format!("rm -r tmp {}", "--features x ".repeat(8));
         assert_eq!(
             session_label(&["bash", "-lc", &format!("{long} && true")]),
             "Yes, and don't ask again for this exact command in this session"
