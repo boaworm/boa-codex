@@ -2680,3 +2680,60 @@ async fn windows_powershell_policy_classifies_only_independent_literal_commands(
         }
     }
 }
+
+/// boa-codex: a forbidding rule also holds inside a script the plain parser gives up on.
+#[tokio::test]
+async fn a_forbidden_command_is_found_inside_a_script() {
+    const RULE: &str = r#"
+prefix_rule(
+    pattern=["aws", "ssm", "send-command"],
+    decision="forbidden",
+    justification="use ssh",
+)
+"#;
+    for script in [
+        "AWS_EC2_METADATA_DISABLED=true aws ssm send-command --profile dev --instance-ids i-1 --parameters file://tmp/p.json --query 'Command.CommandId' --output text 2>&1 | tail -3",
+        "cd ~/AWS && for i in a b; do out=$(timeout 90 aws ssm send-command --instance-ids $i); done",
+    ] {
+        let command = vec!["bash".to_string(), "-lc".to_string(), script.to_string()];
+        assert_exec_approval_requirement_for_command(
+            ExecApprovalRequirementScenario {
+                policy_src: Some(RULE.to_string()),
+                command: command.clone(),
+                approval_policy: AskForApproval::OnRequest,
+                permission_profile: PermissionProfile::Disabled,
+                sandbox_permissions: SandboxPermissions::UseDefault,
+                prefix_rule: None,
+            },
+            ExecApprovalRequirement::Forbidden {
+                reason: format!(
+                    "`{}` rejected: use ssh",
+                    render_shlex_command(&command)
+                ),
+            },
+        )
+        .await;
+    }
+}
+
+/// The same rule leaves other `aws ssm` subcommands alone.
+#[tokio::test]
+async fn a_forbidding_rule_does_not_reach_other_subcommands() {
+    let script = "AWS_EC2_METADATA_DISABLED=true aws ssm describe-instance-information --profile dev 2>&1 | head -3";
+    let requirement = exec_approval_requirement_for_command(ExecApprovalRequirementScenario {
+        policy_src: Some(
+            r#"prefix_rule(pattern=["aws", "ssm", "send-command"], decision="forbidden")"#
+                .to_string(),
+        ),
+        command: vec!["bash".to_string(), "-lc".to_string(), script.to_string()],
+        approval_policy: AskForApproval::OnRequest,
+        permission_profile: PermissionProfile::Disabled,
+        sandbox_permissions: SandboxPermissions::UseDefault,
+        prefix_rule: None,
+    })
+    .await;
+    assert!(
+        !matches!(requirement, ExecApprovalRequirement::Forbidden { .. }),
+        "{requirement:?}"
+    );
+}

@@ -3728,6 +3728,35 @@ impl Session {
             return response;
         }
 
+        // boa-codex: the user may answer a request for files with "the whole folder":
+        // the folders those files are in, and nothing else. It is the one answer that is
+        // wider than what was asked, so it is accepted only when it is exactly that, and
+        // only for the session, which is what the option says.
+        if codex_protocol::cwd_confinement::active().is_some()
+            && matches!(response.scope, PermissionGrantScope::Session)
+            && !response.strict_auto_review
+            && let Some(folders) = requested_permissions
+                .file_system
+                .as_ref()
+                .and_then(codex_protocol::cwd_confinement::folder_grants)
+            && response
+                .permissions
+                .file_system
+                .as_ref()
+                .is_some_and(|answered| same_plain_paths(answered, &folders))
+            && response.permissions.network.is_none()
+        {
+            // Granted as computed here, not as it came back over the wire.
+            return RequestPermissionsResponse {
+                permissions: RequestPermissionProfile {
+                    network: None,
+                    file_system: Some(folders),
+                },
+                scope: PermissionGrantScope::Session,
+                strict_auto_review: false,
+            };
+        }
+
         RequestPermissionsResponse {
             permissions: intersect_permission_profiles_with_context(
                 requested_permissions.into(),
@@ -6105,3 +6134,33 @@ pub(crate) mod tests;
 #[cfg(test)]
 #[path = "world_state_item_tests.rs"]
 mod world_state_item_tests;
+
+/// boa-codex: whether two sets of permissions are the same plain reads and writes of the
+/// same paths, whatever their order and however the paths are spelled on the wire.
+/// Anything that is not a plain path, and any denial, makes them differ.
+fn same_plain_paths(
+    left: &codex_protocol::models::FileSystemPermissions,
+    right: &codex_protocol::models::FileSystemPermissions,
+) -> bool {
+    let plain = |permissions: &codex_protocol::models::FileSystemPermissions| {
+        let mut paths = Vec::new();
+        for entry in &permissions.entries {
+            let codex_protocol::permissions::FileSystemPath::Path { path } = &entry.path else {
+                return None;
+            };
+            let write = match entry.access {
+                codex_protocol::permissions::FileSystemAccessMode::Read => false,
+                codex_protocol::permissions::FileSystemAccessMode::Write => true,
+                codex_protocol::permissions::FileSystemAccessMode::Deny => return None,
+            };
+            paths.push((path.to_abs_path().ok()?.as_path().to_path_buf(), write));
+        }
+        paths.sort();
+        paths.dedup();
+        Some(paths)
+    };
+    match (plain(left), plain(right)) {
+        (Some(left), Some(right)) => !left.is_empty() && left == right,
+        _ => false,
+    }
+}

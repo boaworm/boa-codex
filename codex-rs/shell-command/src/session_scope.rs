@@ -35,6 +35,10 @@ const HARMLESS: &[&str] = &[
     "ls",
     // Writes what it reads to a file, like a `>` redirect: the sandbox decides where.
     "tee",
+    // Look things up or reformat what they are given; none of them runs a program.
+    "which", "type", "stat", "file", "jq", "column", "nl", "rev", "tac", "fold", "realpath",
+    "readlink", "du", "df", "id", "whoami", "hostname", "uname", "diff", "cmp", "md5sum",
+    "sha256sum", "shasum", "base64", "xxd", "od", "strings",
 ];
 
 /// Variables that change which program a name runs, or what it loads on the way.
@@ -57,7 +61,19 @@ const EXEC_VARIABLES: &[&str] = &[
     "GIT_SSH",
     "GIT_SSH_COMMAND",
     "GIT_EXEC_PATH",
+    // Which AWS account a command works in, other than by profile name.
+    "AWS_CONFIG_FILE",
+    "AWS_SHARED_CREDENTIALS_FILE",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
 ];
+
+/// Programs that work in one of several accounts, the option that names the account and
+/// the variables that do the same. The account is part of what an approval covers:
+/// `aws ssm` approved with `--profile dev` does not cover `--profile prod`.
+const ACCOUNT_OPTIONS: &[(&str, &str, &[&str])] =
+    &[("aws", "--profile", &["AWS_PROFILE", "AWS_DEFAULT_PROFILE"])];
 
 /// One tool a command runs, as far as its words are written out in the script.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -68,6 +84,16 @@ pub struct ToolUse {
     /// How many of `words` a plain "don't ask again" remembers: the program, or the
     /// program and its subcommand.
     pub default_len: usize,
+    /// True for a builtin or read-only filter (`cd`, `echo`, `head`, ...): nothing that
+    /// needs an approval of its own.
+    pub harmless: bool,
+    /// The program and, for a program that works in one of several accounts, the account
+    /// it is given: 1, or 3 for `aws --profile dev`. Wherever the option stood in the
+    /// command, it comes right after the program here.
+    pub fixed_len: usize,
+    /// The shortest prefix that may be approved. 1 for most programs; for `aws` never
+    /// less than the account, so that no approval covers every profile at once.
+    pub min_len: usize,
 }
 
 impl ToolUse {
@@ -82,12 +108,12 @@ impl ToolUse {
     /// gives `aws`, `aws ssm`, `aws ssm get-command-invocation`, `... --profile dev` and
     /// `... --profile dev --region us-west-2`.
     pub fn ladder(&self) -> Vec<Vec<String>> {
-        let mut lengths = vec![1, self.default_len];
+        let mut lengths = vec![self.fixed_len, self.default_len];
         // Subcommand words after the program: two for a program that has them.
         let subcommands = if has_subcommands(&self.words[0]) { 2 } else { 1 };
-        let mut end = 1;
+        let mut end = self.fixed_len;
         while end < self.words.len()
-            && end <= subcommands
+            && end - self.fixed_len < subcommands
             && looks_like_subcommand(&self.words[end])
         {
             end += 1;
@@ -111,13 +137,14 @@ impl ToolUse {
         lengths.dedup();
         lengths
             .into_iter()
+            .filter(|length| *length >= self.min_len)
             .map(|length| self.words[..length].to_vec())
             .collect()
     }
 
     /// True when an approval of `prefix` covers this use.
     pub fn starts_with(&self, prefix: &[String]) -> bool {
-        !prefix.is_empty() && self.words.starts_with(prefix)
+        prefix.len() >= self.min_len && self.words.starts_with(prefix)
     }
 }
 
@@ -127,8 +154,8 @@ const MAX_OPTION_STEPS: usize = 2;
 /// The tools `command` runs that an approval has to cover, in the order they appear.
 /// `None` when the command can only be approved as the exact command line.
 ///
-/// Harmless words (`cd`, `echo`, `head`, ...) are left out next to a real tool; a command
-/// made of them only is still asked about, so they are returned then.
+/// Harmless words (`cd`, `echo`, `head`, ...) are left out next to a real tool; for a
+/// command made of them only they are what is returned, marked as harmless.
 pub fn session_tool_uses(command: &[String]) -> Option<Vec<ToolUse>> {
     if dangerous_command_match(command).is_some() {
         return None;
@@ -141,24 +168,39 @@ pub fn session_tool_uses(command: &[String]) -> Option<Vec<ToolUse>> {
             vec![Invocation {
                 name: name.clone(),
                 args: args.iter().cloned().map(Some).collect(),
+                assignments: Vec::new(),
             }]
         }
     };
     let mut tools: Vec<ToolUse> = Vec::new();
     let mut harmless: Vec<ToolUse> = Vec::new();
     for invocation in &invocations {
+        let unwrapped = invocation.unwrapped();
+        let invocation = unwrapped.as_ref().unwrap_or(invocation);
+        // The account goes right after the program, wherever it was given.
+        let (invocation, account) = invocation.account()?;
         let scope = invocation.scope()?;
         let is_harmless = HARMLESS.contains(&scope[0].as_str());
+        let fixed_len = 1 + account.len();
         let tool_use = ToolUse {
+            harmless: is_harmless,
             // The text after `echo` or `printf` is not something to approve by.
             words: if is_harmless {
                 scope.clone()
             } else {
                 std::iter::once(invocation.name.clone())
+                    .chain(account.iter().cloned())
                     .chain(invocation.args.iter().map_while(Clone::clone))
                     .collect()
             },
-            default_len: scope.len(),
+            default_len: scope.len() + account.len(),
+            fixed_len,
+            min_len: match (invocation.account_option().is_some(), account.is_empty()) {
+                // No approval of `aws` alone: it would cover every profile.
+                (true, true) => scope.len(),
+                (true, false) => fixed_len,
+                (false, _) => 1,
+            },
         };
         let list = if is_harmless {
             &mut harmless
@@ -187,6 +229,54 @@ pub fn session_tool_scopes(command: &[String]) -> Option<Vec<Vec<String>>> {
     Some(scopes)
 }
 
+/// Every command `command` runs, as far as its words are written out: the program and the
+/// arguments up to the first computed one, with leading `NAME=value` words left off, and
+/// both `timeout 90 aws ssm ...` and the `aws ssm ...` it runs. Also inside pipes, loops
+/// and substitutions.
+///
+/// This is for rules that forbid a command. It reads what it can and skips the rest: it
+/// must never be used to decide that a command is allowed.
+pub fn commands_in_script(command: &[String]) -> Vec<Vec<String>> {
+    let Some((_, script)) = extract_bash_command(command) else {
+        return vec![command.to_vec()];
+    };
+    let Some(tree) = try_parse_shell(script) else {
+        return Vec::new();
+    };
+    let mut commands = Vec::new();
+    let mut stack = vec![tree.root_node()];
+    while let Some(node) = stack.pop() {
+        if node.kind() == "command"
+            && let Some(invocation) = invocation(node, script)
+        {
+            let words = |invocation: &Invocation| -> Vec<String> {
+                std::iter::once(invocation.name.clone())
+                    .chain(invocation.args.iter().map_while(Clone::clone))
+                    .collect()
+            };
+            let unwrapped = invocation.unwrapped();
+            // `aws --profile dev ssm send-command` is `aws ssm send-command` to a rule.
+            for form in [unwrapped.as_ref(), Some(&invocation)].into_iter().flatten() {
+                if let Some((plain, account)) = form.account()
+                    && !account.is_empty()
+                {
+                    commands.push((node.start_byte(), words(&plain)));
+                }
+            }
+            if let Some(unwrapped) = &unwrapped {
+                commands.push((node.start_byte(), words(unwrapped)));
+            }
+            commands.push((node.start_byte(), words(&invocation)));
+        }
+        let mut cursor = node.walk();
+        for child in node.named_children(&mut cursor) {
+            stack.push(child);
+        }
+    }
+    commands.sort_by_key(|(start, _)| *start);
+    commands.into_iter().map(|(_, words)| words).collect()
+}
+
 /// How a prompt names the tools: `aws ssm, python3`. Programs are shown without their
 /// directory.
 pub fn tool_scopes_label(scopes: &[Vec<String>]) -> String {
@@ -208,13 +298,167 @@ pub fn tool_scopes_label(scopes: &[Vec<String>]) -> String {
 }
 
 /// One program being run. A `None` argument is one whose value is only known at run time.
+#[derive(Clone)]
 struct Invocation {
     name: String,
     args: Vec<Option<String>>,
+    /// `NAME=value` words in front of the command; `None` for a computed value.
+    assignments: Vec<(String, Option<String>)>,
 }
 
+/// Programs that run the command given after their own options, unchanged. What counts
+/// for an approval is that command: `timeout 90 aws ssm ...` is `aws ssm ...`.
+const WRAPPERS: &[&str] = &["timeout", "time", "nice", "nohup", "env", "command"];
+
 impl Invocation {
+    /// The command a wrapper runs, when the wrapper's own words can all be read. `None`
+    /// for anything else, including a wrapper used in a way that is not understood: that
+    /// one is then judged as the program it is, which keeps it exact.
+    fn unwrapped(&self) -> Option<Invocation> {
+        let mut current: Option<Invocation> = None;
+        let mut assignments = self.assignments.clone();
+        for _ in 0..3 {
+            let (name, args) = match &current {
+                Some(invocation) => (&invocation.name, &invocation.args),
+                None => (&self.name, &self.args),
+            };
+            if !WRAPPERS.contains(&name.as_str()) {
+                break;
+            }
+            let mut rest = args.as_slice();
+            let word = |rest: &mut &[Option<String>]| -> Option<String> {
+                let (first, tail) = rest.split_first()?;
+                *rest = tail;
+                first.clone()
+            };
+            match name.as_str() {
+                "timeout" => {
+                    // Options, then the duration.
+                    loop {
+                        let option = rest.first()?.as_deref()?;
+                        if !option.starts_with('-') {
+                            break;
+                        }
+                        let takes_value = matches!(option, "-k" | "-s" | "--kill-after" | "--signal");
+                        word(&mut rest)?;
+                        if takes_value {
+                            word(&mut rest)?;
+                        }
+                    }
+                    word(&mut rest)?;
+                }
+                "nice" => {
+                    if let Some(option) = rest.first()?.as_deref().filter(|w| w.starts_with('-')) {
+                        let takes_value = matches!(option, "-n" | "--adjustment");
+                        word(&mut rest)?;
+                        if takes_value {
+                            word(&mut rest)?;
+                        }
+                    }
+                }
+                "time" => {
+                    if rest.first()?.as_deref() == Some("-p") {
+                        word(&mut rest)?;
+                    }
+                }
+                "env" => {
+                    // Plain `NAME=value` words only; an option changes what env does.
+                    while let Some(assignment) = rest.first()?.as_deref().filter(|w| w.contains('=')) {
+                        let (name, value) = assignment.split_once('=')?;
+                        if EXEC_VARIABLES.contains(&name) || name.starts_with("DYLD_") {
+                            return None;
+                        }
+                        assignments.push((name.to_string(), Some(value.to_string())));
+                        word(&mut rest)?;
+                    }
+                }
+                _ => {}
+            }
+            let program = word(&mut rest)?;
+            if program.starts_with('-') || program.contains('=') {
+                return None;
+            }
+            current = Some(Invocation {
+                name: program,
+                args: rest.to_vec(),
+                assignments: assignments.clone(),
+            });
+        }
+        current
+    }
+
+    /// The account option and variables of this program, if it has them.
+    fn account_option(&self) -> Option<(&'static str, &'static [&'static str])> {
+        let family = std::path::Path::new(&self.name)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(&self.name);
+        ACCOUNT_OPTIONS
+            .iter()
+            .find(|(program, _, _)| *program == family)
+            .map(|(_, option, variables)| (*option, *variables))
+    }
+
+    /// This command without its account option, and the account as `[--profile, dev]`:
+    /// from the option wherever it stands among the arguments, else from the variable in
+    /// front of the command, else empty. `None` when the account cannot be read (given
+    /// twice, or by a computed value), and for an account variable in front of another
+    /// program, which would run under that account unseen.
+    fn account(&self) -> Option<(Invocation, Vec<String>)> {
+        let Some((option, variables)) = self.account_option() else {
+            let names_an_account = self.assignments.iter().any(|(name, _)| {
+                ACCOUNT_OPTIONS
+                    .iter()
+                    .any(|(_, _, variables)| variables.contains(&name.as_str()))
+            });
+            return (!names_an_account).then(|| (self.clone(), Vec::new()));
+        };
+        let mut args = Vec::new();
+        let mut given: Vec<String> = Vec::new();
+        let mut rest = self.args.iter();
+        while let Some(arg) = rest.next() {
+            match arg.as_deref() {
+                Some(word) if word == option => given.push(rest.next()?.clone()?),
+                Some(word) if word.strip_prefix(option).is_some_and(|v| v.starts_with('=')) => {
+                    given.push(word[option.len() + 1..].to_string());
+                }
+                _ => args.push(arg.clone()),
+            }
+        }
+        let account = match given.as_slice() {
+            [] => variables
+                .iter()
+                .find_map(|variable| {
+                    self.assignments
+                        .iter()
+                        .find(|(name, _)| name == variable)
+                        .map(|(_, value)| value.clone())
+                })
+                .map_or(Some(None), |value| value.map(Some))?,
+            [account] => Some(account.clone()),
+            _ => return None,
+        };
+        let account = match account {
+            Some(account) if !account.is_empty() => vec![option.to_string(), account],
+            Some(_) => return None,
+            None => Vec::new(),
+        };
+        Some((
+            Invocation {
+                name: self.name.clone(),
+                args,
+                assignments: self.assignments.clone(),
+            },
+            account,
+        ))
+    }
+
     fn scope(&self) -> Option<Vec<String>> {
+        self.scope_with(&is_vetted_script)
+    }
+
+    /// `vetted` says whether a script file is one the model cannot have written.
+    fn scope_with(&self, vetted: &dyn Fn(&str) -> bool) -> Option<Vec<String>> {
         let literal: Vec<String> = std::iter::once(self.name.clone())
             .chain(self.args.iter().flatten().cloned())
             .collect();
@@ -231,8 +475,20 @@ impl Invocation {
         if dynamic && matches!(family, "find" | "git") {
             return None;
         }
-        // An interpreter is remembered whole, and a harmless word has no subcommands: the
-        // word after `echo` or `printf` is text, which has no place in a prompt label.
+        // An interpreter that runs a script the model cannot have written (a skill's own
+        // script, outside the launch directory) is remembered with that script: approving
+        // `bash ~/.claude/skills/x/status.sh` covers that script with any arguments, and
+        // not every other `bash`.
+        if runs_given_code(&literal)
+            && let Some(Some(script)) = self.args.first()
+            && !script.starts_with('-')
+            && vetted(script)
+        {
+            return Some(vec![self.name.clone(), script.clone()]);
+        }
+        // Any other interpreter is remembered whole, and a harmless word has no
+        // subcommands: the word after `echo` or `printf` is text, which has no place in
+        // a prompt label.
         if runs_given_code(&literal) || HARMLESS.contains(&self.name.as_str()) {
             return Some(vec![self.name.clone()]);
         }
@@ -245,6 +501,61 @@ impl Invocation {
             Some(_) => Some(vec![self.name.clone()]),
         }
     }
+}
+
+/// True for a script file the model cannot have written or changed: an existing regular
+/// file, named by an absolute path or one under `~/`, that lies outside every directory
+/// the session was launched with. Those directories are the only ones commands can write
+/// without asking. False when nothing is confined, since then every file is writable.
+fn is_vetted_script(script: &str) -> bool {
+    let Some(confinement) = codex_protocol::cwd_confinement::active() else {
+        return false;
+    };
+    let roots: Vec<std::path::PathBuf> = confinement
+        .roots()
+        .iter()
+        .map(|root| root.as_path().to_path_buf())
+        .collect();
+    is_script_outside(
+        script,
+        &roots,
+        std::env::var_os("HOME").map(std::path::PathBuf::from),
+    )
+}
+
+fn is_script_outside(
+    script: &str,
+    roots: &[std::path::PathBuf],
+    home: Option<std::path::PathBuf>,
+) -> bool {
+    let path = match script.strip_prefix("~/") {
+        Some(rest) => match home {
+            Some(home) => home.join(rest),
+            None => return false,
+        },
+        None => std::path::PathBuf::from(script),
+    };
+    // A relative path depends on where the command runs, which is inside the roots.
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return false;
+    }
+    let Ok(canonical) = path.canonicalize() else {
+        return false;
+    };
+    if !canonical.is_file() {
+        return false;
+    }
+    !roots.iter().any(|root| {
+        path.starts_with(root)
+            || canonical.starts_with(root)
+            || root
+                .canonicalize()
+                .is_ok_and(|root| canonical.starts_with(root))
+    })
 }
 
 fn looks_like_subcommand(word: &str) -> bool {
@@ -281,6 +592,15 @@ fn script_invocations(script: &str) -> Option<Vec<Invocation>> {
                 if EXEC_VARIABLES.contains(&name) || name.starts_with("DYLD_") {
                     return None;
                 }
+                // `export AWS_PROFILE=prod; aws ...` changes the account of what follows.
+                let on_a_command = node.parent().is_some_and(|parent| parent.kind() == "command");
+                if !on_a_command
+                    && ACCOUNT_OPTIONS
+                        .iter()
+                        .any(|(_, _, variables)| variables.contains(&name))
+                {
+                    return None;
+                }
             }
             _ => {}
         }
@@ -301,18 +621,37 @@ fn script_invocations(script: &str) -> Option<Vec<Invocation>> {
 fn invocation(command: Node<'_>, script: &str) -> Option<Invocation> {
     let mut name = None;
     let mut args = Vec::new();
+    let mut assignments = Vec::new();
     let mut cursor = command.walk();
     for child in command.named_children(&mut cursor) {
         match child.kind() {
             "command_name" => name = Some(program_word(child.named_child(0)?, script)?),
+            "variable_assignment" => {
+                let variable = child
+                    .child_by_field_name("name")
+                    .and_then(|name| name.utf8_text(script.as_bytes()).ok())?;
+                let value = match child.child_by_field_name("value") {
+                    Some(value) => parse_literal_shell_word(value, script),
+                    None => Some(String::new()),
+                };
+                assignments.push((variable.to_string(), value));
+            }
             // Checked where the walk meets them.
-            "variable_assignment" | "file_redirect" | "heredoc_redirect"
-            | "herestring_redirect" => {}
-            _ if name.is_some() => args.push(parse_literal_shell_word(child, script)),
+            "file_redirect" | "heredoc_redirect" | "herestring_redirect" => {}
+            // A path under the home directory counts as written out, as for the program.
+            _ if name.is_some() => args.push(
+                parse_literal_shell_word(child, script).or_else(|| {
+                    program_word(child, script).filter(|word| word.starts_with("~/"))
+                }),
+            ),
             _ => return None,
         }
     }
-    Some(Invocation { name: name?, args })
+    Some(Invocation {
+        name: name?,
+        args,
+        assignments,
+    })
 }
 
 /// The program as written, when the shell runs exactly that: a plain or quoted word,

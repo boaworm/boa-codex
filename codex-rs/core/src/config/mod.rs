@@ -1868,7 +1868,45 @@ impl Config {
                     blocked.rule
                 ));
             }
-            let confinement = confinement.with_git_config_read_roots(git_config.granted);
+            // The AWS CLI's profile file is readable too, unless it has a key in it. The
+            // credentials file and the token caches next to it are not.
+            static AWS_CONFIG: std::sync::OnceLock<
+                codex_protocol::aws_config_scan::AwsConfigReadRoot,
+            > = std::sync::OnceLock::new();
+            let aws_config = if self.features.enabled(Feature::AllowOutsideReads) {
+                Default::default()
+            } else {
+                AWS_CONFIG
+                    .get_or_init(|| {
+                        let absolute = |name: &str| {
+                            std::env::var_os(name)
+                                .map(std::path::PathBuf::from)
+                                .filter(|path| path.is_absolute())
+                        };
+                        absolute("HOME")
+                            .map(|home| {
+                                codex_protocol::aws_config_scan::aws_config_read_root(
+                                    &home,
+                                    absolute("AWS_CONFIG_FILE"),
+                                )
+                            })
+                            .unwrap_or_default()
+                    })
+                    .clone()
+            };
+            if let Some((path, rule)) = &aws_config.blocked {
+                self.startup_warnings.push(format!(
+                    "Commands cannot read the AWS configuration {}: it has {rule}. The AWS CLI will report its profiles as not found; move the secret out of the file, or approve reading it when a command asks.",
+                    path.display(),
+                ));
+            }
+            let confinement = confinement.with_git_config_read_roots(
+                git_config
+                    .granted
+                    .into_iter()
+                    .chain(aws_config.granted)
+                    .collect(),
+            );
             codex_protocol::cwd_confinement::install(confinement.clone());
             if !self.features.enabled(Feature::AllowOutsideReads) {
                 codex_protocol::cwd_confinement::gate_parent_items();

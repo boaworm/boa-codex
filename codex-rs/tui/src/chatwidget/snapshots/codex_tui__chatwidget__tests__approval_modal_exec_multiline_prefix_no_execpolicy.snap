@@ -6,6 +6,8 @@ expression: contents
 
   Would you like to run the following command?
 
+  New: python
+
   $ python - <<'PY'
   print('hello')
   PY

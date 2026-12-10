@@ -147,16 +147,19 @@ fn why_asked(
                 .to_string(),
         );
     }
-    if !scopes.is_empty() {
+    let path = new_paths.then(|| "it wants a path that is not opened up yet".to_string());
+    let tools = (!scopes.is_empty()).then(|| {
         let tools = codex_shell_command::session_scope::tool_scopes_label(
             &scopes.into_iter().cloned().collect::<Vec<_>>(),
         );
         let access = if network { " with network access" } else { "" };
-        return Some(format!(
-            "Asked because not approved{access} for the session yet: {tools}."
-        ));
+        format!("not approved{access} for the session yet: {tools}")
+    });
+    match (path, tools) {
+        (Some(path), Some(tools)) => Some(format!("Asked because {path}; also {tools}.")),
+        (Some(reason), None) | (None, Some(reason)) => Some(format!("Asked because {reason}.")),
+        (None, None) => None,
     }
-    new_paths.then(|| "Asked because it wants a path that is not opened up yet.".to_string())
 }
 
 fn wants_network(permissions: Option<&AdditionalPermissionProfile>) -> bool {
@@ -550,12 +553,17 @@ impl ApprovalAction {
                     .then(|| codex_shell_command::session_scope::session_tool_uses(command))
                     .flatten();
                 match uses {
+                    // Harmless words need no approval of their own: a command made of
+                    // them only has no group, and is asked about only for a new path.
                     Some(uses) => uses
                         .iter()
+                        .filter(|tool_use| !tool_use.harmless)
                         .map(|tool_use| {
                             let mut scopes = vec![tool_use.default_scope()];
                             scopes.extend(
-                                (1..=tool_use.words.len())
+                                // Never shorter than the tool allows: `aws` alone would
+                                // cover every profile.
+                                (tool_use.min_len..=tool_use.words.len())
                                     .filter(|length| *length != tool_use.default_len)
                                     .map(|length| tool_use.words[..length].to_vec()),
                             );
@@ -1162,8 +1170,7 @@ impl Session {
                             .filter_map(|group| group.first().map(|(key, _)| key))
                             .collect()
                     };
-                    already_approved =
-                        unapproved.is_empty() && !probe_groups.is_empty() && !new_paths;
+                    already_approved = unapproved.is_empty() && !new_paths;
                     // Outside the sandbox nothing is added: the prompt says so itself.
                     let why = if sandbox_permissions.requires_escalated_permissions() {
                         None
@@ -1217,9 +1224,11 @@ impl Session {
                                 ReviewDecision::denied("rejected by user"),
                                 ReviewDecision::Abort,
                             ])
-                        } else if wants_network(additional_permissions.as_ref()) {
-                            // boa-codex: unlike other extra permissions, the network can be
-                            // approved for the session; it is remembered per command.
+                        } else if additional_permissions.is_some() {
+                            // boa-codex: a command with extra permissions can be approved
+                            // for the session too. What is remembered is the tool, with
+                            // or without the network; the paths are remembered on their
+                            // own, and a path not granted yet always asks.
                             Some(vec![
                                 ReviewDecision::Approved,
                                 ReviewDecision::ApprovedForSession,

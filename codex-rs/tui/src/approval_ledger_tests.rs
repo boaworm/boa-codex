@@ -188,16 +188,16 @@ fn an_approval_is_remembered_per_tool_at_the_chosen_depth() {
 
     assert_eq!(
         scopes(approved_entries(thread_id, &script, "/w", /*prefixes*/ None)),
-        vec!["aws ssm", "sed"]
+        vec!["aws --profile dev ssm", "sed"]
     );
     assert_eq!(
         scopes(approved_entries(
             thread_id,
             &script,
             "/w",
-            Some(&[words("aws ssm list-commands")])
+            Some(&[words("aws --profile dev ssm list-commands")])
         )),
-        vec!["aws ssm list-commands", "sed"]
+        vec!["aws --profile dev ssm list-commands", "sed"]
     );
     assert_eq!(
         scopes(approved_entries(thread_id, &script, "/w", Some(&[]))),
@@ -212,13 +212,24 @@ fn an_approval_is_remembered_per_tool_at_the_chosen_depth() {
             .map(|tool_use| tool_use.default_scope().join(" "))
             .collect()
     };
-    assert_eq!(pending(&script, "/w"), vec!["aws ssm", "sed"]);
-    for entry in approved_entries(thread_id, &script, "/w", Some(&[words("aws")])) {
+    assert_eq!(pending(&script, "/w"), vec!["aws --profile dev ssm", "sed"]);
+    for entry in approved_entries(thread_id, &script, "/w", Some(&[words("aws --profile dev")])) {
         remember(entry);
     }
-    let next = shell("aws s3 ls | sed -n 1p | sort -u");
+    let next = shell("aws s3 ls --profile dev | sed -n 1p | sort -u");
     assert_eq!(pending(&next, "/w"), vec!["sort"]);
-    assert_eq!(pending(&next, "/elsewhere"), vec!["aws s3", "sed", "sort"]);
+    assert_eq!(
+        pending(&next, "/elsewhere"),
+        vec!["aws --profile dev s3", "sed", "sort"]
+    );
+    // Another profile is not covered by what was approved for `dev`.
+    assert_eq!(
+        pending(&shell("aws s3 ls --profile prod | sed -n 1p"), "/w"),
+        vec!["aws --profile prod s3"]
+    );
     // Everything looks covered, but there is a prompt: all of it is offered again.
-    assert_eq!(pending(&shell("aws s3 ls"), "/w"), vec!["aws s3"]);
+    assert_eq!(
+        pending(&shell("aws s3 ls --profile dev"), "/w"),
+        vec!["aws --profile dev s3"]
+    );
 }

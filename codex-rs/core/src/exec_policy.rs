@@ -420,6 +420,29 @@ impl ExecPolicyManager {
             None
         };
 
+        // boa-codex: a rule that forbids a command also holds inside a script the plain
+        // parser gives up on (`NAME=value` in front, redirects, pipes into loops,
+        // `timeout 90 ...`). Every command the script runs is checked against the rules
+        // again, for forbidding only: nothing is ever allowed this way.
+        let in_script = if evaluation.decision == Decision::Forbidden {
+            Vec::new()
+        } else {
+            codex_shell_command::session_scope::commands_in_script(command)
+        };
+        // An empty script has no commands, and the check needs at least one.
+        if !in_script.is_empty() {
+            let forbidden = exec_policy.check_multiple_with_options(
+                in_script.iter(),
+                &|_: &[String]| Decision::Allow,
+                &match_options,
+            );
+            if forbidden.decision == Decision::Forbidden {
+                return ExecApprovalRequirement::Forbidden {
+                    reason: derive_forbidden_reason(command, &forbidden, None),
+                };
+            }
+        }
+
         match evaluation.decision {
             Decision::Forbidden => ExecApprovalRequirement::Forbidden {
                 reason: derive_forbidden_reason(

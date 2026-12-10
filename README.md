@@ -93,6 +93,43 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
   named in a startup warning together with the rule, never the value, and nothing it
   points to is followed. Ignore and attributes files are not checked. Nothing here is
   writable. `--enable allow_outside_reads` makes the check moot.
+- **The AWS profile is part of every `aws` approval.** `aws ssm` approved with
+  `--profile dev` does not cover `--profile prod`, and neither covers a command that
+  names no profile. The profile is read from `--profile x` or `--profile=x` wherever it
+  stands in the command, else from `AWS_PROFILE=x` or `AWS_DEFAULT_PROFILE=x` in front
+  of it, and is shown right after the program: `[aws --profile dev ssm ...]`. The widest
+  thing you can approve is one profile (`[aws --profile dev ...]`); `aws` alone is never
+  offered or accepted. On the `New:` line a command under another profile shows the
+  profile name in green. A command whose profile cannot be read is remembered word for
+  word: a computed value, the option given twice, `export AWS_PROFILE=...` for what
+  follows, `AWS_PROFILE=...` in front of another program (which would use it unseen),
+  or another account by `AWS_CONFIG_FILE`, `AWS_SHARED_CREDENTIALS_FILE` or access keys
+  in the environment. A script that picks its own profile (boto3, an SDK) is not seen.
+- **A path prompt can grant the folder.** When a command is refused a file outside the
+  launch directory, the prompt asks about that one file, and a program that writes a
+  new file every time (the AWS CLI's `~/.aws/cli/cache`, a log folder) would ask about
+  each. The prompt therefore has "Yes, grant the whole folder <dir>/ for this session"
+  (`f`): the directory the file is in, with the same access, nothing wider. It is not
+  offered for a path that is a directory itself, for your home directory or anything
+  above it, or for a folder directly below the root (`/tmp`, `/etc`). The core accepts
+  this answer only when it is exactly those folders.
+- **A rule that forbids a command holds inside scripts too.** A `prefix_rule` with
+  `decision = "forbidden"` in `~/.codex/rules/*.rules` is matched against every command
+  a script runs, not only against plain command lines: with `NAME=value` in front, with
+  redirects and pipes, inside loops and `$(...)`, and behind `timeout`, `env`, `nohup`,
+  `nice`, `time` or `command`. The rule's `justification` is what the model is told, so
+  put the alternative there. This only ever refuses: an `allow` rule is still matched
+  the upstream way. A script that hides the command (a Python file calling an API, a
+  program named by a variable) is not caught.
+- **The AWS profile file is readable, the rest of `~/.aws` is not.** Commands can read
+  `$AWS_CONFIG_FILE` if set, else `~/.aws/config`: the profile names, account ids, roles
+  and regions. Without it the AWS CLI answers "The config profile (x) could not be
+  found", which looks like a missing profile and not like the sandbox. Only a regular
+  file inside your home, checked once at startup, and **not** made readable if it has an
+  `aws_secret_access_key`, an `aws_session_token` or a key with `password` in its name;
+  a file that is held back is named in a startup warning with the rule, never the value.
+  `~/.aws/credentials`, the SSO token cache (`~/.aws/sso/cache`) and the role credential
+  cache (`~/.aws/cli/cache`) hold secrets and are asked about as any other path.
 - **One question about a git directory outside the launch directory.** Started in a
   subfolder of a repository, or in a linked worktree or submodule (where `.git` is a file
   pointing elsewhere), git cannot write the repository's git directory and every commit
@@ -136,10 +173,21 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
   A script is remembered as the tools it runs, also inside pipes, loops, `$(...)` and
   `cd x && ...`: approving `cd x && aws ssm send-command ... | head` remembers
   `aws ssm`, and a later command asks only when it runs a tool that has not been
-  approved yet. Builtins and read-only filters (`cd`, `echo`, `sleep`, `cat`, `head`,
-  `grep`, `tee`, ...) are not asked about next to a real tool. An interpreter (`python3`, `node`,
+  approved yet. Builtins, lookups and read-only filters (`cd`, `echo`, `sleep`, `cat`,
+  `head`, `grep`, `tee`, `which`, `jq`, ...) are not asked about next to a real tool, and
+  a command made of them only is asked about only when it wants a path that is not
+  opened up yet. A wrapper is the command it runs: `timeout 90 aws ssm ...`,
+  `env FOO=1 make`, `nohup`, `nice`, `time` and `command` are judged as what follows
+  them. An interpreter (`python3`, `node`,
   `bash`, ...) is remembered as the program, so approving it approves any code it is
-  given. The network goes with the tool: `aws ssm` approved with network access keeps
+  given. The exception is a script the model cannot have written: an existing file
+  named by an absolute or `~/` path that lies outside the launch directory and any
+  `--add-dir` (a skill's own script, for one). `bash ~/.claude/skills/x/status.sh --all`
+  is remembered as `bash` with that script, with any arguments, and does not cover
+  another `bash` command; `[bash ...]` is still offered as the wider choice. A relative
+  path, a script inside the launch directory and an option before the script
+  (`bash -x ...`) stay with the program. A folder you opened for writing during the
+  session is not taken into account here. The network goes with the tool: `aws ssm` approved with network access keeps
   it, a tool approved without it asks again when it wants it, and a command that asks
   for a path not opened up yet is always shown.
   Commands that change or run whatever you point them at (`rm`, `mv`, `chmod`, `env`,
@@ -160,8 +208,20 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
   second command in the same line (`... ; make deploy`, `... && rm -r x`, `$(...)`),
   which needs its own approval. When a command runs several tools that are not approved
   yet, the options are for the first of them and the others are remembered as program
-  and subcommand; the label names them. A prompt that comes although you answered
-  "don't ask again" before says why on its `Reason:` line: which tools are not approved
+  and subcommand; the label names them. The answer word of every option is coloured: `Yes` green, `No` red.
+  The prompt has a `New:` line for each
+  tool that is not approved yet, as program and subcommands, marked word by word: a
+  word that is part of something you approved in this directory is dimmed, wherever it
+  stands, and a word that is not is green. With `aws --profile dev ec2` approved,
+  `aws sts get-caller-identity --profile dev` shows `aws --profile dev` dimmed and
+  `sts get-caller-identity` green; the same `ec2` command under `--profile prod` shows
+  only `prod` and the operation in green. A command that is remembered word for word
+  (`ssh`, `rm`, ...) gets the same line for the whole command, compared with the
+  approved command it shares the most words with: with
+  `ssh -o BatchMode=yes bastion-a 'uptime'` approved, the same line for `bastion-b`
+  shows only `bastion-b` in green. A prompt that
+  comes although you answered
+  "don't ask again" before also says why on its `Reason:` line: which tools are not approved
   yet, that the command is only remembered word for word, or that it wants a new path. There is also
   "No, and don't ask again", which refuses the same command in the same directory for the
   rest of the session without asking. `/approvals` lists everything remembered for the

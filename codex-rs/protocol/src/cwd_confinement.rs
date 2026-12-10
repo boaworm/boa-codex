@@ -351,6 +351,62 @@ pub fn add_startup_grants(entries: Vec<FileSystemSandboxEntry>) {
     }
 }
 
+/// The folder a "grant the whole folder" answer opens when a command asked for `path`:
+/// the directory `path` is in. `None` when `path` is a directory itself, and when the
+/// folder would be too wide to hand out on one answer: the home directory or anything
+/// above it, or a folder directly below the root (`/tmp`, `/usr`).
+pub fn folder_grant(path: &AbsolutePathBuf) -> Option<AbsolutePathBuf> {
+    folder_grant_with_home(path, std::env::var_os("HOME").map(std::path::PathBuf::from))
+}
+
+fn folder_grant_with_home(
+    path: &AbsolutePathBuf,
+    home: Option<std::path::PathBuf>,
+) -> Option<AbsolutePathBuf> {
+    if path.as_path().is_dir() {
+        return None;
+    }
+    let folder = path.as_path().parent()?;
+    let depth = folder
+        .components()
+        .filter(|component| matches!(component, std::path::Component::Normal(_)))
+        .count();
+    if depth < 2 || home.is_some_and(|home| home.starts_with(folder)) {
+        return None;
+    }
+    AbsolutePathBuf::from_absolute_path(folder).ok()
+}
+
+/// `permissions` with every path replaced by its [`folder_grant`]: what the user grants by
+/// answering "the whole folder" to a request for these paths. `None` unless every entry
+/// is a plain read or write of a path that has such a folder, so that the answer always
+/// means the same thing for all of what was asked.
+pub fn folder_grants(permissions: &FileSystemPermissions) -> Option<FileSystemPermissions> {
+    let mut reads = Vec::new();
+    let mut writes = Vec::new();
+    for entry in &permissions.entries {
+        let FileSystemPath::Path { path } = &entry.path else {
+            return None;
+        };
+        let folder = folder_grant(&path.to_abs_path().ok()?)?;
+        let list = match entry.access {
+            FileSystemAccessMode::Read => &mut reads,
+            FileSystemAccessMode::Write => &mut writes,
+            FileSystemAccessMode::Deny => return None,
+        };
+        if !list.contains(&folder) {
+            list.push(folder);
+        }
+    }
+    if reads.is_empty() && writes.is_empty() {
+        return None;
+    }
+    Some(FileSystemPermissions::from_read_write_roots(
+        (!reads.is_empty()).then_some(reads),
+        (!writes.is_empty()).then_some(writes),
+    ))
+}
+
 /// A read-only grant for `path`.
 pub fn read_grant(path: AbsolutePathBuf) -> FileSystemSandboxEntry {
     read(path)
@@ -443,7 +499,8 @@ pub struct CwdConfinement {
     roots: Vec<AbsolutePathBuf>,
     /// Codex's own files that sandboxed commands must be able to read.
     runtime_read_roots: Vec<AbsolutePathBuf>,
-    /// Git's own configuration files that hold no secret, see `git_config_scan`.
+    /// Git's own configuration files that hold no secret, see `git_config_scan`, and the
+    /// AWS CLI's configuration file, see `aws_config_scan`.
     git_config_read_roots: Vec<AbsolutePathBuf>,
     allow_outside_reads: bool,
 }
@@ -465,8 +522,9 @@ impl CwdConfinement {
         })
     }
 
-    /// Makes git's configuration files readable. `files` come from
-    /// [`crate::git_config_scan::git_config_read_roots`], computed once at startup.
+    /// Makes configuration files readable. `files` come from
+    /// [`crate::git_config_scan::git_config_read_roots`] and
+    /// [`crate::aws_config_scan::aws_config_read_root`], computed once at startup.
     pub fn with_git_config_read_roots(mut self, files: Vec<AbsolutePathBuf>) -> Self {
         self.git_config_read_roots = files;
         self

@@ -860,3 +860,57 @@ fn symlinked_git_dir_is_not_followed() {
 
     assert_eq!(find_git_repository(&base.join("work")), None);
 }
+
+#[test]
+fn the_whole_folder_is_the_directory_a_requested_file_is_in() {
+    let home = tempfile::tempdir().expect("home");
+    let home_path = home.path().canonicalize().expect("canonical home");
+    let cache = home_path.join(".aws").join("cli").join("cache");
+    std::fs::create_dir_all(&cache).expect("cache dir");
+    let abs = |path: std::path::PathBuf| AbsolutePathBuf::from_absolute_path(path).expect("absolute");
+    let folder = |path: std::path::PathBuf| {
+        folder_grant_with_home(&abs(path), Some(home_path.clone()))
+            .map(|folder| folder.as_path().to_path_buf())
+    };
+
+    // A file, existing or not: the directory it is in.
+    assert_eq!(folder(cache.join("b8f8.json")), Some(cache.clone()));
+    // A directory is what it is; there is no wider answer for it.
+    assert_eq!(folder(cache.clone()), None);
+    // Never the home directory or anything above it.
+    assert_eq!(folder(home_path.join(".netrc")), None);
+    assert_eq!(folder(home_path.clone()), None);
+    // Never a folder directly below the root.
+    assert_eq!(
+        folder_grant_with_home(&abs(std::path::PathBuf::from("/etc/hosts")), /*home*/ None),
+        None
+    );
+}
+
+#[test]
+fn folder_grants_widen_every_entry_or_none() {
+    let dir = tempfile::tempdir().expect("dir");
+    let root = dir.path().canonicalize().expect("canonical");
+    std::fs::create_dir_all(root.join("a/cache")).expect("dirs");
+    let abs = |path: std::path::PathBuf| AbsolutePathBuf::from_absolute_path(path).expect("absolute");
+    let files = FileSystemPermissions::from_read_write_roots(
+        Some(vec![abs(root.join("a/cache/one.json"))]),
+        Some(vec![
+            abs(root.join("a/cache/two.json")),
+            abs(root.join("a/cache/three.json")),
+        ]),
+    );
+    assert_eq!(
+        folder_grants(&files),
+        Some(FileSystemPermissions::from_read_write_roots(
+            Some(vec![abs(root.join("a/cache"))]),
+            Some(vec![abs(root.join("a/cache"))]),
+        ))
+    );
+    // One entry that is a directory: no folder answer for the request as a whole.
+    let mixed = FileSystemPermissions::from_read_write_roots(
+        Some(vec![abs(root.join("a/cache/one.json")), abs(root.join("a/cache"))]),
+        /*write*/ None,
+    );
+    assert_eq!(folder_grants(&mixed), None);
+}

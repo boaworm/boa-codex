@@ -905,7 +905,11 @@ fn the_prompt_says_which_tools_are_not_approved_yet() {
     let all: Vec<&ApprovalCacheKey> = keys.iter().collect();
     assert_eq!(
         why_asked(&all, /*exact*/ false, /*network*/ false, /*new_paths*/ true),
-        Some("Asked because not approved for the session yet: python3, aws ssm.".into())
+        Some(
+            "Asked because it wants a path that is not opened up yet; also not approved for \
+             the session yet: python3, aws ssm."
+                .into()
+        )
     );
     assert_eq!(
         why_asked(&all, /*exact*/ true, /*network*/ true, /*new_paths*/ false),
@@ -952,24 +956,31 @@ fn a_chosen_prefix_decides_how_much_is_remembered() {
     );
     let other_profile =
         with_network("aws ssm get-command-invocation --profile prod --region us-west-2");
+    let no_profile = with_network("aws ssm get-command-invocation --region us-west-2");
     let other_subcommand = with_network("aws ssm send-command --profile dev");
-    let other_service = with_network("aws s3 ls");
+    let other_service = with_network("aws s3 ls --profile dev");
 
-    // The whole program.
-    let answer = prefixes(&["aws"]);
-    for asked in [&other_id, &other_profile, &other_subcommand, &other_service] {
+    // Everything in one account. The profile may stand anywhere in the command.
+    let answer = prefixes(&["aws --profile dev"]);
+    for asked in [&other_id, &other_subcommand, &other_service] {
         assert!(covered_by_answer(&approved, &answer, asked));
     }
-    // One subcommand.
-    let answer = prefixes(&["aws ssm get-command-invocation"]);
+    // Another account, or none named, is never covered by it.
+    assert!(!covered_by_answer(&approved, &answer, &other_profile));
+    assert!(!covered_by_answer(&approved, &answer, &no_profile));
+    // `aws` alone would cover every account: it is not accepted as a prefix, and the
+    // command falls back to its default scope.
+    let answer = prefixes(&["aws"]);
     assert!(covered_by_answer(&approved, &answer, &other_id));
-    assert!(covered_by_answer(&approved, &answer, &other_profile));
-    assert!(!covered_by_answer(&approved, &answer, &other_subcommand));
+    assert!(covered_by_answer(&approved, &answer, &other_subcommand));
     assert!(!covered_by_answer(&approved, &answer, &other_service));
-    // One subcommand for one profile.
-    let answer = prefixes(&["aws ssm get-command-invocation --profile dev"]);
+    assert!(!covered_by_answer(&approved, &answer, &other_profile));
+    // One subcommand in one account.
+    let answer = prefixes(&["aws --profile dev ssm get-command-invocation"]);
     assert!(covered_by_answer(&approved, &answer, &other_id));
     assert!(!covered_by_answer(&approved, &answer, &other_profile));
+    assert!(!covered_by_answer(&approved, &answer, &other_subcommand));
+    assert!(!covered_by_answer(&approved, &answer, &other_service));
     // Whatever follows the approved words is free, but another command is not: each
     // one in a script needs its own approval.
     assert!(!covered_by_answer(
@@ -1035,4 +1046,31 @@ fn no_prefixes_remembers_the_exact_command_only() {
         /*additional_permissions*/ None,
     );
     assert!(!covered_by_answer(&short, &answer, &approved));
+}
+
+#[test]
+fn harmless_words_need_no_approval_of_their_own() {
+    let network = || exec_key_network(/*network*/ true);
+    let approved = exec_action(
+        "aws ssm list-commands",
+        SandboxPermissions::WithAdditionalPermissions,
+        network(),
+    );
+    // Lookups, filters and a wrapper around the approved tool.
+    assert!(covered_by(
+        &approved,
+        &exec_action(
+            "AWS_X=1 timeout 90 aws ssm start-session --target i-1 2>&1 | head -20; echo x; \
+             which session-manager-plugin aws; ls -la ~/AWS/SSM | head",
+            SandboxPermissions::WithAdditionalPermissions,
+            network(),
+        )
+    ));
+    // A command made of harmless words only has nothing to approve.
+    let harmless = exec_action(
+        "ls -la ~/.ssh/ 2>&1 | head -20; echo x; cat ~/.ssh/config",
+        SandboxPermissions::WithAdditionalPermissions,
+        /*additional_permissions*/ None,
+    );
+    assert_eq!(harmless.cache_probe_groups(), Vec::<Vec<ApprovalCacheKey>>::new());
 }

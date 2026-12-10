@@ -148,7 +148,7 @@ pub(crate) fn tools_to_approve(
     let uses = codex_shell_command::session_scope::session_tool_uses(command)?;
     let ledger = ledger();
     let covered = |tool_use: &codex_shell_command::session_scope::ToolUse| {
-        (1..=tool_use.words.len()).any(|length| {
+        (tool_use.min_len..=tool_use.words.len()).any(|length| {
             let subject = Subject::Command {
                 scope: tool_use.words[..length].join(" "),
                 cwd: cwd.to_string(),
@@ -166,6 +166,43 @@ pub(crate) fn tools_to_approve(
         .cloned()
         .collect();
     Some(if pending.is_empty() { uses } else { pending })
+}
+
+/// Which of `words` are already part of something approved in this directory: one flag
+/// per word. The approval that shares the most words with `words` is the one compared
+/// with, and it has to be for the same program (the same first word). Words are matched
+/// wherever they stand, so an option that moved is still known: with
+/// `aws --profile dev ssm` approved, `aws ssm other --profile dev` has only `other` new.
+/// All false when nothing approved here is for that program.
+pub(crate) fn known_words(thread_id: ThreadId, cwd: &str, words: &[String]) -> Vec<bool> {
+    let unknown = vec![false; words.len()];
+    let Some(program) = words.first() else {
+        return unknown;
+    };
+    ledger()
+        .iter()
+        .filter(|entry| entry.thread_id == thread_id && entry.verdict == Verdict::Approved)
+        .filter_map(|entry| match &entry.subject {
+            Subject::Command { scope, cwd: dir } if dir == cwd => Some(scope),
+            _ => None,
+        })
+        .filter_map(|scope| {
+            let mut approved: Vec<&str> = scope.split(' ').collect();
+            if approved.first() != Some(&program.as_str()) {
+                return None;
+            }
+            // Each approved word accounts for one word of the command.
+            let flags: Vec<bool> = words
+                .iter()
+                .map(|word| {
+                    let found = approved.iter().position(|approved| approved == word);
+                    found.map(|index| approved.swap_remove(index)).is_some()
+                })
+                .collect();
+            Some(flags)
+        })
+        .max_by_key(|flags| flags.iter().filter(|known| **known).count())
+        .unwrap_or(unknown)
 }
 
 /// What the user decided for this command in this directory, if anything.

@@ -12916,3 +12916,40 @@ impl TurnContext {
         )
     }
 }
+
+/// boa-codex: the "whole folder" answer is recognised by its paths, not by its wire form.
+#[test]
+fn a_folder_answer_is_compared_by_paths() {
+    use codex_protocol::models::FileSystemPermissions;
+
+    let abs = |path: &str| {
+        AbsolutePathBuf::from_absolute_path(std::path::PathBuf::from(path)).expect("absolute")
+    };
+    let cache = FileSystemPermissions::from_read_write_roots(
+        Some(vec![abs("/home/me/.aws/sso/cache")]),
+        Some(vec![abs("/home/me/.aws/cli/cache")]),
+    );
+    // Order and repeats do not matter.
+    let reordered = FileSystemPermissions::from_read_write_roots(
+        Some(vec![abs("/home/me/.aws/sso/cache"), abs("/home/me/.aws/sso/cache")]),
+        Some(vec![abs("/home/me/.aws/cli/cache")]),
+    );
+    assert!(super::same_plain_paths(&cache, &reordered));
+    // Another folder, more folders, or the same folder with more access do.
+    for other in [
+        FileSystemPermissions::from_read_write_roots(
+            Some(vec![abs("/home/me/.aws/sso/cache")]),
+            Some(vec![abs("/home/me/.aws")]),
+        ),
+        FileSystemPermissions::from_read_write_roots(
+            Some(vec![abs("/home/me/.aws/sso/cache"), abs("/home/me/.ssh")]),
+            Some(vec![abs("/home/me/.aws/cli/cache")]),
+        ),
+        FileSystemPermissions::from_read_write_roots(
+            /*read*/ None,
+            Some(vec![abs("/home/me/.aws/sso/cache"), abs("/home/me/.aws/cli/cache")]),
+        ),
+    ] {
+        assert!(!super::same_plain_paths(&cache, &other), "{other:?}");
+    }
+}

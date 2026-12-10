@@ -312,8 +312,16 @@ impl ApprovalOverlay {
                     title,
                 )
             }
-            ApprovalRequest::Permissions(_) => (
-                permissions_options(approval_keymap),
+            ApprovalRequest::Permissions(request) => (
+                permissions_options(
+                    approval_keymap,
+                    request
+                        .permissions
+                        .file_system
+                        .as_ref()
+                        .and_then(codex_protocol::cwd_confinement::folder_grants)
+                        .as_ref(),
+                ),
                 "Would you like to grant these permissions?".to_string(),
             ),
             ApprovalRequest::ApplyPatch(_) => (
@@ -342,8 +350,21 @@ impl ApprovalOverlay {
 
         let items = options
             .iter()
-            .map(|opt| SelectionItem {
-                name: opt.label.clone(),
+            .map(|opt| {
+                // boa-codex: the answer word in colour, so yes and no are told apart
+                // at a glance: green for what runs the request, red for what refuses it.
+                let (name_prefix_spans, name) = match opt.label.strip_prefix("Yes") {
+                    Some(rest) => (vec!["Yes".green().bold()], rest.to_string()),
+                    None => match opt.label.strip_prefix("No") {
+                        Some(rest) => (vec!["No".red().bold()], rest.to_string()),
+                        None => (Vec::new(), opt.label.clone()),
+                    },
+                };
+                (opt, name_prefix_spans, name)
+            })
+            .map(|(opt, name_prefix_spans, name)| SelectionItem {
+                name,
+                name_prefix_spans,
                 display_shortcut: approval_keymap.hint_for_bindings(&opt.shortcuts),
                 dismiss_on_select: false,
                 ..Default::default()
@@ -504,9 +525,20 @@ impl ApprovalOverlay {
             PermissionsDecision::GrantForTurn
             | PermissionsDecision::GrantForTurnWithStrictAutoReview
             | PermissionsDecision::GrantForSession => permissions.clone(),
+            // What the core accepts for this answer: the folders, and nothing else.
+            PermissionsDecision::GrantFoldersForSession => RequestPermissionProfile {
+                network: None,
+                file_system: permissions
+                    .file_system
+                    .as_ref()
+                    .and_then(codex_protocol::cwd_confinement::folder_grants),
+            },
             PermissionsDecision::Deny => Default::default(),
         };
-        let scope = if matches!(decision, PermissionsDecision::GrantForSession) {
+        let scope = if matches!(
+            decision,
+            PermissionsDecision::GrantForSession | PermissionsDecision::GrantFoldersForSession
+        ) {
             PermissionGrantScope::Session
         } else {
             PermissionGrantScope::Turn
@@ -799,6 +831,88 @@ fn network_approval_command_target(command: &[String]) -> Option<&str> {
     }
 }
 
+/// boa-codex: one `New:` line per tool of `command` that is not approved yet, as program
+/// and subcommands. The words an approval in this directory already has are dimmed,
+/// wherever they stand, and the others are green: with `aws ec2` approved, `aws sts`
+/// shows a dim `aws` and a green `sts`. Nothing for harmless words.
+fn new_tool_lines(thread_id: ThreadId, command: &[String], cwd: &str) -> Vec<Line<'static>> {
+    let Some(uses) = approval_ledger::tools_to_approve(thread_id, command, cwd) else {
+        return new_exact_command_line(thread_id, command, cwd)
+            .into_iter()
+            .collect();
+    };
+    uses.iter()
+        .filter(|tool_use| !tool_use.harmless)
+        .filter_map(|tool_use| {
+            // The program, its account and its subcommands: the deepest prefix without
+            // another option.
+            let shown = tool_use
+                .ladder()
+                .into_iter()
+                .filter(|prefix| {
+                    prefix
+                        .iter()
+                        .skip(tool_use.fixed_len)
+                        .all(|word| !word.starts_with('-'))
+                })
+                .next_back()?;
+            let known = approval_ledger::known_words(thread_id, cwd, &shown);
+            if known.iter().all(|known| *known) {
+                return None;
+            }
+            Some(new_line(&shown, &known))
+        })
+        .collect()
+}
+
+/// boa-codex: the same for a command that is remembered word for word (`ssh`, `rm`, ...):
+/// the whole command line, word by word, compared with the approved command it shares
+/// the most words with. With `ssh -o BatchMode=yes bastion-a 'uptime'` approved, the same
+/// line for `bastion-b` shows only `bastion-b` in green and the rest dimmed. Nothing when
+/// no approved command is for the same program (the command line below shows it all),
+/// and nothing for a command of several lines.
+fn new_exact_command_line(
+    thread_id: ThreadId,
+    command: &[String],
+    cwd: &str,
+) -> Option<Line<'static>> {
+    let text = strip_bash_lc_and_escape(command);
+    if text.contains('\n') {
+        return None;
+    }
+    let words: Vec<String> = text.split(' ').map(str::to_string).collect();
+    let known = approval_ledger::known_words(thread_id, cwd, &words);
+    // Nothing to compare with, or nothing that differs: the command line says it all.
+    if known.iter().all(|known| *known) || !known.iter().any(|known| *known) {
+        return None;
+    }
+    Some(new_line(&words, &known))
+}
+
+/// `New: ` and then `words`, the known ones dimmed and the new ones in green. Words of
+/// the same kind that follow each other share a span.
+fn new_line(words: &[String], known: &[bool]) -> Line<'static> {
+    let mut spans: Vec<Span<'static>> = vec!["New: ".into()];
+    let mut start = 0;
+    while start < words.len() {
+        let is_known = known[start];
+        let end = (start..words.len())
+            .find(|index| known[*index] != is_known)
+            .unwrap_or(words.len());
+        let mut text = words[start..end].join(" ");
+        if end < words.len() {
+            text.push(' ');
+        }
+        spans.push(if is_known {
+            text.dim()
+        } else {
+            text.green().bold()
+        });
+        start = end;
+    }
+    Line::from(spans)
+}
+
 fn build_header(request: &ApprovalRequest) -> Box<dyn Renderable> {
     match request {
         ApprovalRequest::Exec(request) => {
@@ -820,6 +934,18 @@ fn build_header(request: &ApprovalRequest) -> Box<dyn Renderable> {
             if let Some(reason) = &request.reason {
                 header.push(Line::from(vec!["Reason: ".into(), reason.clone().italic()]));
                 header.push(Line::from(""));
+            }
+            // boa-codex: which tools the prompt is about, with the part an earlier
+            // approval already shares dimmed and the part that is new in green.
+            if request.kind != CommandExecutionApprovalKind::WriteStdin
+                && request.network_approval_context.is_none()
+                && let Some(cwd) = request.cwd.as_deref()
+            {
+                let lines = new_tool_lines(request.thread_id, &request.command, cwd);
+                if !lines.is_empty() {
+                    header.extend(lines);
+                    header.push(Line::from(""));
+                }
             }
             if let Some(additional_permissions) = &request.additional_permissions {
                 // boa-codex: one line per permission, what is new first.
@@ -923,6 +1049,8 @@ enum PermissionsDecision {
     GrantForTurn,
     GrantForTurnWithStrictAutoReview,
     GrantForSession,
+    /// The folders the requested paths are in, for the session.
+    GrantFoldersForSession,
     Deny,
 }
 
@@ -976,6 +1104,10 @@ fn prefix_options(
         Some((thread_id, cwd)) => approval_ledger::tools_to_approve(thread_id, command, cwd),
         None => session_tool_uses(command),
     }?;
+    // Nothing to choose for builtins and filters: the prompt is about a path then.
+    if uses.iter().all(|tool_use| tool_use.harmless) {
+        return None;
+    }
     let (tool, others) = uses.split_first()?;
     let others: Vec<Vec<String>> = others.iter().map(|other| other.default_scope()).collect();
     let also = if others.is_empty() {
@@ -1054,9 +1186,7 @@ fn exec_options_for(
             // boa-codex: a command that can be split into tools gets one option per
             // depth it can be approved at, instead of the single session option.
             CommandExecutionApprovalDecision::AcceptForSession
-                if split_into_tools
-                    && network_approval_context.is_none()
-                    && (additional_permissions.is_none() || wants_network) =>
+                if split_into_tools && network_approval_context.is_none() =>
             {
                 prefix_options(command, wants_network, remembered, keymap)
             }
@@ -1366,7 +1496,12 @@ fn patch_options(keymap: &ApprovalKeymap) -> Vec<ApprovalOption> {
     ]
 }
 
-fn permissions_options(keymap: &ApprovalKeymap) -> Vec<ApprovalOption> {
+/// `folders` is what "the whole folder" would open for this request, see
+/// `cwd_confinement::folder_grants`; `None` when there is no such answer.
+fn permissions_options(
+    keymap: &ApprovalKeymap,
+    folders: Option<&codex_protocol::models::FileSystemPermissions>,
+) -> Vec<ApprovalOption> {
     let deny_shortcuts = keymap
         .deny
         .iter()
@@ -1414,6 +1549,44 @@ fn permissions_options(keymap: &ApprovalKeymap) -> Vec<ApprovalOption> {
             ) {
                 option.shortcuts.extend(keymap.approve.clone());
             }
+        }
+        // boa-codex: a program that writes a new file every time (a cache, a log
+        // folder) would ask about each one. The folder the files are in can be granted
+        // instead, right after the answer for the paths themselves.
+        if let Some(folders) = folders {
+            let names: Vec<String> = folders
+                .entries
+                .iter()
+                .filter_map(|entry| match &entry.path {
+                    codex_protocol::permissions::FileSystemPath::Path { path } => {
+                        Some(format!("{}/", path.to_abs_path().ok()?.as_path().display()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            let at = options
+                .iter()
+                .position(|option| {
+                    matches!(
+                        option.decision,
+                        ApprovalDecision::Permissions(PermissionsDecision::GrantForSession)
+                    )
+                })
+                .map_or(options.len(), |index| index + 1);
+            options.insert(
+                at,
+                ApprovalOption {
+                    label: format!(
+                        "Yes, grant the whole {} {} for this session",
+                        if names.len() == 1 { "folder" } else { "folders" },
+                        names.join(", ")
+                    ),
+                    decision: ApprovalDecision::Permissions(
+                        PermissionsDecision::GrantFoldersForSession,
+                    ),
+                    shortcuts: vec![key_hint::plain(KeyCode::Char('f'))],
+                },
+            );
         }
     }
     options
@@ -1647,7 +1820,14 @@ mod tests {
             let approval = params
                 .items
                 .iter()
-                .find(|item| item.name == "Yes, proceed")
+                // The answer word is a coloured prefix span; the name is what follows it.
+                .find(|item| {
+                    item.name == ", proceed"
+                        && item.name_prefix_spans.first().is_some_and(|span| {
+                            span.content == "Yes"
+                                && span.style.fg == Some(ratatui::style::Color::Green)
+                        })
+                })
                 .expect("approval selection");
 
             assert_eq!(approval.display_shortcut, Some(expected_shortcut));
@@ -2337,11 +2517,10 @@ mod tests {
             ),
             vec![
                 "this exact command with network access",
-                "[aws ...] with network access",
-                "[aws ssm ...] with network access (a)",
-                "[aws ssm get-command-invocation ...] with network access",
-                "[aws ssm get-command-invocation --profile henrik-sso-dev ...] with network access",
-                "[aws ssm get-command-invocation --profile henrik-sso-dev --region us-west-2 ...] with network access",
+                "[aws --profile henrik-sso-dev ...] with network access",
+                "[aws --profile henrik-sso-dev ssm ...] with network access (a)",
+                "[aws --profile henrik-sso-dev ssm get-command-invocation ...] with network access",
+                "[aws --profile henrik-sso-dev ssm get-command-invocation --region us-west-2 ...] with network access",
             ]
         );
         // The other tools of the command go along under their default scope.
@@ -2351,6 +2530,113 @@ mod tests {
                 "this exact command",
                 "[python3 ...] and [aws ssm, sed] (a)",
             ]
+        );
+    }
+
+    #[test]
+    fn the_new_part_of_a_tool_is_told_apart_from_what_is_approved() {
+        let thread_id = ThreadId::new();
+        let shell = |script: &str| vec!["bash".to_string(), "-lc".to_string(), script.to_string()];
+        let rendered = |script: &str| -> Vec<Vec<(String, bool, bool)>> {
+            new_tool_lines(thread_id, &shell(script), "/w")
+                .into_iter()
+                .map(|line| {
+                    line.spans
+                        .into_iter()
+                        .map(|span| {
+                            (
+                                span.content.to_string(),
+                                span.style.add_modifier.contains(ratatui::style::Modifier::DIM),
+                                span.style.fg == Some(ratatui::style::Color::Green),
+                            )
+                        })
+                        .collect()
+                })
+                .collect()
+        };
+        let new = |text: &str| (text.to_string(), false, true);
+        let known = |text: &str| (text.to_string(), true, false);
+        let label = ("New: ".to_string(), false, false);
+
+        // Nothing approved yet: all of it is new.
+        assert_eq!(
+            rendered("aws ec2 describe-instances --profile dev | head -3"),
+            vec![vec![label.clone(), new("aws --profile dev ec2 describe-instances")]]
+        );
+        for entry in approval_ledger::approved_entries(
+            thread_id,
+            &shell("aws ec2 describe-instances --profile dev"),
+            "/w",
+            /*prefixes*/ None,
+        ) {
+            approval_ledger::remember(entry);
+        }
+        // `aws ec2` is approved for `dev`: for `aws sts` the program and profile are known.
+        assert_eq!(
+            rendered("sleep 5; aws sts get-caller-identity --profile dev; python3 x.py"),
+            vec![
+                vec![
+                    label.clone(),
+                    known("aws --profile dev "),
+                    new("sts get-caller-identity")
+                ],
+                vec![label.clone(), new("python3")],
+            ]
+        );
+        // The same subcommand under another profile: the profile name is the new part,
+        // and so is the operation, which was not part of what was approved.
+        assert_eq!(
+            rendered("aws ec2 describe-instances --profile prod"),
+            vec![vec![
+                label,
+                known("aws --profile "),
+                new("prod "),
+                known("ec2 "),
+                new("describe-instances")
+            ]]
+        );
+        // A harmless-only command has no such line, and neither has a word-for-word one
+        // that starts like nothing approved.
+        assert_eq!(rendered("ls -la | head"), Vec::<Vec<(String, bool, bool)>>::new());
+        assert_eq!(rendered("rm -r tmp"), Vec::<Vec<(String, bool, bool)>>::new());
+
+        // A word-for-word command is compared with the ones approved before it.
+        let first = "ssh -o BatchMode=yes -o ConnectTimeout=15 bastion-oregon 'apt-get -s full-upgrade 2>/dev/null | tail -4'";
+        for entry in approval_ledger::approved_entries(
+            thread_id,
+            &shell(first),
+            "/w",
+            /*prefixes*/ None,
+        ) {
+            approval_ledger::remember(entry);
+        }
+        assert_eq!(
+            rendered("ssh -o BatchMode=yes -o ConnectTimeout=15 shalesim-prod-oregon-bastion 'apt-get -s full-upgrade 2>/dev/null | tail -4'"),
+            vec![vec![
+                ("New: ".to_string(), false, false),
+                known("ssh -o BatchMode=yes -o ConnectTimeout=15 "),
+                new("shalesim-prod-oregon-bastion "),
+                known("'apt-get -s full-upgrade 2>/dev/null | tail -4'"),
+            ]]
+        );
+        // An option that moved is still known.
+        assert_eq!(
+            rendered("ssh -o ConnectTimeout=15 shalesim-prod-oregon-bastion -o BatchMode=yes 'apt-get -s full-upgrade 2>/dev/null | tail -4'"),
+            vec![vec![
+                ("New: ".to_string(), false, false),
+                known("ssh -o ConnectTimeout=15 "),
+                new("shalesim-prod-oregon-bastion "),
+                known("-o BatchMode=yes 'apt-get -s full-upgrade 2>/dev/null | tail -4'"),
+            ]]
+        );
+        // The same host, another remote command: the host is known too.
+        assert_eq!(
+            rendered("ssh -o BatchMode=yes -o ConnectTimeout=15 bastion-oregon 'uptime'"),
+            vec![vec![
+                ("New: ".to_string(), false, false),
+                known("ssh -o BatchMode=yes -o ConnectTimeout=15 bastion-oregon "),
+                new("'uptime'"),
+            ]]
         );
     }
 
@@ -2381,10 +2667,9 @@ mod tests {
             prefixes,
             vec![
                 Vec::<String>::new(),
-                vec!["aws".to_string(), "sed".to_string()],
-                vec!["aws ssm".to_string(), "sed".to_string()],
-                vec!["aws ssm list-commands".to_string(), "sed".to_string()],
-                vec!["aws ssm list-commands --profile dev".to_string(), "sed".to_string()],
+                vec!["aws --profile dev".to_string(), "sed".to_string()],
+                vec!["aws --profile dev ssm".to_string(), "sed".to_string()],
+                vec!["aws --profile dev ssm list-commands".to_string(), "sed".to_string()],
             ]
         );
     }
@@ -2449,7 +2734,7 @@ mod tests {
     #[test]
     fn permissions_options_use_expected_labels() {
         let keymap = crate::keymap::RuntimeKeymap::defaults();
-        let labels: Vec<String> = permissions_options(&keymap.approval)
+        let labels: Vec<String> = permissions_options(&keymap.approval, /*folders*/ None)
             .into_iter()
             .map(|option| option.label)
             .collect();

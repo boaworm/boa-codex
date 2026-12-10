@@ -29,7 +29,7 @@ fn a_script_is_the_tools_it_runs() {
              | head -3"
         )
         .as_deref(),
-        Some("aws ssm")
+        Some("aws --profile p ssm")
     );
     assert_eq!(
         label("cargo build && cargo test | tee out.log").as_deref(),
@@ -123,7 +123,7 @@ fn what_cannot_be_read_for_certain_stays_exact() {
 #[test]
 fn plain_redirects_and_assignments_do_not_matter() {
     assert_eq!(
-        label("AWS_PROFILE=dev aws ec2 describe-instances > tmp/out.json 2>&1").as_deref(),
+        label("AWS_REGION=us-west-2 aws ec2 describe-instances > tmp/out.json 2>&1").as_deref(),
         Some("aws ec2")
     );
     assert_eq!(
@@ -147,11 +147,11 @@ fn a_tool_can_be_approved_at_several_depths() {
              --query 'StandardOutputContent' --output text 2>&1 | tee ~/AWS/tmp/out.txt"
         ),
         vec![
-            "aws",
-            "aws ssm",
-            "aws ssm get-command-invocation",
-            "aws ssm get-command-invocation --profile henrik-sso-dev",
-            "aws ssm get-command-invocation --profile henrik-sso-dev --region us-west-2",
+            "aws --profile henrik-sso-dev",
+            "aws --profile henrik-sso-dev ssm",
+            "aws --profile henrik-sso-dev ssm get-command-invocation",
+            "aws --profile henrik-sso-dev ssm get-command-invocation --region us-west-2",
+            "aws --profile henrik-sso-dev ssm get-command-invocation --region us-west-2 --command-id 2a9f",
         ]
     );
     assert_eq!(ladder("python3 tools/x.py --fast"), vec!["python3"]);
@@ -176,4 +176,189 @@ fn the_words_of_a_tool_stop_at_the_first_computed_one() {
     assert!(uses[0].starts_with(&["aws".to_string(), "ssm".to_string()]));
     assert!(!uses[0].starts_with(&["aws".to_string(), "s3".to_string()]));
     assert!(!uses[0].starts_with(&[]));
+}
+
+#[test]
+fn a_wrapper_is_the_command_it_runs() {
+    assert_eq!(
+        label("AWS_X=1 timeout 90 aws ssm start-session --target i-1 2>&1 | head -20").as_deref(),
+        Some("aws ssm")
+    );
+    assert_eq!(label("timeout -k 5 -s TERM 90 make test").as_deref(), Some("make test"));
+    assert_eq!(label("nohup nice -n 5 cargo build").as_deref(), Some("cargo build"));
+    assert_eq!(label("env FOO=1 BAR=2 make").as_deref(), Some("make"));
+    assert_eq!(label("time -p python3 x.py").as_deref(), Some("python3"));
+    assert_eq!(label("command ls -l && make").as_deref(), Some("make"));
+    // What a wrapper runs is judged as if it stood alone.
+    for script in [
+        "timeout 90 rm -r tmp",
+        "nohup curl https://example.com",
+        "env PATH=./bin make",
+        "env -i make",
+        "timeout $T make",
+        "timeout 90 $TOOL",
+        "command -v make",
+        "sudo make install",
+        "xargs make",
+    ] {
+        assert_eq!(session_tool_scopes(&shell(script)), None, "{script}");
+    }
+}
+
+#[test]
+fn lookups_and_filters_are_not_asked_about_next_to_a_tool() {
+    assert_eq!(
+        label("aws ssm describe-instance-information --output json 2>&1 | head -40; echo x; which session-manager-plugin aws 2>&1; ls -la ~/AWS/SSM | head -20").as_deref(),
+        Some("aws ssm")
+    );
+    let uses = session_tool_uses(&shell("ls -la ~/.ssh/ 2>&1 | head -20; echo x; cat ~/.ssh/config"))
+        .expect("tools");
+    assert!(uses.iter().all(|tool_use| tool_use.harmless), "{uses:?}");
+    let uses = session_tool_uses(&shell("cat a | make")).expect("tools");
+    assert!(uses.iter().all(|tool_use| !tool_use.harmless), "{uses:?}");
+}
+
+#[test]
+fn every_command_of_a_script_is_found_for_forbidding_rules() {
+    let found = |script: &str| -> Vec<String> {
+        commands_in_script(&shell(script))
+            .iter()
+            .map(|words| words.join(" "))
+            .collect()
+    };
+    assert_eq!(
+        found(
+            "AWS_EC2_METADATA_DISABLED=true aws ssm send-command --profile dev --instance-ids \
+             $ID --query 'Command.CommandId' 2>&1 | tail -3"
+        ),
+        vec![
+            "aws ssm send-command --instance-ids",
+            "aws ssm send-command --profile dev --instance-ids",
+            "tail -3",
+        ]
+    );
+    assert_eq!(
+        found("cd x && for i in a b; do out=$(timeout 90 aws ssm send-command --x $i); done; rm -r tmp"),
+        vec![
+            "cd x",
+            "aws ssm send-command --x",
+            "timeout 90 aws ssm send-command --x",
+            "rm -r tmp",
+        ]
+    );
+    assert_eq!(
+        commands_in_script(&["aws".to_string(), "ssm".to_string()]),
+        vec![vec!["aws".to_string(), "ssm".to_string()]]
+    );
+}
+
+#[test]
+fn the_aws_profile_is_part_of_what_is_approved() {
+    // Wherever the profile is given, it comes right after the program.
+    for script in [
+        "aws ssm start-session --profile dev --region us-west-2 --target i-1",
+        "aws ssm start-session --region us-west-2 --profile=dev --target i-1",
+        "AWS_PROFILE=dev aws ssm start-session --target i-1",
+        "AWS_DEFAULT_PROFILE=dev timeout 90 aws ssm start-session --target i-1",
+        "env AWS_PROFILE=dev aws ssm start-session",
+        // The option wins over the variable, as it does for the CLI.
+        "AWS_PROFILE=prod aws ssm start-session --profile dev",
+    ] {
+        assert_eq!(label(script).as_deref(), Some("aws --profile dev ssm"), "{script}");
+    }
+    assert_eq!(
+        label("aws ssm start-session --profile prod").as_deref(),
+        Some("aws --profile prod ssm")
+    );
+    // No profile is a scope of its own, and not one that covers the others.
+    assert_eq!(label("aws ssm start-session --target i-1").as_deref(), Some("aws ssm"));
+
+    let uses = |script: &str| session_tool_uses(&shell(script)).expect("tools").remove(0);
+    let words = |text: &str| -> Vec<String> { text.split(' ').map(str::to_string).collect() };
+    let dev = uses("aws ssm start-session --profile dev --target i-1");
+    let prod = uses("aws ssm start-session --profile prod --target i-1");
+    let none = uses("aws ssm start-session --target i-1");
+    assert!(dev.starts_with(&words("aws --profile dev")));
+    assert!(dev.starts_with(&words("aws --profile dev ssm")));
+    assert!(!prod.starts_with(&words("aws --profile dev")));
+    assert!(!none.starts_with(&words("aws --profile dev")));
+    assert!(!dev.starts_with(&words("aws ssm")));
+    // `aws` alone would cover every profile: it is not something to approve.
+    for tool_use in [&dev, &prod, &none] {
+        assert!(!tool_use.starts_with(&words("aws")));
+        assert!(tool_use.ladder().iter().all(|prefix| prefix.len() > 1));
+    }
+    assert_eq!(none.ladder()[0], words("aws ssm"));
+}
+
+#[test]
+fn an_account_that_cannot_be_read_keeps_the_command_exact() {
+    for script in [
+        "aws ssm start-session --profile $PROFILE",
+        "aws ssm start-session --profile dev --profile prod",
+        "AWS_PROFILE=$P aws ssm start-session",
+        "aws ssm start-session --profile",
+        // Set for what follows, or for a program that would use it unseen.
+        "export AWS_PROFILE=prod; aws ssm start-session",
+        "AWS_PROFILE=prod; aws ssm start-session",
+        "AWS_PROFILE=prod python3 tools/x.py",
+        "AWS_PROFILE=prod make deploy",
+        // Another account by other means.
+        "AWS_CONFIG_FILE=./cfg aws ssm start-session",
+        "AWS_ACCESS_KEY_ID=x AWS_SECRET_ACCESS_KEY=y aws s3 ls",
+    ] {
+        assert_eq!(session_tool_scopes(&shell(script)), None, "{script}");
+    }
+}
+
+#[test]
+fn a_script_outside_the_launch_directory_is_remembered_with_its_interpreter() {
+    let launch = tempfile::tempdir().expect("launch dir");
+    let skills = tempfile::tempdir().expect("skills dir");
+    let launch_root = launch.path().canonicalize().expect("canonical");
+    let skill = skills.path().canonicalize().expect("canonical").join("status.sh");
+    std::fs::write(&skill, "#!/bin/bash\n").expect("skill script");
+    let own = launch_root.join("mine.sh");
+    std::fs::write(&own, "#!/bin/bash\n").expect("own script");
+    let roots = vec![launch_root.clone()];
+    let outside = |script: &str| is_script_outside(script, &roots, Some(skills.path().to_path_buf()));
+
+    assert!(outside(skill.to_str().expect("utf8")));
+    assert!(outside("~/status.sh"));
+    // Inside the launch directory the model can write it.
+    assert!(!outside(own.to_str().expect("utf8")));
+    // Not a file that is there, not a path that says where it is, or one that climbs.
+    assert!(!outside(skills.path().join("missing.sh").to_str().expect("utf8")));
+    assert!(!outside(skills.path().to_str().expect("utf8")));
+    assert!(!outside("scripts/status.sh"));
+    assert!(!outside(&format!("{}/../status.sh", launch_root.display())));
+
+    let invocation = |script: &str, more: &[&str]| Invocation {
+        name: "bash".to_string(),
+        args: std::iter::once(script)
+            .chain(more.iter().copied())
+            .map(|word| Some(word.to_string()))
+            .collect(),
+        assignments: Vec::new(),
+    };
+    let skill_path = skill.to_str().expect("utf8");
+    assert_eq!(
+        invocation(skill_path, &["--packages", "--risk"]).scope_with(&outside),
+        Some(vec!["bash".to_string(), skill_path.to_string()])
+    );
+    // A script of the model's own, and an option in front, stay with the program.
+    assert_eq!(
+        invocation(own.to_str().expect("utf8"), &[]).scope_with(&outside),
+        Some(vec!["bash".to_string()])
+    );
+    assert_eq!(
+        invocation("-x", &[skill_path]).scope_with(&outside),
+        Some(vec!["bash".to_string()])
+    );
+}
+
+#[test]
+fn a_path_under_the_home_directory_is_read_as_written() {
+    let uses = session_tool_uses(&shell("make -f ~/proj/Makefile test")).expect("tools");
+    assert_eq!(uses[0].words.join(" "), "make -f ~/proj/Makefile test");
 }
