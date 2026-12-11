@@ -20,6 +20,8 @@ use std::fs;
 use std::fs::File;
 use std::fs::Metadata;
 use std::io;
+use std::io::Seek;
+use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -27,6 +29,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use crate::linux_run_main::synthetic_mount_registry_root;
+use crate::proxy_lifecycle::move_fd_above_stdio;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result;
 use codex_protocol::permissions::FileSystemPolicyProjection;
@@ -143,6 +146,11 @@ impl FileIdentity {
 pub(crate) enum SyntheticMountTargetKind {
     EmptyFile,
     EmptyDirectory,
+    /// boa-codex: a missing file that Codex creates itself with these contents before
+    /// bubblewrap runs, instead of letting bubblewrap create it empty. The host sees the file
+    /// while the sandbox runs, and for some names an empty one is not harmless: git stops on
+    /// an empty `.git/commondir`.
+    FileWithContents(&'static [u8]),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -159,6 +167,14 @@ impl SyntheticMountTarget {
         Self {
             path: path.to_path_buf(),
             kind: SyntheticMountTargetKind::EmptyFile,
+            pre_existing_path: None,
+        }
+    }
+
+    pub(crate) fn missing_with_contents(path: &Path, contents: &'static [u8]) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            kind: SyntheticMountTargetKind::FileWithContents(contents),
             pre_existing_path: None,
         }
     }
@@ -208,6 +224,11 @@ impl SyntheticMountTarget {
             }
             SyntheticMountTargetKind::EmptyDirectory => {
                 if !metadata.file_type().is_dir() {
+                    return false;
+                }
+            }
+            SyntheticMountTargetKind::FileWithContents(contents) => {
+                if !metadata.file_type().is_file() || metadata.len() != contents.len() as u64 {
                     return false;
                 }
             }
@@ -1109,6 +1130,38 @@ fn append_read_only_subpath_args(
     allowed_write_paths: &[PathBuf],
     daemon_directories: &BTreeSet<PathBuf>,
 ) -> Result<()> {
+    // boa-codex: `.git/commondir` names the folder git reads its configuration, hooks, refs
+    // and objects from, which is why the confinement holds it read-only like `config`. git
+    // stops with `failed to read <path>` on a `commondir` that is empty or unreadable, so the
+    // empty file that masks the other missing names would break every git command in the
+    // sandbox; `.` is read as the git directory itself, which is what a repository without a
+    // `commondir` means. Only where the file itself is the missing part: when a folder above it
+    // is missing, the mask for that folder is both simpler and stricter.
+    if subpath
+        .file_name()
+        .is_some_and(|name| name == GIT_COMMONDIR_NAME)
+        && subpath.parent().is_some_and(|parent| parent.is_dir())
+        && is_within_allowed_write_paths(subpath, allowed_write_paths)
+        && is_absent_or_empty_file(subpath)
+    {
+        append_bind_data_args(bwrap_args, subpath, GIT_COMMONDIR_SELF)?;
+        match subpath.symlink_metadata() {
+            Ok(metadata) if metadata.is_file() => {
+                bwrap_args
+                    .synthetic_mount_targets
+                    .push(SyntheticMountTarget::existing_empty_file(
+                        subpath, &metadata,
+                    ))
+            }
+            // The host sees the mount target while the sandbox runs: created with `.`, git
+            // outside the sandbox keeps working, where an empty one would stop it.
+            _ => bwrap_args.synthetic_mount_targets.push(
+                SyntheticMountTarget::missing_with_contents(subpath, GIT_COMMONDIR_SELF),
+            ),
+        }
+        return Ok(());
+    }
+
     if let Some(metadata) = transient_empty_metadata_path(subpath)
         && is_within_allowed_write_paths(subpath, allowed_write_paths)
     {
@@ -1152,6 +1205,36 @@ fn append_empty_file_bind_data_args(bwrap_args: &mut BwrapArgs, path: &Path) -> 
     bwrap_args.args.push("--ro-bind-data".to_string());
     bwrap_args.args.push(null_fd);
     bwrap_args.args.push(path_to_string(path));
+    Ok(())
+}
+
+/// `.git/commondir`, and the content that stands in for one that is missing or empty: the git
+/// directory itself. See [`append_read_only_subpath_args`].
+const GIT_COMMONDIR_NAME: &str = "commondir";
+const GIT_COMMONDIR_SELF: &[u8] = b".";
+
+/// Whether `path` is absent, or an empty regular file: what a protected name that is not there
+/// yet looks like, and what a concurrent sandbox run can leave behind.
+fn is_absent_or_empty_file(path: &Path) -> bool {
+    match path.symlink_metadata() {
+        Ok(metadata) => metadata.is_file() && metadata.len() == 0,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => true,
+        Err(_) => false,
+    }
+}
+
+/// Bind `contents` read-only onto `path`, from an anonymous in-memory file. Bubblewrap reads
+/// the descriptor and closes it, so it is kept for the duration of the launch.
+fn append_bind_data_args(bwrap_args: &mut BwrapArgs, path: &Path, contents: &[u8]) -> Result<()> {
+    let fd = rustix::fs::memfd_create("codex-bind-data", rustix::fs::MemfdFlags::CLOEXEC)
+        .map_err(io::Error::from)?;
+    let mut file = File::from(move_fd_above_stdio(fd)?);
+    file.write_all(contents)?;
+    file.rewind()?;
+    bwrap_args.args.push("--ro-bind-data".to_string());
+    bwrap_args.args.push(file.as_raw_fd().to_string());
+    bwrap_args.args.push(path_to_string(path));
+    bwrap_args.preserved_files.push(file);
     Ok(())
 }
 

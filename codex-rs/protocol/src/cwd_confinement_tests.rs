@@ -358,13 +358,17 @@ fn missing_git_config_and_hooks_cannot_be_created() {
         assert_eq!(at(".git/config.worktree"), (true, false));
         assert_eq!(at(".git/hooks"), (true, false));
         assert_eq!(at(".git/hooks/pre-commit"), (true, false));
+        // The two names that say which folder git reads `config` and `hooks` from.
+        assert_eq!(at(".git/commondir"), (true, false));
+        assert_eq!(at(".git/gitdir"), (true, false));
         // Applying it again changes nothing.
         assert_eq!(confinement.apply(&profile, None), profile);
     }
 }
 
 /// boa-codex: without a `.git` directory there is nothing to protect, and `git init` has
-/// to be able to create one. A `.git` file (linked worktree) has nothing below it.
+/// to be able to create one. A `.git` file (linked worktree, submodule) is the pointer to the
+/// git directory: read-only, and without the write entry that makes a `.git` directory usable.
 #[test]
 fn launch_directory_without_a_git_directory_gets_no_git_entries() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -373,7 +377,10 @@ fn launch_directory_without_a_git_directory_gets_no_git_entries() {
     std::fs::create_dir_all(base.join("linked")).expect("linked");
     std::fs::write(base.join("linked/.git"), "gitdir: /elsewhere\n").expect(".git file");
 
-    for name in ["plain", "linked"] {
+    for (name, access) in [
+        ("plain", FileSystemAccessMode::Write),
+        ("linked", FileSystemAccessMode::Read),
+    ] {
         let root = AbsolutePathBuf::from_absolute_path(base.join(name)).expect("absolute path");
         let confinement =
             CwdConfinement::new(vec![root.clone()], Vec::new(), false, false).expect("confined");
@@ -394,11 +401,142 @@ fn launch_directory_without_a_git_directory_gets_no_git_entries() {
             below_git,
             vec![FileSystemSandboxEntry::new(
                 root.join(".git").into(),
-                FileSystemAccessMode::Write
+                access
             )],
             "{name}"
         );
+        let at = |path: &str| access_in(&profile, &root, root.join(path).as_path());
+        assert_eq!(at(".git"), (true, access == FileSystemAccessMode::Write), "{name}");
+        assert_eq!(at("a.rs"), (true, true), "{name}");
+        // Applying it again changes nothing.
+        assert_eq!(confinement.apply(&profile, None), profile, "{name}");
     }
+}
+
+/// boa-codex: `.git/commondir` and `.git/gitdir` say which folder git reads its configuration
+/// and hooks from, so they are protected with `config` and `hooks`, existing or not: the
+/// reproduction plants `evil/config` plus `../evil` in `.git/commondir`, and git then runs what
+/// `evil` says without a prompt.
+#[test]
+fn git_dir_and_commondir_cannot_be_redirected() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().canonicalize().expect("canonical");
+    std::fs::create_dir_all(root.join(".git/objects/pack")).expect("objects");
+    std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").expect("HEAD");
+    std::fs::write(root.join(".git/commondir"), "../evil\n").expect("commondir");
+    let root = AbsolutePathBuf::from_absolute_path(root).expect("absolute path");
+    let confinement =
+        CwdConfinement::new(vec![root.clone()], Vec::new(), false, false).expect("confined");
+
+    let profile = confinement.apply(&PermissionProfile::workspace_write(), None);
+    let at = |path: &str| access_in(&profile, &root, root.join(path).as_path());
+    assert_eq!(at(".git/objects/pack/x.idx"), (true, true));
+    assert_eq!(at(".git/HEAD"), (true, true));
+    for name in ["commondir", "gitdir", "config", "config.worktree", "hooks"] {
+        assert_eq!(at(&format!(".git/{name}")), (true, false), "{name}");
+        assert_eq!(at(&format!(".git/{name}/sub")), (true, false), "{name}");
+    }
+    // The folder a `commondir` is pointed at is outside the protected set, so writing what it
+    // names still asks; the escape was that it did not have to.
+    assert_eq!(at("evil/config"), (true, true));
+}
+
+/// The git directories a repository names below its own `.git`: `worktrees/<name>` for a
+/// linked worktree and `modules/<name>` for a submodule. Their `config`, `hooks`, `commondir`
+/// and `gitdir` are read-only where they exist; a name that is not there yet is not protected,
+/// because masking it would keep `git worktree add` and `git submodule update --init` from
+/// creating the folder it goes in.
+#[test]
+fn nested_git_dirs_keep_their_config_and_hooks() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().canonicalize().expect("canonical");
+    make_git_dir(&root.join(".git"));
+    make_git_dir(&root.join(".git/modules/lib"));
+    let worktree_git = root.join(".git/worktrees/wt");
+    std::fs::create_dir_all(&worktree_git).expect("worktree git dir");
+    std::fs::write(worktree_git.join("HEAD"), "ref: refs/heads/wt\n").expect("HEAD");
+    std::fs::write(worktree_git.join("commondir"), "../..\n").expect("commondir");
+    std::fs::write(worktree_git.join("config.worktree"), "[core]\n").expect("config.worktree");
+    let root = AbsolutePathBuf::from_absolute_path(root).expect("absolute path");
+    let confinement =
+        CwdConfinement::new(vec![root.clone()], Vec::new(), false, false).expect("confined");
+
+    let profile = confinement.apply(&PermissionProfile::workspace_write(), None);
+    let at = |path: &str| access_in(&profile, &root, root.join(path).as_path());
+    assert_eq!(at(".git/modules/lib/config"), (true, false));
+    assert_eq!(at(".git/modules/lib/hooks/pre-commit"), (true, false));
+    assert_eq!(at(".git/modules/lib/HEAD"), (true, true));
+    assert_eq!(at(".git/worktrees/wt/commondir"), (true, false));
+    assert_eq!(at(".git/worktrees/wt/config.worktree"), (true, false));
+    // A folder git has not been told about yet stays creatable.
+    assert_eq!(at(".git/worktrees/new/HEAD"), (true, true));
+    assert_eq!(at(".git/modules/other/config"), (true, true));
+    // Applying it again changes nothing.
+    assert_eq!(confinement.apply(&profile, None), profile);
+}
+
+/// A `.git` pointer file names the git directory a folder is run against, so it is protected
+/// with the names inside a git directory: `gitdir: ./evilgit` would otherwise move `config`
+/// and `hooks` out of the protected set in one write. The pointer files found here are the ones
+/// the repository names: by the `gitdir` file of a linked worktree's git directory, and by
+/// `core.worktree` in a submodule's.
+#[test]
+fn worktree_and_submodule_pointer_files_are_read_only() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().canonicalize().expect("canonical");
+    make_git_dir(&root.join(".git"));
+    let module_git = root.join(".git/modules/lib");
+    make_git_dir(&module_git);
+    std::fs::create_dir_all(root.join("lib")).expect("submodule");
+    std::fs::write(
+        root.join("lib/.git"),
+        format!("gitdir: {}\n", module_git.display()),
+    )
+    .expect("submodule .git");
+    std::fs::write(module_git.join("gitdir"), format!("{}/lib/.git\n", root.display()))
+        .expect("module gitdir");
+    let worktree_git = root.join(".git/worktrees/wt");
+    std::fs::create_dir_all(&worktree_git).expect("worktree git dir");
+    std::fs::create_dir_all(root.join("wt")).expect("worktree");
+    std::fs::write(
+        root.join("wt/.git"),
+        format!("gitdir: {}\n", worktree_git.display()),
+    )
+    .expect("worktree .git");
+    std::fs::write(worktree_git.join("gitdir"), format!("{}/wt/.git\n", root.display()))
+        .expect("worktree gitdir");
+    // A submodule as git itself lays it out: no `gitdir` in its git directory, its folder named
+    // by `core.worktree` in that git directory's config, relative to the git directory.
+    let real_module_git = root.join(".git/modules/real");
+    make_git_dir(&real_module_git);
+    std::fs::write(
+        real_module_git.join("config"),
+        "[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = ../../../real\n",
+    )
+    .expect("submodule config");
+    std::fs::create_dir_all(root.join("real")).expect("real submodule");
+    std::fs::write(root.join("real/.git"), "gitdir: ../.git/modules/real\n")
+        .expect("real submodule .git");
+    // A pointer out of the launch directory is not this confinement's to protect, and one that
+    // is not a file at all is not protected either.
+    std::fs::create_dir_all(root.join(".git/modules/elsewhere")).expect("module");
+    std::fs::write(
+        root.join(".git/modules/elsewhere/gitdir"),
+        "/elsewhere/.git\n",
+    )
+    .expect("outside gitdir");
+    let root = AbsolutePathBuf::from_absolute_path(root).expect("absolute path");
+    let confinement =
+        CwdConfinement::new(vec![root.clone()], Vec::new(), false, false).expect("confined");
+
+    let profile = confinement.apply(&PermissionProfile::workspace_write(), None);
+    let at = |path: &str| access_in(&profile, &root, root.join(path).as_path());
+    assert_eq!(at("lib/.git"), (true, false));
+    assert_eq!(at("wt/.git"), (true, false));
+    assert_eq!(at("real/.git"), (true, false));
+    assert_eq!(at("lib/a.rs"), (true, true));
+    // Applying it again changes nothing.
+    assert_eq!(confinement.apply(&profile, None), profile);
 }
 
 #[test]
@@ -573,6 +711,14 @@ fn explicit_grant_on_git_config_wins() {
             ),
             read(
                 AbsolutePathBuf::from_absolute_path(repo.join(".git/hooks"))
+                    .expect("absolute path")
+            ),
+            read(
+                AbsolutePathBuf::from_absolute_path(repo.join(".git/commondir"))
+                    .expect("absolute path")
+            ),
+            read(
+                AbsolutePathBuf::from_absolute_path(repo.join(".git/gitdir"))
                     .expect("absolute path")
             ),
         ]

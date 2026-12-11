@@ -374,6 +374,32 @@ fn cleanup_synthetic_mount_targets_removes_only_empty_mount_targets() {
     assert!(!missing_file.exists());
 }
 
+/// boa-codex: a missing `.git/commondir` is created on the host as `.` (the git directory
+/// itself) before bubblewrap runs, so git outside the sandbox keeps working while it runs; an
+/// empty one would stop it. It is removed afterwards only if it still says what was written.
+#[test]
+fn file_with_contents_target_is_created_with_its_contents_and_removed_after() {
+    let temp_dir = tempfile::TempDir::new().expect("tempdir");
+    let created = temp_dir.path().join("commondir");
+    let changed = temp_dir.path().join("changed-commondir");
+
+    let registrations = register_synthetic_mount_targets(&[
+        crate::bwrap::SyntheticMountTarget::missing_with_contents(&created, b"."),
+        crate::bwrap::SyntheticMountTarget::missing_with_contents(&changed, b"."),
+    ]);
+    assert_eq!(std::fs::read(&created).expect("read created"), b".");
+    assert_eq!(std::fs::read(&changed).expect("read changed"), b".");
+    std::fs::write(&changed, "../other").expect("change file");
+
+    cleanup_synthetic_mount_targets(&registrations);
+
+    assert!(!created.exists());
+    assert_eq!(
+        std::fs::read_to_string(&changed).expect("read changed file"),
+        "../other"
+    );
+}
+
 #[test]
 fn synthetic_mount_registry_root_is_unique_to_effective_user() {
     let effective_uid = unsafe { libc::geteuid() };

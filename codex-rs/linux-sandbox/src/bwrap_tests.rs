@@ -545,6 +545,82 @@ fn missing_read_only_subpath_uses_empty_file_bind_data() {
     );
 }
 
+/// boa-codex: `.git/commondir` says which folder git reads its configuration and hooks from, so
+/// a missing one is masked like any other protected name — but git stops with `failed to read`
+/// on an empty or unreadable `commondir`, so its stand-in has to say "the git directory itself".
+/// `gitdir` keeps the plain empty file.
+#[test]
+fn missing_git_commondir_is_masked_as_the_git_dir_itself() {
+    let temp_dir = TempDir::new().expect("temp dir");
+    let repo = temp_dir.path().join("repo");
+    let git_dir = repo.join(".git");
+    std::fs::create_dir_all(&git_dir).expect("create .git");
+    let commondir = git_dir.join("commondir");
+    let gitdir = git_dir.join("gitdir");
+
+    let entry = |path: &Path, access: FileSystemAccessMode| FileSystemSandboxEntry {
+        path: AbsolutePathBuf::from_absolute_path(path)
+            .expect("absolute path")
+            .into(),
+        access,
+        missing_path_behavior: None,
+    };
+    let policy = FileSystemSandboxPolicy::restricted(vec![
+        entry(&repo, FileSystemAccessMode::Write),
+        entry(&git_dir, FileSystemAccessMode::Write),
+        entry(&commondir, FileSystemAccessMode::Read),
+        entry(&gitdir, FileSystemAccessMode::Read),
+    ]);
+
+    let args = create_filesystem_args(&policy, temp_dir.path(), BwrapOptions::default())
+        .expect("filesystem args");
+
+    assert_empty_file_bound_without_perms(&args.args, &commondir);
+    assert_empty_file_bound_without_perms(&args.args, &gitdir);
+    let targets = synthetic_mount_target_paths(&args);
+    assert!(targets.contains(&commondir), "{targets:#?}");
+    assert!(targets.contains(&gitdir), "{targets:#?}");
+    assert_eq!(bind_data_contents(&args, &commondir), Some(b".".to_vec()));
+    let commondir_target = args
+        .synthetic_mount_targets
+        .iter()
+        .find(|target| target.path() == commondir)
+        .expect("commondir target");
+    assert_eq!(
+        commondir_target.kind(),
+        crate::bwrap::SyntheticMountTargetKind::FileWithContents(b"."),
+        "the host side of the mask is created as `.`, so git outside the sandbox keeps working",
+    );
+    assert_eq!(bind_data_contents(&args, &gitdir), Some(Vec::new()));
+    assert_bind_data_uses_distinct_preserved_fds(&args);
+    assert!(
+        !commondir.exists() && !gitdir.exists(),
+        "the mask must not materialize the names in the user's repository",
+    );
+}
+
+/// The bytes a `--ro-bind-data` mount of `path` carries, read back from the descriptor kept for
+/// the launch.
+fn bind_data_contents(args: &BwrapArgs, path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let destination = path_to_string(path);
+    let fd = args
+        .args
+        .windows(3)
+        .find(|window| window[0] == "--ro-bind-data" && window[2] == destination)?[1]
+        .parse::<i32>()
+        .ok()?;
+    let file = args
+        .preserved_files
+        .iter()
+        .find(|file| file.as_raw_fd() == fd)?
+        .try_clone()
+        .ok()?;
+    let mut contents = Vec::new();
+    file.take(64).read_to_end(&mut contents).ok()?;
+    Some(contents)
+}
+
 #[test]
 fn transient_empty_preserved_file_uses_empty_file_bind_data() {
     let temp_dir = TempDir::new().expect("temp dir");

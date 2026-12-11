@@ -906,10 +906,18 @@ fn register_synthetic_mount_targets(
                                 target.path(),
                             )
                         }
+                        crate::bwrap::SyntheticMountTargetKind::FileWithContents(_) => {
+                            target.clone()
+                        }
                     }
                 } else {
                     target.clone()
                 };
+                if let crate::bwrap::SyntheticMountTargetKind::FileWithContents(contents) =
+                    target.kind()
+                {
+                    create_synthetic_file_with_contents(target.path(), contents);
+                }
                 let marker_file = marker_dir.join(std::process::id().to_string());
                 fs::write(&marker_file, synthetic_mount_marker_contents(&target)).unwrap_or_else(
                     |err| {
@@ -927,6 +935,28 @@ fn register_synthetic_mount_targets(
             })
             .collect()
     })
+}
+
+/// Create the host side of a [`crate::bwrap::SyntheticMountTargetKind::FileWithContents`]
+/// target before bubblewrap would create it empty. A file that is already there is left
+/// alone: a concurrent sandbox made it, or it is the user's own.
+fn create_synthetic_file_with_contents(path: &Path, contents: &[u8]) {
+    match OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(mut file) => {
+            use std::io::Write as _;
+            file.write_all(contents).unwrap_or_else(|err| {
+                panic!(
+                    "failed to write synthetic bubblewrap mount target {}: {err}",
+                    path.display()
+                )
+            });
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(err) => panic!(
+            "failed to create synthetic bubblewrap mount target {}: {err}",
+            path.display()
+        ),
+    }
 }
 
 fn synthetic_mount_marker_contents(target: &crate::bwrap::SyntheticMountTarget) -> &'static [u8] {
@@ -1053,6 +1083,19 @@ fn remove_synthetic_mount_target(target: &crate::bwrap::SyntheticMountTarget) {
                 path.display()
             ),
         },
+        crate::bwrap::SyntheticMountTargetKind::FileWithContents(contents) => {
+            // Only what this sandbox wrote: a file the user changed meanwhile stays.
+            if fs::read(path).is_ok_and(|current| current == contents) {
+                match fs::remove_file(path) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => panic!(
+                        "failed to remove synthetic bubblewrap mount target {}: {err}",
+                        path.display()
+                    ),
+                }
+            }
+        }
         crate::bwrap::SyntheticMountTargetKind::EmptyDirectory => match fs::remove_dir(path) {
             Ok(()) => {}
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}

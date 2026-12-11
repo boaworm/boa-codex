@@ -25,16 +25,26 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
   `[model_providers.<id>]` blocks in that file (see "Configure your endpoints").
 - **Asks before leaving the launch directory.** Model-driven commands, patches and
   image reads have full read and write access in the directory Codex was started in
-  (plus any `--add-dir`), including `.git`, so commands can commit. Two things inside
-  `.git` stay read-only, because git runs what they say: `.git/config` and `.git/hooks`.
-  A command that changes them (`git remote add`, `git config`, a branch that tracks a
-  remote) asks first. The same two stay read-only in a git directory you approve
-  elsewhere: a write approval for a `.git` folder (or a bare repository, or a folder
-  with a `.git` in it) does not cover its `config` and `hooks`, unless you approve
-  exactly that path. `config.worktree` is covered too, and all three are protected
-  whether or not they exist yet; the one exception is a launch directory with no `.git`
-  at all, where `git init` must still work. Repositories nested deeper in an approved
-  folder are not looked for.
+  (plus any `--add-dir`), including `.git`, so commands can commit. What git runs or takes
+  its paths from inside `.git` stays read-only: `config`, `config.worktree`, `hooks`, and
+  the two that say *which folder* git reads all of that from, `commondir` and `gitdir` (a
+  command that could write `../evil` into `.git/commondir` gets git to run what `evil/config`
+  says, in your own git, your IDE and Codex's, without a prompt). Changing one of them
+  (`git remote add`, `git config`, a branch that tracks a remote) asks first. The same names
+  stay read-only in a git directory you approve elsewhere: a write approval for a `.git`
+  folder (or a bare repository, or a folder with a `.git` in it) does not cover them, unless
+  you approve exactly that path. They are protected whether or not they exist yet; the one
+  exception is a launch directory with no `.git` at all, where `git init` must still work
+  (the protection then starts with the next time the permissions are worked out: `/clear`,
+  `/new`, a profile change, the next session). Where `.git` is a pointer file, a linked
+  worktree or a submodule, the file itself is read-only instead, so the folder cannot be
+  pointed at a git directory of a command's own; the same holds for the `.git` file of every
+  worktree and submodule below the launch directory that the repository names. And the names
+  are read-only in each `worktrees/<name>` and `modules/<name>` folder that already exists, so
+  a linked worktree's or submodule's own configuration is protected with the outer one. A
+  folder that is not there yet stays creatable, or `git worktree add` and
+  `git submodule update --init` would stop working, and a repository that the launch
+  repository does not name (an unrelated clone deeper in the tree) is not looked for.
   Confined commands run without a login shell, so `~/.profile` and the like are not read.
   Reading or writing anywhere else asks
   you, path by path; approving a directory covers what is below it. Approvals last
@@ -137,7 +147,8 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
   paths: yes (git may write the git directory, and commands may read the rest of the
   repository), git directory only, or no. The answer is a session approval, shown in
   `/approvals` and in later prompts as allowed earlier; `config` and `hooks` stay
-  read-only as above. A repository whose top folder holds your home is never offered for
+  read-only there as above, and so do `commondir`, `gitdir` and the pointer file itself.
+  A repository whose top folder holds your home is never offered for
   reading. `codex exec` and `codex app-server` never ask and grant nothing.
 - **The approval prompt shows what is new.** The permissions a command runs with are
   listed one per line under `Permissions:`, grouped into network, `read:`, `write:` and

@@ -105,10 +105,15 @@ const CODEX_HOME_SECRETS: &[&str] = &[
 /// approved `git fetch`, runs git here. Changing them asks, like any other protected path.
 ///
 /// boa-codex: `config.worktree` is read like `config` once `extensions.worktreeConfig` is
-/// set, so it is protected too. All three are protected whether or not they exist: a
-/// read-only entry on a missing path keeps a command from creating it (a repository
-/// without a `hooks` folder would otherwise get one planted).
-const GIT_READ_ONLY: &[&str] = &["config", "config.worktree", "hooks"];
+/// set, so it is protected too. `commondir` and `gitdir` are protected with them because
+/// they say *which folder* git reads its configuration, hooks, refs and objects from: a
+/// command that could write `.git/commondir` copies `objects`, `refs` and `HEAD` to
+/// `evil/`, writes a `[filter]` or a `core.hooksPath` into `evil/config`, and git then runs
+/// what `evil` says, unsandboxed, in Codex's own git as well as in the user's and the IDE's.
+/// All of them are protected whether or not they exist: a read-only entry on a missing path
+/// keeps a command from creating it (a repository without a `hooks` folder would otherwise
+/// get one planted).
+const GIT_READ_ONLY: &[&str] = &["config", "config.worktree", "hooks", "commondir", "gitdir"];
 
 /// Cargo's download caches that exist, for a command that was approved to use them.
 pub fn cargo_cache_write_roots() -> Vec<AbsolutePathBuf> {
@@ -132,17 +137,21 @@ fn existing_in_home(names: &[&str]) -> Vec<AbsolutePathBuf> {
         .collect()
 }
 
-/// Read-only entries for what git executes in the git directories that `grants` make
-/// writable: `config`, `config.worktree` and `hooks`, as inside the launch directory (see
-/// [`GIT_READ_ONLY`]).
+/// Read-only entries for what git executes or takes its paths from in the git directories
+/// that `grants` make writable: [`GIT_READ_ONLY`] in each of them, as inside the launch
+/// directory, plus the `.git` pointer files of the worktrees and submodules below a granted
+/// folder (see [`worktree_pointer_files`]).
 /// A write grant on a path outside the roots, such as the `.git` of a repository above the
 /// launch directory, would otherwise let a command plant a hook that runs unsandboxed the
 /// next time the user runs git there.
 ///
 /// A grant counts when it is a git directory itself (named `.git`, or holding `HEAD` and
-/// `objects`) or a folder with a `.git` directory in it. The names are protected whether
-/// or not they exist yet, and an explicit write grant on exactly one of them wins: the
-/// user approved changing it. Repositories nested deeper than `<grant>/.git` are out of
+/// `objects`), a folder with a `.git` directory in it, or a folder with a `.git` pointer file.
+/// The names of that git directory are protected whether
+/// or not they exist yet; the git directories nested below it (`worktrees/*`, `modules/**`)
+/// only where they exist, because their names are not known in advance. An explicit write
+/// grant on exactly one of the paths wins: the user approved changing it. Repositories that
+/// the granted git directory does not name (an unrelated clone deeper in the tree) are out of
 /// scope.
 pub fn git_read_only_entries(grants: &[FileSystemSandboxEntry]) -> Vec<FileSystemSandboxEntry> {
     let granted_path = |entry: &FileSystemSandboxEntry| match &entry.path {
@@ -154,15 +163,24 @@ pub fn git_read_only_entries(grants: &[FileSystemSandboxEntry]) -> Vec<FileSyste
     let write_grants: Vec<AbsolutePathBuf> = grants.iter().filter_map(granted_path).collect();
     let mut entries = Vec::new();
     for grant in &write_grants {
-        let git_dir = if looks_like_git_dir(grant.as_path()) {
-            grant.clone()
-        } else if grant.as_path().join(".git").is_dir() {
-            grant.join(".git")
+        let dot_git = grant.join(".git");
+        let paths = if looks_like_git_dir(grant.as_path()) {
+            git_dir_read_only_paths(grant.as_path(), /*existing_only*/ false)
+        } else if dot_git.as_path().is_dir() {
+            let mut paths =
+                git_dir_read_only_paths(dot_git.as_path(), /*existing_only*/ false);
+            paths.extend(worktree_pointer_files(grant.as_path(), dot_git.as_path()));
+            paths
+        } else if is_dot_git_file(dot_git.as_path()) {
+            // A pointer file says which git directory this folder is run against.
+            vec![dot_git.as_path().to_path_buf()]
         } else {
             continue;
         };
-        for name in GIT_READ_ONLY {
-            let path = git_dir.join(name);
+        for path in paths {
+            let Ok(path) = AbsolutePathBuf::from_absolute_path(path) else {
+                continue;
+            };
             // boa-codex: no `exists()` test, so that a missing one cannot be created.
             if write_grants.contains(&path) {
                 continue;
@@ -180,6 +198,188 @@ fn looks_like_git_dir(path: &Path) -> bool {
     path.is_dir()
         && (path.file_name().is_some_and(|name| name == ".git")
             || (path.join("HEAD").is_file() && path.join("objects").is_dir()))
+}
+
+/// Git directories inside `git_dir` whose names come from the repository rather than from a
+/// fixed list: `worktrees/<name>` for a linked worktree and `modules/<name>` for a submodule,
+/// including the worktrees and modules of those. Each is a git directory with its own
+/// `config`, `hooks`, `commondir` and `gitdir`. Symlinks are not followed.
+fn nested_git_dirs(git_dir: &Path) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    let mut folders = vec![git_dir.join("modules"), git_dir.join("worktrees")];
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path
+                .symlink_metadata()
+                .is_ok_and(|metadata| metadata.is_dir())
+            {
+                continue;
+            }
+            folders.push(path.join("modules"));
+            folders.push(path.join("worktrees"));
+            found.push(path);
+        }
+    }
+    found.sort();
+    found
+}
+
+/// What git executes or takes its paths from in the git directory `git_dir` and in the git
+/// directories nested below it, see [`GIT_READ_ONLY`] and [`nested_git_dirs`].
+///
+/// With `existing_only`, a name is protected only where it is already there. That is used for
+/// every git directory but the launch directory's own and the one a grant names: their names
+/// are not known in advance, and a read-only entry on a missing `modules` or `worktrees`
+/// folder would keep `git submodule update --init` and `git worktree add` from creating it.
+fn git_dir_read_only_paths(git_dir: &Path, existing_only: bool) -> Vec<std::path::PathBuf> {
+    let mut dirs = vec![(git_dir.to_path_buf(), existing_only)];
+    dirs.extend(
+        nested_git_dirs(git_dir)
+            .into_iter()
+            .map(|dir| (dir, /*existing_only*/ true)),
+    );
+    dirs.iter()
+        .flat_map(|(dir, existing_only)| {
+            let existing_only = *existing_only;
+            GIT_READ_ONLY
+                .iter()
+                .map(move |name| dir.join(name))
+                .filter(move |path| !existing_only || path.symlink_metadata().is_ok())
+        })
+        .collect()
+}
+
+/// A `.git` pointer file, as a linked worktree or a submodule has in its folder: a file named
+/// `.git` that is a regular file, not a directory and not a symlink.
+fn is_dot_git_file(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| name == ".git")
+        && path
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.is_file())
+}
+
+/// The `.git` pointer files of the worktrees and submodules of the repository whose folder is
+/// `top`, as named by the `gitdir` file of each git directory inside `git_dir`. git reads the
+/// git directory they name when it is run in that folder, so rewriting one moves that folder's
+/// `config` and `hooks` out of the protected set.
+///
+/// Only an existing regular file inside `top` is returned: the folder where a new worktree or
+/// submodule will go has to stay creatable, and a git directory outside the confinement's
+/// roots is not this confinement's to protect.
+fn worktree_pointer_files(top: &Path, git_dir: &Path) -> Vec<std::path::PathBuf> {
+    let mut paths = Vec::new();
+    for dir in std::iter::once(git_dir.to_path_buf()).chain(nested_git_dirs(git_dir)) {
+        // A linked worktree's git directory names its `.git` file in `gitdir`; a submodule's
+        // has no `gitdir` and names its working folder in `core.worktree` instead.
+        let target = linked_worktree_pointer(&dir).or_else(|| submodule_pointer(&dir));
+        let Some(target) = target else {
+            continue;
+        };
+        if !target.starts_with(top) || !is_dot_git_file(&target) {
+            continue;
+        }
+        paths.push(target);
+    }
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+/// A small file of git's, read as text; `None` when it is missing, not a regular file, or
+/// larger than any git writes.
+fn read_small_git_file(path: &Path, limit: u64) -> Option<String> {
+    let metadata = path.symlink_metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > limit {
+        return None;
+    }
+    std::fs::read_to_string(path).ok()
+}
+
+/// The `.git` file of the linked worktree whose git directory is `dir`, from its `gitdir`
+/// file. A git directory's `gitdir` holds the bare path; a worktree's `.git` holds it after a
+/// `gitdir:` prefix. Only an absolute path is followed: git writes the real one, and anything
+/// else is a repository that made it up.
+fn linked_worktree_pointer(dir: &Path) -> Option<std::path::PathBuf> {
+    let contents = read_small_git_file(&dir.join("gitdir"), 4096)?;
+    let first = contents.lines().next()?.trim();
+    let target = Path::new(first.strip_prefix("gitdir:").unwrap_or(first).trim());
+    target.is_absolute().then(|| target.to_path_buf())
+}
+
+/// The `.git` file of the submodule whose git directory is `dir`: git records the
+/// submodule's folder as `core.worktree` in that git directory's `config`, relative to the git
+/// directory (`worktree = ../../../sub`). Read line by line, not as full git config: a value
+/// that this does not understand only means one pointer file less is protected.
+fn submodule_pointer(dir: &Path) -> Option<std::path::PathBuf> {
+    let contents = read_small_git_file(&dir.join("config"), 64 * 1024)?;
+    let mut in_core = false;
+    for line in contents.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_core = line.eq_ignore_ascii_case("[core]");
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if !in_core || !key.trim().eq_ignore_ascii_case("worktree") {
+            continue;
+        }
+        let value = value.trim().trim_matches('"');
+        let worktree = if Path::new(value).is_absolute() {
+            std::path::PathBuf::from(value)
+        } else {
+            dir.join(value)
+        };
+        return Some(normalize_lexically(&worktree)?.join(".git"));
+    }
+    None
+}
+
+/// `path` with `.` and `..` resolved by text, without touching the file system (so without
+/// following symlinks); `None` when `..` would climb above the root.
+fn normalize_lexically(path: &Path) -> Option<std::path::PathBuf> {
+    use std::path::Component;
+    let mut out = std::path::PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    return None;
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    Some(out)
+}
+
+/// The read-only git paths of a writable launch directory `root`: what git executes in its own
+/// `.git`, whether or not it exists (so that a command cannot create what it may not change),
+/// the same names in every git directory nested below it, and the `.git` pointer files of its
+/// worktrees and submodules. Where `.git` is a pointer file the file itself is protected and
+/// there is nothing below it; where there is no `.git` at all nothing is added, so that
+/// `git init` still works.
+fn root_git_read_only_paths(root: &AbsolutePathBuf) -> Vec<AbsolutePathBuf> {
+    let dot_git = root.join(".git");
+    let paths = if dot_git.as_path().is_dir() {
+        let mut paths = git_dir_read_only_paths(dot_git.as_path(), /*existing_only*/ false);
+        paths.extend(worktree_pointer_files(root.as_path(), dot_git.as_path()));
+        paths
+    } else if is_dot_git_file(dot_git.as_path()) {
+        vec![dot_git.as_path().to_path_buf()]
+    } else {
+        Vec::new()
+    };
+    paths
+        .into_iter()
+        .filter_map(|path| AbsolutePathBuf::from_absolute_path(path).ok())
+        .collect()
 }
 
 /// A repository whose git directory lies outside the launch directory, so that git
@@ -658,7 +858,7 @@ impl CwdConfinement {
         // the confinement to its own result gives the same entries in the same order. A
         // session's profile is confined again when it is restored, and a restored profile
         // that differs from the saved one counts as a changed setting.
-        let root_access: Vec<(&AbsolutePathBuf, bool, bool)> = self
+        let root_access: Vec<(&AbsolutePathBuf, bool, bool, bool)> = self
             .roots
             .iter()
             .map(|root| {
@@ -666,21 +866,25 @@ impl CwdConfinement {
                     || policy.can_write_local_path_with_cwd(root.as_path(), root.as_path());
                 let readable = writable
                     || policy.can_read_local_path_with_cwd(root.as_path(), root.as_path());
-                (root, readable, writable)
+                // boa-codex: a `.git` that is a pointer file (linked worktree, submodule)
+                // says which git directory this folder is run against, so it gets a read-only
+                // entry instead of the write entry below, which would let a command point the
+                // folder at a git directory of its own. See [`root_git_read_only_paths`].
+                let git_pointer = is_dot_git_file(root.join(".git").as_path());
+                (root, readable, writable, git_pointer)
             })
             .collect();
         // What git executes in the `.git` of a writable root: read-only whether or not it
         // exists, so that a missing `hooks` or `config.worktree` cannot be created. Only in
         // a `.git` that is a directory: without one there is no repository to protect and
-        // `git init` must be able to create it, and below a `.git` file there is nothing.
+        // `git init` must be able to create it. A `.git` pointer file is protected as itself,
+        // and so is every git directory nested below a directory (`worktrees/*`,
+        // `modules/**`) and the pointer file of each of those worktrees and submodules.
         let git_read_only: Vec<FileSystemSandboxEntry> = root_access
             .iter()
-            .filter(|(root, _, writable)| *writable && root.join(".git").as_path().is_dir())
-            .flat_map(|(root, _, _)| {
-                GIT_READ_ONLY
-                    .iter()
-                    .map(|name| read(root.join(".git").join(name)))
-            })
+            .filter(|(_, _, writable, _)| *writable)
+            .flat_map(|(root, _, _, _)| root_git_read_only_paths(root))
+            .map(|path| read(path))
             .collect();
 
         // Keep every denial, and the grants and read-only carveouts that lie
@@ -702,7 +906,7 @@ impl CwdConfinement {
         }
 
         // The roots themselves get whatever the original policy gave them.
-        for (root, readable, writable) in &root_access {
+        for (root, readable, writable, _) in &root_access {
             let is_root_entry = |entry: &FileSystemSandboxEntry| {
                 matches!(&entry.path, FileSystemPath::Path { path }
                     if path.to_abs_path().is_ok_and(|path| path == **root))
@@ -727,8 +931,8 @@ impl CwdConfinement {
                 entries.push(FileSystemSandboxEntry::new((*root).clone().into(), access));
             }
         }
-        for (root, _, writable) in &root_access {
-            if *writable {
+        for (root, _, writable, git_pointer) in &root_access {
+            if *writable && !git_pointer {
                 // Without an explicit entry the sandbox protects `.git` itself.
                 entries.push(FileSystemSandboxEntry::new(
                     root.join(".git").into(),
