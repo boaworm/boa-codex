@@ -78,6 +78,41 @@ const EXEC_VARIABLES: &[&str] = &[
     "AWS_ACCESS_KEY_ID",
     "AWS_SECRET_ACCESS_KEY",
     "AWS_SESSION_TOKEN",
+    "AWS_ENDPOINT_URL",
+    "AWS_CA_BUNDLE",
+];
+
+/// The variables that choose the AWS account an `aws` command works in. A `NAME=value` in
+/// front of the command is read there; any *other* mention of one means the account cannot
+/// be read and the command is remembered word for word, because these names are also set
+/// without a `variable_assignment` node for the parser to see: `export "AWS_PROFILE=prod"`,
+/// `declare -x "AWS_PROFILE=prod"`, `read AWS_PROFILE`, `for AWS_PROFILE in prod`,
+/// `unset AWS_PROFILE`.
+const AWS_VARIABLES: &[&str] = &[
+    "AWS_PROFILE",
+    "AWS_DEFAULT_PROFILE",
+    "AWS_CONFIG_FILE",
+    "AWS_SHARED_CREDENTIALS_FILE",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AWS_ENDPOINT_URL",
+    "AWS_CA_BUNDLE",
+];
+
+/// Builtins whose arguments name the variables they write or clear, so that a plain
+/// argument word `AWS_PROFILE` says the account is set for what follows.
+const VARIABLE_BUILTINS: &[&str] = &[
+    "read",
+    "printf",
+    "declare",
+    "typeset",
+    "local",
+    "export",
+    "readonly",
+    "unset",
+    "mapfile",
+    "readarray",
 ];
 
 /// The names of [`EXEC_VARIABLES`] that a script can write by any construct, so that
@@ -176,6 +211,35 @@ impl ToolUse {
 
 /// How many options after the subcommand [`ToolUse::ladder`] offers, one step each.
 const MAX_OPTION_STEPS: usize = 2;
+
+/// How a word of an account program's arguments relates to its account option.
+#[derive(Debug, PartialEq, Eq)]
+enum AccountWord<'a> {
+    /// `--profile dev` (`Option(None)`, the value is the next word) or `--profile=dev`.
+    Option(Option<&'a str>),
+    /// A shortened `--profile`: `--prof dev`, `--pro=dev`. Whether the CLI takes it for the
+    /// profile, for another option that starts the same way (`--page-size`, a subcommand's
+    /// `--protocol`), or not at all was not established, so the account cannot be read:
+    /// read as the profile it could let an approval for that profile cover a command that
+    /// really runs under the inherited one.
+    Abbreviation,
+    /// Anything else.
+    Other,
+}
+
+fn account_option_word<'a>(word: &'a str, option: &str) -> AccountWord<'a> {
+    let (flag, value) = match word.split_once('=') {
+        Some((flag, value)) => (flag, Some(value)),
+        None => (word, None),
+    };
+    if flag == option {
+        AccountWord::Option(value)
+    } else if flag.len() > 2 && flag.starts_with("--") && option.starts_with(flag) {
+        AccountWord::Abbreviation
+    } else {
+        AccountWord::Other
+    }
+}
 
 /// The tools `command` runs that an approval has to cover, in the order they appear.
 /// `None` when the command can only be approved as the exact command line.
@@ -425,12 +489,19 @@ impl Invocation {
             .map(|(_, option, variables)| (*option, *variables))
     }
 
-    /// This command without its account option, and the account as `[--profile, dev]`:
-    /// from the option wherever it stands among the arguments, else from the variable in
-    /// front of the command, else empty. `None` when the account cannot be read (given
-    /// twice, or by a computed value), and for an account variable in front of another
-    /// program, which would run under that account unseen.
+    /// This command without its account option, and the account as `[--profile, dev]`: from
+    /// the option wherever it stands among the arguments, else from the variable in front of
+    /// the command, else from the environment core recorded at startup, else empty. `None`
+    /// when the account cannot be read (the option or the variable given twice, or by a
+    /// computed value), and for an account variable in front of another program, which would
+    /// run under that account unseen.
     fn account(&self) -> Option<(Invocation, Vec<String>)> {
+        self.account_in(codex_protocol::aws_env::inherited().profile.as_deref())
+    }
+
+    /// The same, with the inherited profile given by the caller instead of read from the
+    /// process: what [`crate::session_scope`] tests use.
+    fn account_in(&self, inherited: Option<&str>) -> Option<(Invocation, Vec<String>)> {
         let Some((option, variables)) = self.account_option() else {
             let names_an_account = self.assignments.iter().any(|(name, _)| {
                 ACCOUNT_OPTIONS
@@ -443,24 +514,19 @@ impl Invocation {
         let mut given: Vec<String> = Vec::new();
         let mut rest = self.args.iter();
         while let Some(arg) = rest.next() {
-            match arg.as_deref() {
-                Some(word) if word == option => given.push(rest.next()?.clone()?),
-                Some(word) if word.strip_prefix(option).is_some_and(|v| v.starts_with('=')) => {
-                    given.push(word[option.len() + 1..].to_string());
-                }
-                _ => args.push(arg.clone()),
+            let named = match arg.as_deref() {
+                Some(word) => account_option_word(word, option),
+                None => AccountWord::Other,
+            };
+            match named {
+                AccountWord::Option(Some(value)) => given.push(value.to_string()),
+                AccountWord::Option(None) => given.push(rest.next()?.clone()?),
+                AccountWord::Abbreviation => return None,
+                AccountWord::Other => args.push(arg.clone()),
             }
         }
         let account = match given.as_slice() {
-            [] => variables
-                .iter()
-                .find_map(|variable| {
-                    self.assignments
-                        .iter()
-                        .find(|(name, _)| name == variable)
-                        .map(|(_, value)| value.clone())
-                })
-                .map_or(Some(None), |value| value.map(Some))?,
+            [] => self.assigned_account(variables, inherited)?,
             [account] => Some(account.clone()),
             _ => return None,
         };
@@ -477,6 +543,35 @@ impl Invocation {
             },
             account,
         ))
+    }
+
+    /// The account of a command that names no `--profile`: the account variable in front of
+    /// it, else `inherited`, the profile of the environment the command runs in. `None` for
+    /// a computed value or for the same variable given twice, where which of the two the
+    /// program sees depends on how the wrapper in between applies them
+    /// (`AWS_PROFILE=dev env AWS_PROFILE=prod aws`).
+    fn assigned_account(
+        &self,
+        variables: &[&str],
+        inherited: Option<&str>,
+    ) -> Option<Option<String>> {
+        for variable in variables {
+            let assigned: Vec<&Option<String>> = self
+                .assignments
+                .iter()
+                .filter(|(name, _)| name == variable)
+                .map(|(_, value)| value)
+                .collect();
+            match assigned.as_slice() {
+                [] => continue,
+                // A value only known at run time: the account cannot be read.
+                [None] => return None,
+                [Some(value)] => return Some(Some(value.clone())),
+                _ => return None,
+            }
+        }
+        // Nothing in the command: the account is the one the shell it runs in already has.
+        Some(inherited.map(str::to_string))
     }
 
     fn scope(&self) -> Option<Vec<String>> {
@@ -617,6 +712,123 @@ fn names_an_exec_variable(script: &str) -> bool {
     })
 }
 
+/// The text a node was written as, or empty when it is not text.
+fn node_text(node: Node<'_>, script: &str) -> String {
+    node.utf8_text(script.as_bytes())
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// True when the script writes or clears one of the AWS account variables somewhere other
+/// than in front of a command, where [`Invocation::account`] reads it. Those forms have no
+/// `variable_assignment` node to check: `export "AWS_PROFILE=prod"` and
+/// `declare -x "AWS_PROFILE=prod"` are strings, `read AWS_PROFILE` and
+/// `for AWS_PROFILE in prod` name the variable in a plain word or a `variable_name`, and
+/// `unset AWS_PROFILE` takes it away. Each changes the account of an `aws` that follows, so
+/// such a script is remembered word for word.
+fn aws_account_is_written(root: Node<'_>, script: &str) -> bool {
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        let writes_one = match node.kind() {
+            "variable_name" => {
+                AWS_VARIABLES.contains(&node_text(node, script).as_str())
+                    && !is_read_or_assigned(node, script)
+            }
+            "command" => builtin_names_one(node, script),
+            // A quoted assignment, and a search pattern that cannot be told from one.
+            // In what a program is given (`env AWS_PROFILE=dev aws ...`) the account is read
+            // from the word itself, so it is not a write hidden in the script.
+            "word" | "string" | "string_content" | "raw_string" | "concatenation" => {
+                sets_one(node, script) && !a_program_is_given_it(node)
+            }
+            _ => false,
+        };
+        if writes_one {
+            return true;
+        }
+        let mut cursor = node.walk();
+        for child in node.named_children(&mut cursor) {
+            stack.push(child);
+        }
+    }
+    false
+}
+
+/// Whether a `variable_name` is one that is only read (`echo $AWS_PROFILE`) or the name of
+/// an assignment, which is judged where the assignment is read. `${AWS_PROFILE=x}` writes,
+/// so it counts as a write.
+fn is_read_or_assigned(name: Node<'_>, script: &str) -> bool {
+    let Some(parent) = name.parent() else {
+        return false;
+    };
+    match parent.kind() {
+        "simple_expansion" | "variable_assignment" => true,
+        "expansion" => !node_text(parent, script).contains('='),
+        _ => false,
+    }
+}
+
+/// True when the node is one of the words a program is given, where `NAME=value` belongs to
+/// that program (`env AWS_PROFILE=dev aws ...`) instead of being written for the rest of
+/// the script. A declaration (`export`, `declare`) and a loop are writes, not arguments.
+fn a_program_is_given_it(node: Node<'_>) -> bool {
+    let mut current = node.parent();
+    while let Some(parent) = current {
+        match parent.kind() {
+            "command" => return true,
+            "declaration_command" | "unset_command" | "variable_assignment" | "for_statement" => {
+                return false;
+            }
+            _ => current = parent.parent(),
+        }
+    }
+    false
+}
+
+/// True when a builtin that works on the variables named in its arguments is given one of
+/// the AWS ones: `read AWS_PROFILE`, `printf -v AWS_PROFILE ...`, `mapfile AWS_PROFILE`.
+fn builtin_names_one(command: Node<'_>, script: &str) -> bool {
+    let Some(name) = command.child_by_field_name("name") else {
+        return false;
+    };
+    let written = node_text(name, script);
+    let program = std::path::Path::new(&written)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(&written);
+    if !VARIABLE_BUILTINS.contains(&program) {
+        return false;
+    }
+    let mut cursor = command.walk();
+    command
+        .named_children(&mut cursor)
+        .filter(|child| child.kind() != "command_name")
+        .any(|child| {
+            node_text(child, script)
+                .split_whitespace()
+                .any(|word| AWS_VARIABLES.contains(&word.trim_matches(['"', '\''])))
+        })
+}
+
+/// True when a literal word sets one of the AWS account variables, as it is written or as
+/// the shell reads it: `export "AWS_PROFILE=prod"`, `declare -x "AWS_PROFILE=$P"`.
+fn sets_one(node: Node<'_>, script: &str) -> bool {
+    sets_an_aws_variable(&node_text(node, script))
+        || parse_literal_shell_word(node, script).is_some_and(|word| sets_an_aws_variable(&word))
+}
+
+/// True when `text` contains `NAME=` for one of the AWS account variables, where `NAME` is
+/// a whole word. A pattern that merely looks the same (`grep 'AWS_PROFILE=' file`) cannot be
+/// told from an assignment by reading, and guessing wrong remembers the wrong account.
+fn sets_an_aws_variable(text: &str) -> bool {
+    AWS_VARIABLES.iter().any(|name| {
+        text.match_indices(*name).any(|(at, found)| {
+            text[at + found.len()..].starts_with('=')
+                && !text[..at].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+        })
+    })
+}
+
 /// Every program `script` runs, or `None` when that cannot be told for certain.
 fn script_invocations(script: &str) -> Option<Vec<Invocation>> {
     // A script that knows the name of a variable that says what runs is not read through:
@@ -627,6 +839,11 @@ fn script_invocations(script: &str) -> Option<Vec<Invocation>> {
     let tree = try_parse_shell(script)?;
     let root = tree.root_node();
     if root.has_error() {
+        return None;
+    }
+    // An account variable written somewhere other than in front of a command changes the
+    // account of what follows without leaving a node that can be read.
+    if aws_account_is_written(root, script) {
         return None;
     }
     let mut invocations = Vec::new();

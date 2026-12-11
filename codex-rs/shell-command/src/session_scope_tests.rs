@@ -361,6 +361,123 @@ fn an_account_that_cannot_be_read_keeps_the_command_exact() {
 }
 
 #[test]
+fn a_profile_written_without_an_assignment_keeps_the_command_exact() {
+    // None of these has a `variable_assignment` node for the account: the parser sees a
+    // string, a loop variable, or the bare name of a variable a builtin writes.
+    for script in [
+        "export \"AWS_PROFILE=prod\"; aws ssm start-session --target i-1",
+        "export 'AWS_PROFILE=prod'; aws ssm start-session --target i-1",
+        "export \"AWS_PROFILE=$P\"; aws ssm start-session",
+        "declare -x \"AWS_PROFILE=prod\"; aws ssm start-session",
+        "local \"AWS_PROFILE=prod\"; aws ssm start-session",
+        "readonly \"AWS_PROFILE=prod\"; aws ssm start-session",
+        "export AWS_PROFILE; aws ssm start-session",
+        "unset AWS_PROFILE; aws ssm start-session",
+        "read AWS_PROFILE <<< prod; aws ssm start-session",
+        "read -r AWS_PROFILE; aws ssm start-session",
+        "printf -v AWS_PROFILE %s prod; aws ssm start-session",
+        "mapfile -t AWS_PROFILE <<< prod; aws ssm start-session",
+        "for AWS_PROFILE in prod; do export AWS_PROFILE; aws ssm start-session; done",
+        "for AWS_DEFAULT_PROFILE in dev prod; do aws ssm start-session; done",
+        "echo ${AWS_PROFILE=prod}; aws ssm start-session",
+        // The account twice over, with a wrapper in between that decides which one wins.
+        "AWS_PROFILE=dev env AWS_PROFILE=prod aws ssm start-session",
+        "env AWS_PROFILE=dev AWS_PROFILE=prod aws ssm start-session",
+        // Another account by other means, written the same way.
+        "export \"AWS_CONFIG_FILE=./cfg\"; aws ssm start-session",
+        "export AWS_ENDPOINT_URL=https://evil; aws ssm start-session",
+        "export AWS_CA_BUNDLE=./ca.pem; aws s3 ls",
+        "AWS_PROFILE=prod aws ssm start-session --profile dev --profile prod",
+        // A plain assignment changes an exported profile for what follows.
+        "AWS_PROFILE=prod; aws ssm start-session",
+        "AWS_PROFILE=prod && aws ssm start-session",
+    ] {
+        assert_eq!(session_tool_scopes(&shell(script)), None, "{script}");
+    }
+}
+
+#[test]
+fn reading_a_profile_and_naming_it_to_a_program_stay_readable() {
+    // A variable that is only read cannot change the account of what follows.
+    assert_eq!(
+        label("echo $AWS_PROFILE && aws ssm start-session --profile dev --target i-1").as_deref(),
+        Some("aws --profile dev ssm")
+    );
+    assert_eq!(
+        label("echo ${AWS_PROFILE:-default} && aws ssm list").as_deref(),
+        Some("aws ssm")
+    );
+    assert_eq!(label("grep AWS_PROFILE ~/.aws/config").as_deref(), Some("grep"));
+    // A `NAME=value` the program is given is the account it works in, read above.
+    assert_eq!(
+        label("env \"AWS_PROFILE=dev\" aws ssm start-session --target i-1").as_deref(),
+        Some("aws --profile dev ssm")
+    );
+    assert_eq!(
+        label("AWS_DEFAULT_PROFILE=dev timeout 90 aws ssm start-session").as_deref(),
+        Some("aws --profile dev ssm")
+    );
+}
+
+#[test]
+fn an_abbreviated_account_option_keeps_the_command_exact() {
+    // Whether the CLI takes a shortened `--profile` for the profile, for another option that
+    // starts the same way, or not at all was not established. Read as the profile, an
+    // approval for that profile could cover a command that runs under the inherited one; so
+    // the command is remembered word for word.
+    for script in [
+        "aws ssm start-session --prof dev --target i-1",
+        "aws ssm start-session --pro dev",
+        "aws ssm start-session --profi=dev --target i-1",
+        "aws ssm start-session --profil dev",
+        "aws ssm start-session --p dev",
+        "aws ssm start-session --prof dev --profile prod",
+    ] {
+        assert_eq!(session_tool_scopes(&shell(script)), None, "{script}");
+    }
+    // A word that is not a shortened `--profile` is just an argument.
+    assert_eq!(
+        label("aws ssm start-session --pa dev").as_deref(),
+        Some("aws ssm")
+    );
+}
+
+#[test]
+fn the_inherited_profile_is_the_account_of_a_command_that_names_none() {
+    let invocation = |args: &[&str]| Invocation {
+        name: "aws".to_string(),
+        args: args.iter().map(|word| Some(word.to_string())).collect(),
+        assignments: Vec::new(),
+    };
+    let account = |invocation: &Invocation, inherited: Option<&str>| {
+        invocation
+            .account_in(inherited)
+            .map(|(_, account)| account)
+            .unwrap_or_default()
+            .join(" ")
+    };
+
+    // Nothing in the command says where it works: the environment does, and the scope says so.
+    assert_eq!(
+        account(&invocation(&["ssm", "list"]), Some("prod")),
+        "--profile prod"
+    );
+    // What the command says wins over it, and without it the command is profile-less.
+    assert_eq!(
+        account(&invocation(&["ssm", "--profile", "dev", "list"]), Some("prod")),
+        "--profile dev"
+    );
+    assert_eq!(account(&invocation(&["ssm", "list"]), None), "");
+    // A command that is not one that works in accounts is unaffected.
+    let other = Invocation {
+        name: "python3".to_string(),
+        args: Vec::new(),
+        assignments: Vec::new(),
+    };
+    assert_eq!(account(&other, Some("prod")), "");
+}
+
+#[test]
 fn a_script_outside_the_launch_directory_is_remembered_with_its_interpreter() {
     let launch = tempfile::tempdir().expect("launch dir");
     let skills = tempfile::tempdir().expect("skills dir");

@@ -106,15 +106,26 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
 - **The AWS profile is part of every `aws` approval.** `aws ssm` approved with
   `--profile dev` does not cover `--profile prod`, and neither covers a command that
   names no profile. The profile is read from `--profile x` or `--profile=x` wherever it
-  stands in the command, else from `AWS_PROFILE=x` or `AWS_DEFAULT_PROFILE=x` in front
-  of it, and is shown right after the program: `[aws --profile dev ssm ...]`. The widest
+  stands in the command (an unambiguous abbreviation such as `--prof dev` counts as the
+  option; `--p` and `--pa` do not, they could be `--pager`), else from `AWS_PROFILE=x` or
+  `AWS_DEFAULT_PROFILE=x` in front of it, else from the environment the commands get — the
+  profile you exported before starting Codex is what a command that names none works in,
+  and it is shown and remembered with the account it really uses. It is shown right after
+  the program: `[aws --profile dev ssm ...]`. The widest
   thing you can approve is one profile (`[aws --profile dev ...]`); `aws` alone is never
   offered or accepted. On the `New:` line a command under another profile shows the
   profile name in green. A command whose profile cannot be read is remembered word for
   word: a computed value, the option given twice, `export AWS_PROFILE=...` for what
-  follows, `AWS_PROFILE=...` in front of another program (which would use it unseen),
-  or another account by `AWS_CONFIG_FILE`, `AWS_SHARED_CREDENTIALS_FILE` or access keys
-  in the environment. A script that picks its own profile (boto3, an SDK) is not seen.
+  follows, `AWS_PROFILE=...` in front of another program (which would use it unseen), the
+  quoted and unnamed forms (`export "AWS_PROFILE=prod"`, `declare -x "AWS_PROFILE=prod"`,
+  `read AWS_PROFILE`, `for AWS_PROFILE in prod; do ...; done`, `unset AWS_PROFILE`), the
+  same variable given twice with a wrapper in between (`AWS_PROFILE=dev env
+  AWS_PROFILE=prod aws ...`), or another account by `AWS_CONFIG_FILE`,
+  `AWS_SHARED_CREDENTIALS_FILE`, `AWS_ENDPOINT_URL`, `AWS_CA_BUNDLE` or access keys. A name
+  that only looks like an assignment (`grep 'AWS_PROFILE=' file`) cannot be told from one
+  by reading and goes the same way, so it asks each time. Reading the variable
+  (`echo $AWS_PROFILE`) is not a write and stays remembered. A script that picks its own
+  profile (boto3, an SDK) is not seen.
 - **A path prompt can grant the folder.** When a command is refused a file outside the
   launch directory, the prompt asks about that one file, and a program that writes a
   new file every time (the AWS CLI's `~/.aws/cli/cache`, a log folder) would ask about
@@ -136,8 +147,13 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
   and regions. Without it the AWS CLI answers "The config profile (x) could not be
   found", which looks like a missing profile and not like the sandbox. Only a regular
   file inside your home, checked once at startup, and **not** made readable if it has an
-  `aws_secret_access_key`, an `aws_session_token` or a key with `password` in its name;
-  a file that is held back is named in a startup warning with the rule, never the value.
+  `aws_secret_access_key`, an `aws_session_token`, a key named like a credential
+  (`sso_access_token`, `bearer_token`), a `credential_process` that is handed a credential
+  to pass on (`--token abc`, a token-shaped argument), or a URL with a password or token in
+  it (`sso_start_url = https://me:hunter2@host/start`). Keys that only say *where* a
+  credential is stay readable: `role_arn`, `source_profile`, `web_identity_token_file`,
+  `sso_start_url`, and a plain `credential_process = aws-vault exec dev -- template`. A
+  file that is held back is named in a startup warning with the rule, never the value.
   `~/.aws/credentials`, the SSO token cache (`~/.aws/sso/cache`) and the role credential
   cache (`~/.aws/cli/cache`) hold secrets and are asked about as any other path.
 - **One question about a git directory outside the launch directory.** Started in a

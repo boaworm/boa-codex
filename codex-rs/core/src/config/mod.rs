@@ -1826,6 +1826,13 @@ impl Config {
     /// first call wins. A process that starts commands for several launch directories
     /// (the shared sandbox launcher) applies the returned value to each command itself.
     pub fn install_cwd_confinement(&mut self) -> Option<CwdConfinement> {
+        // Which AWS account a command that names no `--profile` works in: the profile in
+        // the environment the commands get. An approval that says "no profile" would else
+        // say something other than what runs. Recorded before anything is confined.
+        codex_protocol::aws_env::set_inherited(crate::exec_env::inherited_aws_environment(
+            &self.permissions.shell_environment_policy,
+            std::env::vars(),
+        ));
         let mut roots = vec![self.cwd.clone()];
         roots.extend(self.permissions.workspace_roots().iter().cloned());
         // Codex home is readable without asking; writing to it is not. So is the

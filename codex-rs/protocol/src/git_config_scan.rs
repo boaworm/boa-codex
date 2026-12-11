@@ -229,8 +229,9 @@ pub fn secret_rule(contents: &str) -> Option<&'static str> {
 }
 
 /// Whether `text` has a URL whose userinfo holds a password (`scheme://user:secret@host`)
-/// or is long enough to be a token (`scheme://token@host`).
-fn has_credential_url(text: &str) -> bool {
+/// or is long enough to be a token (`scheme://token@host`). Also used for the AWS
+/// configuration file, whose `sso_start_url` is the same shape.
+pub(crate) fn has_credential_url(text: &str) -> bool {
     let mut rest = text;
     while let Some(position) = rest.find("://") {
         let has_scheme = rest[..position]

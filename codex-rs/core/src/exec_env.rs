@@ -43,6 +43,27 @@ pub fn create_env(
     env
 }
 
+/// The AWS account a command that names no `--profile` works in: the profile in the
+/// environment the policy hands a command, which is not this process's own — what the policy
+/// drops names no account. Recorded at startup so an approval can name the account a command
+/// really works in (`AWS_PROFILE` in the shell Codex was started from, for instance).
+pub fn inherited_aws_environment<I, T>(
+    policy: &ShellEnvironmentPolicy,
+    vars: I,
+) -> codex_protocol::aws_env::AwsEnvironment
+where
+    I: IntoIterator<Item = (T, T)>,
+    T: AsRef<str>,
+{
+    let env = shell_environment::create_env_from_vars(
+        vars.into_iter()
+            .map(|(name, value)| (name.as_ref().to_string(), value.as_ref().to_string())),
+        policy,
+        /*thread_id*/ None,
+    );
+    codex_protocol::aws_env::AwsEnvironment::from_env(env)
+}
+
 /// Exposes the shared root-session identity and harness version to shell commands.
 pub(crate) fn inject_session_env(env: &mut HashMap<String, String>, session_id: SessionId) {
     env.insert(CODEX_SESSION_ID_ENV_VAR.to_string(), session_id.to_string());

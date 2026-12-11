@@ -30,6 +30,54 @@ fn inject_permission_profile_env_overrides_policy_value() {
 }
 
 #[test]
+fn the_aws_profile_a_command_inherits_is_recorded() {
+    let policy = ShellEnvironmentPolicy {
+        inherit: ShellEnvironmentPolicyInherit::All,
+        ..Default::default()
+    };
+    assert_eq!(
+        inherited_aws_environment(
+            &policy,
+            make_vars(&[("PATH", "/bin"), ("AWS_PROFILE", "prod")])
+        )
+        .profile,
+        Some("prod".to_string())
+    );
+    // A policy that does not pass the variable on leaves a command profile-less.
+    let nothing = ShellEnvironmentPolicy {
+        inherit: ShellEnvironmentPolicyInherit::None,
+        ..Default::default()
+    };
+    assert_eq!(
+        inherited_aws_environment(&nothing, make_vars(&[("AWS_PROFILE", "prod")])).profile,
+        None
+    );
+    // A policy that sets it for every command says so as well.
+    let mut set = nothing.clone();
+    set.r#set
+        .insert("AWS_PROFILE".to_string(), "staging".to_string());
+    assert_eq!(
+        inherited_aws_environment(&set, make_vars(&[("AWS_PROFILE", "prod")])).profile,
+        Some("staging".to_string())
+    );
+}
+
+#[test]
+fn a_credential_shaped_variable_names_no_account() {
+    // The default policy excludes names shaped like credentials; the profile is not one of
+    // those, and a policy that drops it must not name an account either.
+    let policy = ShellEnvironmentPolicy {
+        inherit: ShellEnvironmentPolicyInherit::All,
+        exclude: vec![EnvironmentVariablePattern::new_case_insensitive("AWS_*")],
+        ..Default::default()
+    };
+    assert_eq!(
+        inherited_aws_environment(&policy, make_vars(&[("AWS_PROFILE", "prod")])).profile,
+        None
+    );
+}
+
+#[test]
 fn inject_permission_profile_env_removes_stale_value_without_active_profile() {
     let mut env = HashMap::from([(
         CODEX_PERMISSION_PROFILE_ENV_VAR.to_string(),

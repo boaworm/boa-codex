@@ -33,6 +33,7 @@ pub mod config_types;
 pub mod container_runtime;
 pub mod cwd_confinement;
 pub mod aws_config_scan;
+pub mod aws_env;
 pub mod git_config_scan;
 mod guardian_transcript;
 pub use guardian_transcript::TranscriptFormat;
