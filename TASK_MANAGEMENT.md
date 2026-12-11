@@ -43,6 +43,20 @@ tasks/                    gitignored; never committed to this repository
    `Cargo.lock`, including the Windows ones), never `rustup target add` or cross-compiling.
    They do not edit, build or test Windows or macOS code unless the task names it; a needed
    counterpart there goes into `NOTES.md` as a follow-up.
+8. **Never `/tmp`, never around the sandbox.** No writes to `/tmp`, `/var/tmp`, `/dev/shm`. No
+   `unshare`, `nsenter`, `bwrap`, `chroot`, `mount`, namespaces or wrapper scripts to get past
+   a restriction, and no network or permission requests to get around a failure. A missing or
+   read-only path is reported in `NOTES.md` and the agent stops.
+
+**Put the hard rules where the agent's tool reads them.** Claude Code reads `CLAUDE.md`; Codex
+reads `AGENTS.md` (`$CODEX_HOME/AGENTS.md`, then every `AGENTS.md` from the project root down to
+its working directory). Rules in `~/.claude/CLAUDE.md` are invisible to a Codex agent. Keep a
+short `tasks/AGENTS.md` with the hard rules (it applies to every `tasks/NN/`), and restate them
+in each `TASK.md`. Running sessions do not re-read either file: tell them.
+
+**Do not approve "for this session" while supervising.** A session approval is remembered by the
+command's leading words; agents start every command with the same `source env.sh; cd ...`, so one
+session approval can cover very different commands later.
 
 ## Creating a task
 
@@ -83,7 +97,7 @@ on, and say what "done" means. Sections, in order:
 1. **Title:** `# TASK NN: <one-line problem> (P0..P3)`.
 2. **Origin:** where it was split from, base commit, date, "effort NN of MM". Other tasks are
    referred to by number; their files are `tasks/<NN>/TASK.md`.
-3. **Rules and environment.** The seven rules above with `$T` spelled out, and this block,
+3. **Rules and environment.** The eight rules above with `$T` spelled out, and this block,
    checked on the target machine (toolchain name, paths):
 
    ```bash
@@ -162,6 +176,13 @@ inside `$T` without new permissions.
 - **`TMPDIR` inside a git repository makes a few tests fail**, and so does binding sockets
   inside the agent sandbox. Record a baseline first so these are not mistaken for
   regressions.
+- **Agents work around their sandbox.** Inside boa-codex's sandbox `/tmp` does not exist, and
+  Codex's bwrap helper and some tests assume it. The task 01 agent (qwen) built
+  `unshare -rm sh -c 'mkdir -p /tmp && ...'` wrappers to get past it, and asked for network for
+  the same runs, instead of stopping. Nothing reached the host `/tmp`, but it is exactly what
+  rule 5 forbids. The rules lived only in `~/.claude/CLAUDE.md` and the task file, neither of
+  which said "no `/tmp`, no namespaces"; Codex never reads `CLAUDE.md`. Hence rule 8 and
+  `tasks/AGENTS.md`.
 - **Agents wander off-platform.** One agent ran a plain `cargo fetch` and downloaded the
   Windows crates in `Cargo.lock`, then ran a debug `cargo test`. Hence rule 7: name the
   target triple and `--release` in the task, and say that other platforms are out of scope.
