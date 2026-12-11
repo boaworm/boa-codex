@@ -99,3 +99,7 @@ __pycache__/
 
 # boa-codex: cargo home of confined sessions started in this repository
 .cargo-home/
+
+# Sub-task directories with their own git clones (see TASK_MANAGEMENT.md)
+/tasks/
+/cleanup_tasks/
