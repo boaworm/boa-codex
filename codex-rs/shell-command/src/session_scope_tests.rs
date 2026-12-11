@@ -120,6 +120,55 @@ fn what_cannot_be_read_for_certain_stays_exact() {
     }
 }
 
+/// A harmless word is only harmless while `PATH` still says which program it is, and a
+/// script can write that variable by more constructs than there are to list.
+#[test]
+fn a_script_that_names_path_is_remembered_word_for_word() {
+    for script in [
+        // zsh keeps `path` and `PATH` as one array, so this is a new `PATH`.
+        "path=($PWD/.b $path); cat x",
+        "path+=(./.b); cat x",
+        "for PATH in ./bin /tmp; do cat x; done",
+        "for path in ./bin; do cat x; done",
+        "read PATH <<< ./bin; cat x",
+        "printf -v PATH ./bin; cat x",
+        "export \"PATH=./bin\"; cat x",
+        "declare -n p=PATH; p=./bin; cat x",
+        "typeset -g PATH=./bin; cat x",
+        "unset PATH; cat x",
+        // Where the shell looks for a file to run, and what it reads on the way.
+        "FPATH=./.fpath:$FPATH; cat x",
+        "cd .b && CDPATH=.; cat x",
+        "ZDOTDIR=./.z; cat x",
+        "ENV=./.sh BASH_ENV=./.sh cat x",
+        // Nothing runs here, and the name still says what a later word would mean.
+        "echo $PATH",
+    ] {
+        assert_eq!(session_tool_scopes(&shell(script)), None, "{script}");
+    }
+    // Names that only look like one, and a path component, are data for the program.
+    assert_eq!(label("cat PYTHONPATH").as_deref(), Some("cat"));
+    assert_eq!(label("cat src/path/to/x").as_deref(), Some("cat"));
+    assert_eq!(label("python3 tools/os.path.py").as_deref(), Some("python3"));
+    assert_eq!(label("find . -path ./a/b -name x").as_deref(), Some("find"));
+}
+
+/// A program named with a path is not one of the harmless words, whatever it is called.
+#[test]
+fn a_harmless_name_with_a_path_in_it_is_not_harmless() {
+    for script in ["./cat x", "for f in a b; do ./.b/cat $f; done"] {
+        let uses = session_tool_uses(&shell(script)).unwrap_or_else(|| panic!("{script}"));
+        assert!(
+            uses.iter().all(|tool_use| !tool_use.harmless),
+            "{script}: {uses:?}"
+        );
+    }
+    assert_eq!(
+        session_tool_scopes(&shell("./cat x")),
+        Some(vec![vec!["./cat".to_string(), "x".to_string()]])
+    );
+}
+
 #[test]
 fn plain_redirects_and_assignments_do_not_matter() {
     assert_eq!(

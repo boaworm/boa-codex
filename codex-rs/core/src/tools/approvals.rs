@@ -148,6 +148,13 @@ fn why_asked(
         );
     }
     let path = new_paths.then(|| "it wants a path that is not opened up yet".to_string());
+    // Nothing names this command: it runs harmless words only, which no answer remembers
+    // the network for, so the network itself is what the user is being asked about.
+    let bare_network = (network && scopes.is_empty() && !new_paths).then(|| {
+        "it wants network access, and a command made of harmless words alone has no tool \
+         to remember that for"
+            .to_string()
+    });
     let tools = (!scopes.is_empty()).then(|| {
         let tools = codex_shell_command::session_scope::tool_scopes_label(
             &scopes.into_iter().cloned().collect::<Vec<_>>(),
@@ -155,11 +162,11 @@ fn why_asked(
         let access = if network { " with network access" } else { "" };
         format!("not approved{access} for the session yet: {tools}")
     });
-    match (path, tools) {
-        (Some(path), Some(tools)) => Some(format!("Asked because {path}; also {tools}.")),
-        (Some(reason), None) | (None, Some(reason)) => Some(format!("Asked because {reason}.")),
-        (None, None) => None,
-    }
+    let reasons = [path, tools, bare_network]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+    (!reasons.is_empty()).then(|| format!("Asked because {}.", reasons.join("; also ")))
 }
 
 fn wants_network(permissions: Option<&AdditionalPermissionProfile>) -> bool {
@@ -554,7 +561,9 @@ impl ApprovalAction {
                     .flatten();
                 match uses {
                     // Harmless words need no approval of their own: a command made of
-                    // them only has no group, and is asked about only for a new path.
+                    // them only has no group, so it is asked about for a new path, and for
+                    // the network by `request_user_approval`, which finds no answer there
+                    // to point at.
                     Some(uses) => uses
                         .iter()
                         .filter(|tool_use| !tool_use.harmless)
@@ -1149,6 +1158,12 @@ impl Session {
                     .collect();
                 let new_paths =
                     asks_for_new_paths(additional_permissions.as_ref(), permission_origins.as_ref());
+                // boa-codex: the network is never free. A command with no tool that an
+                // approval can name (a script of harmless words only, or an empty one) has
+                // no group to probe, so nothing remembered could be said to cover it: with
+                // the network asked for, it goes to the user every time.
+                let network_without_a_tool =
+                    wants_network(additional_permissions.as_ref()) && probe_groups.is_empty();
                 // Say why the user is asked although they may have answered "don't ask
                 // again" before: which tools that answer did not cover.
                 let mut already_approved = false;
@@ -1170,7 +1185,8 @@ impl Session {
                             .filter_map(|group| group.first().map(|(key, _)| key))
                             .collect()
                     };
-                    already_approved = unapproved.is_empty() && !new_paths;
+                    already_approved =
+                        unapproved.is_empty() && !new_paths && !network_without_a_tool;
                     // Outside the sandbox nothing is added: the prompt says so itself.
                     let why = if sandbox_permissions.requires_escalated_permissions() {
                         None

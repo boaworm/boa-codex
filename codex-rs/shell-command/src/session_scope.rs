@@ -10,7 +10,9 @@
 //! loops, substitutions and subshells. Whatever cannot be read for certain falls back to
 //! the exact command line: a program named by a variable, a redirect to a computed
 //! target, a changed `PATH`, a shell function, and the programs
-//! [`crate::exact_scope`] keeps exact (`rm`, `mv`, `sudo`, `curl`, ...).
+//! [`crate::exact_scope`] keeps exact (`rm`, `mv`, `sudo`, `curl`, ...). Because a name
+//! only means `/usr/bin/cat` while `PATH` still says so, a script that names `PATH` at
+//! all is unreadable too, whatever construct it uses to write it.
 //!
 //! The core (what is remembered) and the TUI (what the prompt says is remembered) both
 //! call [`session_tool_scopes`], so they cannot drift apart.
@@ -44,6 +46,15 @@ const HARMLESS: &[&str] = &[
 /// Variables that change which program a name runs, or what it loads on the way.
 const EXEC_VARIABLES: &[&str] = &[
     "PATH",
+    // zsh keeps arrays of its own under the other case of these names.
+    "path",
+    "FPATH",
+    "fpath",
+    "CDPATH",
+    "cdpath",
+    // Where `~` points, which is how a program written as `~/bin/tool` is found.
+    "HOME",
+    "ZDOTDIR",
     "IFS",
     "ENV",
     "BASH_ENV",
@@ -67,6 +78,21 @@ const EXEC_VARIABLES: &[&str] = &[
     "AWS_ACCESS_KEY_ID",
     "AWS_SECRET_ACCESS_KEY",
     "AWS_SESSION_TOKEN",
+];
+
+/// The names of [`EXEC_VARIABLES`] that a script can write by any construct, so that
+/// naming one is enough on its own: the variables that say where a program comes from,
+/// and the files the shell reads before it runs its first word.
+const EXEC_VARIABLE_MENTIONS: &[&str] = &[
+    "PATH",
+    "path",
+    "FPATH",
+    "fpath",
+    "CDPATH",
+    "cdpath",
+    "BASH_ENV",
+    "ENV",
+    "ZDOTDIR",
 ];
 
 /// Programs that work in one of several accounts, the option that names the account and
@@ -566,8 +592,38 @@ fn looks_like_subcommand(word: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// True when `script` names one of [`EXEC_VARIABLE_MENTIONS`].
+///
+/// This is a text match, not a parse, on purpose: what matters is that the script knows
+/// the name, because the constructs that write such a variable are more than any list to
+/// check (`path=(...)`, `for PATH in ...; do`, `read PATH`, `printf -v PATH`,
+/// `export "PATH=..."`, `declare -n p=PATH`, ...), and a name that is only read costs
+/// nothing but a prompt. A name counts between characters that cannot stand in a word
+/// around it, so `PYTHONPATH` and `LD_LIBRARY_PATH` are names of their own and a path
+/// component (`src/path/file`, `os.path`) is data.
+fn names_an_exec_variable(script: &str) -> bool {
+    let bytes = script.as_bytes();
+    // `-` and `.` belong to a word here: `--path`, `-path` and `os.path` name a file.
+    let joins = |letter: Option<&u8>| {
+        letter.is_some_and(|letter| {
+            letter.is_ascii_alphanumeric() || matches!(letter, b'_' | b'-' | b'/' | b'.')
+        })
+    };
+    EXEC_VARIABLE_MENTIONS.iter().any(|name| {
+        script.match_indices(name).any(|(start, matched)| {
+            !joins(start.checked_sub(1).and_then(|i| bytes.get(i)))
+                && !joins(bytes.get(start + matched.len()))
+        })
+    })
+}
+
 /// Every program `script` runs, or `None` when that cannot be told for certain.
 fn script_invocations(script: &str) -> Option<Vec<Invocation>> {
+    // A script that knows the name of a variable that says what runs is not read through:
+    // any of its words could mean something else by the time it runs.
+    if names_an_exec_variable(script) {
+        return None;
+    }
     let tree = try_parse_shell(script)?;
     let root = tree.root_node();
     if root.has_error() {

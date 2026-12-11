@@ -648,7 +648,23 @@ fn network_and_read(path: &str) -> Option<AdditionalPermissionProfile> {
     })
 }
 
-/// Whether a session approval of `approved` answers `asked` without a prompt.
+/// An exec request for `script` on this machine that asks for the network.
+fn network_request(script: &str) -> ApprovalAction {
+    let mut action = exec_action(
+        script,
+        SandboxPermissions::WithAdditionalPermissions,
+        exec_key_network(/*network*/ true),
+    );
+    if let ApprovalAction::ExecCommand { environment_id, .. } = &mut action {
+        *environment_id = codex_exec_server::LOCAL_ENVIRONMENT_ID.to_string();
+    }
+    action
+}
+
+/// Whether a session approval of `approved` answers `asked` without a prompt, as
+/// `request_user_approval` does: every tool the command runs has a stored key, and a
+/// request for the network has a tool to be remembered with. A path that is not opened up
+/// yet is not modelled here; `asks_for_new_paths` decides that from the origins.
 fn covered_by(approved: &ApprovalAction, asked: &ApprovalAction) -> bool {
     covered_by_answer(approved, &ReviewDecision::ApprovedForSession, asked)
 }
@@ -660,10 +676,23 @@ fn covered_by_answer(
     asked: &ApprovalAction,
 ) -> bool {
     let stored = approved.session_store_keys(answer);
-    asked
-        .cache_probe_groups()
-        .iter()
-        .all(|group| group.iter().any(|key| stored.contains(key)))
+    let groups = asked.cache_probe_groups();
+    // A command that runs no tool an approval can name has nothing to carry the network.
+    let network_without_a_tool = match asked {
+        ApprovalAction::ExecCommand {
+            sandbox_permissions,
+            additional_permissions,
+            ..
+        } => {
+            !sandbox_permissions.requires_escalated_permissions()
+                && wants_network(additional_permissions.as_ref())
+        }
+        _ => false,
+    };
+    !(network_without_a_tool && groups.is_empty())
+        && groups
+            .iter()
+            .all(|group| group.iter().any(|key| stored.contains(key)))
 }
 
 #[test]
@@ -812,15 +841,22 @@ fn a_path_that_is_not_granted_yet_is_always_asked_about() {
     ));
 }
 
-/// Asks for `action` and answers a prompt, if one comes, with `decision`. Returns whether
-/// the user was asked.
+/// What asking about a command came to.
+struct Prompted {
+    /// True when the user saw a prompt.
+    asked: bool,
+    /// What the prompt said about why the command is asked about, when it said anything.
+    reason: Option<String>,
+}
+
+/// Asks for `action` and answers a prompt, if one comes, with `decision`.
 async fn exec_prompted(
     session: &Arc<Session>,
     turn: &Arc<TurnContext>,
     events: &async_channel::Receiver<Event>,
     action: &ApprovalAction,
     decision: ReviewDecision,
-) -> bool {
+) -> Prompted {
     let mut review_context = GuardianReviewContext::from(turn);
     review_context.approval_policy = AskForApproval::OnRequest;
     review_context.approvals_reviewer = ApprovalsReviewer::User;
@@ -837,7 +873,7 @@ async fn exec_prompted(
     };
     let prompt = session.request_user_approval(action, &context);
     tokio::pin!(prompt);
-    tokio::select! {
+    let reason = tokio::select! {
         biased;
         resolution = &mut prompt => {
             assert!(
@@ -847,7 +883,10 @@ async fn exec_prompted(
                 ),
                 "unexpected {resolution:?}"
             );
-            return false;
+            return Prompted {
+                asked: false,
+                reason: None,
+            };
         }
         event = events.recv() => {
             let EventMsg::ExecApprovalRequest(request) = event.expect("approval event").msg
@@ -855,38 +894,86 @@ async fn exec_prompted(
                 panic!("expected a command approval request");
             };
             session.notify_approval(&request.call_id, decision).await;
+            request.reason
         }
-    }
+    };
     prompt.await;
-    true
+    Prompted {
+        asked: true,
+        reason,
+    }
 }
 
 #[tokio::test]
 async fn a_session_answer_with_network_covers_later_scripts_with_the_same_tools() {
     let (session, turn, events) = make_session_and_context_with_rx().await;
     *session.active_turn.lock().await = Some(crate::state::ActiveTurn::default());
-    let with_network = |script: &str| {
-        let mut action = exec_action(
-            script,
-            SandboxPermissions::WithAdditionalPermissions,
-            exec_key_network(/*network*/ true),
-        );
-        if let ApprovalAction::ExecCommand { environment_id, .. } = &mut action {
-            *environment_id = codex_exec_server::LOCAL_ENVIRONMENT_ID.to_string();
-        }
-        action
-    };
+    let with_network = network_request;
 
     let first = with_network("cd x && python3 - <<'PY' > p.json\nprint(1)\nPY\naws ssm send-command --parameters file://p.json");
     assert!(
-        exec_prompted(&session, &turn, &events, &first, ReviewDecision::ApprovedForSession).await
+        exec_prompted(&session, &turn, &events, &first, ReviewDecision::ApprovedForSession)
+            .await
+            .asked
     );
     let later = with_network(
         "for i in a b; do aws ssm get-command-invocation --instance-id $i 2>&1 | head -3; done",
     );
-    assert!(!exec_prompted(&session, &turn, &events, &later, ReviewDecision::Approved).await);
+    assert!(
+        !exec_prompted(&session, &turn, &events, &later, ReviewDecision::Approved)
+            .await
+            .asked
+    );
     let other_tool = with_network("aws s3 ls");
-    assert!(exec_prompted(&session, &turn, &events, &other_tool, ReviewDecision::Approved).await);
+    assert!(
+        exec_prompted(&session, &turn, &events, &other_tool, ReviewDecision::Approved)
+            .await
+            .asked
+    );
+}
+
+/// A command of harmless words runs no tool an approval can name, so nothing remembers
+/// the network for it: the user is asked, and asked again the next time.
+#[tokio::test]
+async fn a_harmless_command_that_wants_the_network_is_asked_every_time() {
+    let (session, turn, events) = make_session_and_context_with_rx().await;
+    *session.active_turn.lock().await = Some(crate::state::ActiveTurn::default());
+    let with_network = network_request;
+
+    // A tool approved with the network, so an answer is not what is missing here.
+    let tool = with_network("aws ssm list-commands");
+    assert!(
+        exec_prompted(&session, &turn, &events, &tool, ReviewDecision::ApprovedForSession)
+            .await
+            .asked
+    );
+
+    let harmless = with_network("cat ~/.ssh/config | head -20");
+    let asked = exec_prompted(
+        &session,
+        &turn,
+        &events,
+        &harmless,
+        ReviewDecision::ApprovedForSession,
+    )
+    .await;
+    assert!(asked.asked, "the network was given without a prompt");
+    assert!(
+        asked
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("network access")),
+        "the prompt did not name the network: {:?}",
+        asked.reason
+    );
+    // The answer is remembered for the harmless words, and covers nothing: the same
+    // command asks again.
+    let again = with_network("cat ~/.ssh/config | head -20; echo done");
+    assert!(
+        exec_prompted(&session, &turn, &events, &again, ReviewDecision::Approved)
+            .await
+            .asked
+    );
 }
 
 #[test]
@@ -925,7 +1012,11 @@ fn the_prompt_says_which_tools_are_not_approved_yet() {
     );
     assert_eq!(
         why_asked(&[], /*exact*/ false, /*network*/ true, /*new_paths*/ false),
-        None
+        Some(
+            "Asked because it wants network access, and a command made of harmless words \
+             alone has no tool to remember that for."
+                .into()
+        )
     );
 }
 
@@ -1073,4 +1164,42 @@ fn harmless_words_need_no_approval_of_their_own() {
         /*additional_permissions*/ None,
     );
     assert_eq!(harmless.cache_probe_groups(), Vec::<Vec<ApprovalCacheKey>>::new());
+}
+
+/// A command of harmless words runs no tool an approval can name, so it never takes the
+/// network on an earlier answer: nothing was ever remembered for it.
+#[test]
+fn a_harmless_command_never_takes_the_network_on_an_earlier_answer() {
+    let harmless = "ls -la ~/.ssh/ 2>&1 | head -20; echo x; cat ~/.ssh/config";
+
+    // An unrelated tool, approved with the network: the harmless command still asks.
+    assert!(!covered_by(
+        &network_request("aws ssm list-commands"),
+        &network_request(harmless)
+    ));
+    // The very same command, approved with the network a moment ago: still asks, because
+    // a harmless word says nothing about what it runs, and `cat` is only `cat` while
+    // `PATH` still says so.
+    assert!(!covered_by(
+        &network_request(harmless),
+        &network_request(harmless)
+    ));
+    // A command that does run a tool is unchanged: the network rides along with it.
+    assert!(covered_by(
+        &network_request("aws ssm list-commands"),
+        &network_request("aws ssm list-commands | head -3; echo x")
+    ));
+    // Without a request for the network nothing changed at all.
+    assert!(covered_by(
+        &exec_action(
+            "aws ssm list-commands",
+            SandboxPermissions::UseDefault,
+            /*additional_permissions*/ None
+        ),
+        &exec_action(
+            harmless,
+            SandboxPermissions::UseDefault,
+            /*additional_permissions*/ None
+        )
+    ));
 }
