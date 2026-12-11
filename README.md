@@ -327,11 +327,20 @@ tool for this instead, `git_remote`, and Codex itself does the network half of g
 - **Hardening.** Every command starts with `-c core.hooksPath=/dev/null -c
   core.fsmonitor=false -c gc.auto=0 -c maintenance.auto=false -c protocol.ext.allow=never
   -c protocol.file.allow=never -c submodule.recurse=false -c fetch.recurseSubmodules=false
-  -c push.recurseSubmodules=no -c advice.detachedHead=false -c color.ui=false` and
-  `--git-dir=<the repository that was checked>`, so no hook of the repository runs and
-  git cannot pick another repository. The git directory must be in the launch directory
-  or one you approved for writing. Only `https://`, `ssh://` and `user@host:path` remotes
-  are used.
+  -c push.recurseSubmodules=no -c push.followTags=false -c advice.detachedHead=false
+  -c color.ui=false`, `--git-dir=<the repository that was checked>` and
+  `--work-tree=<its files>`, so no hook of the repository runs and git cannot pick another
+  repository or another worktree. The fetch and the push then name the **URL** that was
+  read rather than the remote name, and the fetch carries the `remote.<name>.fetch` refspec
+  that was read: `-c remote.<name>.url=` would only add to what the file says, while
+  refspecs on the command line take the place of the configured ones, so the URL in the
+  prompt is the URL connected to and the refspec says where it lands. A
+  `--force-with-lease` says which object the remote's branch is expected to hold, so it is
+  never a plain force. Because a push names the URL, git does not move
+  `refs/remotes/<name>/<branch>` afterwards: fetch before the next `--force-with-lease`, or
+  the lease expects the old object and the push is refused. Fetching one branch uses only
+  the `refs/heads/*` refspec. The git directory must be in the launch directory or one you
+  approved for writing. Only `https://`, `ssh://` and `user@host:path` remotes are used.
 - **When it refuses.** The repository's own configuration (`.git/config`, and
   `config.worktree`) is the one input you did not write, so the tool refuses when it has
   a key that makes git run a program or send the connection elsewhere: `core.sshCommand`,
@@ -341,15 +350,31 @@ tool for this instead, `git_remote`, and Codex itself does the network half of g
   or `bundle`; under `http` everything except `postBuffer`, `version`, `lowSpeedLimit`,
   `lowSpeedTime`, `maxRequests`, `minSessions` and `sslVerify = true` (so proxies, extra
   headers, `sslVerify = false`, cookie files and certificate overrides refuse);
-  `remote.*.uploadpack`, `receivepack`, `proxy`, `proxyAuthMethod`, `vcs`, `lfsurl` and
-  `lfspushurl`; `gpg.*program` and `gpg.*command`; `fetch.bundleURI` and
-  `transfer.bundleURI`; and under `lfs` everything except `repositoryformatversion`,
+  `remote.*.uploadpack`, `receivepack`, `proxy`, `proxyAuthMethod`, `vcs`, `lfsurl`,
+  `lfspushurl`, `promisor` and `partialCloneFilter` (a partial clone fetches on demand from
+  a remote of the repository's choosing); `core.worktree` and `extensions.partialClone`,
+  which move files that were never checked; `push.pushOption` and `push.gpgSign`, which put
+  a word in the far end's hooks or run gpg; `gpg.*program` and `gpg.*command`;
+  `fetch.bundleURI` and `transfer.bundleURI`; and under `lfs` everything except
+  `repositoryformatversion`,
   `access`, `locksverify`, `fetchinclude`, `fetchexclude`, `allowincompletepush` and
-  `skipdownloaderrors`. A configuration file git would not parse, a bare repository, a
-  remote with several URLs, and for a push a missing local branch or an
-  `objects/info/alternates` file refuse as well. The message names the keys, never their
-  values. Remove them, or use a normal `git push` in the shell, which still works and
-  asks as before.
+  `skipdownloaderrors`. A `remote.<name>.fetch` that writes somewhere other than
+  `refs/remotes/<name>/` refuses too: what arrives from a remote may not become a branch.
+  A configuration file git would not parse, a bare repository, a remote with several URLs,
+  and for a push a missing local branch or an `objects/info/alternates` file refuse as
+  well. The message names the keys, never their values. Remove them, or use a normal
+  `git push` in the shell, which still works and asks as before.
+
+  Reading the configuration and then running git is only worth what the file is worth at
+  the moment git reads it, so two more things refuse the run. Any configuration file git
+  will read that this session could still write: in the git directories, or your own
+  `~/.gitconfig`, `~/.config/git/config` or `/etc/gitconfig`. Inside the launch directory
+  `.git` is protected and a grant that opens a git directory keeps `config`,
+  `config.worktree` and `hooks` read-only, so this refuses only where the model really
+  could still change the file. And a `.git` file or a `commondir` that is not exactly one
+  path and one newline, or a `commondir` that leaves the git directory's own family: this
+  side trims what it reads and git does not, so a `../evil ` would have the configuration
+  checked in `evil` while git read `evil /config`.
 - **Git LFS.** With hooks off the LFS `pre-push` hook does not run, so when the
   repository uses LFS (an `lfs` folder in the git directory, or `filter=lfs` in the top
   `.gitattributes`) the tool runs `git lfs push <remote> refs/heads/<branch>` before the
@@ -359,6 +384,8 @@ tool for this instead, `git_remote`, and Codex itself does the network half of g
   worktree, the index or `HEAD`) that sets anything but the `lfs` keys allowed above,
   such as `lfs.url`, also refuses the push and skips the LFS half of a fetch: that file is
   part of the working tree and could send the objects to another server.
+  `--work-tree` names the checked worktree to git-lfs as well, so the `.lfsconfig` it reads
+  is that file and not one beside a worktree named by the configuration.
 
 ## Build
 

@@ -524,6 +524,100 @@ pub fn find_git_repository(start: &Path) -> Option<GitRepository> {
     })
 }
 
+/// One of the two files that tell git which directory to use, read the way git reads it:
+/// one path and one newline, and nothing else. [`find_git_repository`] trims what it
+/// reads, and git only takes the newline off, so a `commondir` holding `../evil ` would
+/// have Codex check `evil/config` while git read `evil /config`. Content that is not one
+/// plain path says nothing this program can act on.
+fn read_pointer(path: &Path, what: &str) -> Result<Option<String>, String> {
+    let metadata = match path.symlink_metadata() {
+        Ok(metadata) => metadata,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => {
+            return Err(format!(
+                "the repository's `{what}` could not be read: {err}"
+            ));
+        }
+    };
+    // git follows a symlink here and reads whatever is on the other side, which this
+    // check cannot see, so a name that is not a plain file of its own is refused.
+    if !metadata.is_file() {
+        return Err(format!(
+            "the repository's `{what}` is not a regular file, so it is not known what git reads"
+        ));
+    }
+    let contents = std::fs::read(path)
+        .map_err(|err| format!("the repository's `{what}` could not be read: {err}"))?;
+    let problem = format!("the repository's `{what}` does not hold one plain path");
+    let text = String::from_utf8(contents).map_err(|_| problem.clone())?;
+    let line = text.strip_suffix('\n').ok_or_else(|| problem.clone())?;
+    let plain = !line.is_empty()
+        && !line.starts_with([' ', '\t'])
+        && !line.ends_with([' ', '\t'])
+        // `char::is_control` covers the newline, the carriage return and the NUL, which
+        // git would pass on to a path or treat as part of one.
+        && !line.chars().any(char::is_control);
+    plain.then_some(Some(line.to_string())).ok_or(problem)
+}
+
+/// Whether git uses exactly the directories `repo` names, as far as the two files that
+/// name them go: the worktree's `.git`, where it is a file, and `commondir` inside the
+/// git directory. Each must hold one path and one newline and nothing more (see
+/// [`read_pointer`]), and the common directory must be the git directory itself or one of
+/// the folders above it, so that it cannot name some other repository's configuration and
+/// objects.
+///
+/// The git remote broker runs git outside the sandbox on this resolution and asks first.
+pub fn git_reads_these_directories(repo: &GitRepository) -> Result<(), String> {
+    let dot_git = repo.worktree_top.join(".git");
+    // A `.git` folder names nothing: the git directory is the one that was found.
+    if dot_git
+        .symlink_metadata()
+        .is_ok_and(|metadata| metadata.is_file())
+    {
+        let line = read_pointer(&dot_git, ".git")?
+            .ok_or("the repository's `.git` file holds nothing, so git finds no repository")?;
+        // `gitdir: <path>`; git takes the spaces after the colon, and only those.
+        let pointer = line
+            .trim_start_matches([' ', '\t'])
+            .strip_prefix("gitdir:")
+            .ok_or("the repository's `.git` file is not a `gitdir:` pointer")?
+            .trim_start_matches([' ', '\t']);
+        if pointer.is_empty() {
+            return Err("the repository's `.git` file names no folder".to_string());
+        }
+        let named = repo
+            .worktree_top
+            .join(pointer)
+            .canonicalize()
+            .map_err(|_| "the `.git` file names a folder that is not there".to_string())?;
+        if named != repo.git_dir {
+            return Err(
+                "the `.git` file does not name the git directory that was checked".to_string(),
+            );
+        }
+    }
+    if let Some(line) = read_pointer(&repo.git_dir.join("commondir"), "commondir")? {
+        let named = repo.git_dir.join(&line).canonicalize().map_err(|_| {
+            "the repository's `commondir` names a folder that is not there".to_string()
+        })?;
+        if named != repo.common_dir {
+            return Err(
+                "the repository's `commondir` does not name the git directory that was checked"
+                    .to_string(),
+            );
+        }
+        if !repo.git_dir.starts_with(&named) {
+            return Err(
+                "the repository's `commondir` names a folder that is neither the git directory \
+                 nor one above it"
+                    .to_string(),
+            );
+        }
+    }
+    Ok(())
+}
+
 /// What the user approved at startup, before there was a session to record it in: see
 /// [`OutsideGitDir`]. Process-wide like [`APPROVED_PARENT_ITEMS`]; every session reads it
 /// together with its own grants, so it is a session grant in all but storage.

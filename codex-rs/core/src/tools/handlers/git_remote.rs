@@ -189,10 +189,16 @@ impl ToolExecutor<ToolInvocation> for GitRemoteHandler {
                 .collect();
             let approved =
                 |dir: &Path| git_dir_approved(dir, &roots, &policy, cwd.as_path());
+            // What the session could still change while it runs. A configuration file
+            // git is about to read must not be one of those: the check is worth only as
+            // much as the file it read, and a background loop can win the gap between.
+            let config_is_writable =
+                |path: &Path| policy.can_write_local_path_with_cwd(path, cwd.as_path());
             let plan = git_remote::prepare(
                 cwd.as_path(),
                 request.clone(),
                 &approved,
+                &config_is_writable,
                 BrokerMode::Product,
             )
             .map_err(respond)?;
@@ -213,6 +219,7 @@ impl ToolExecutor<ToolInvocation> for GitRemoteHandler {
                 cwd.as_path(),
                 request,
                 &approved,
+                &config_is_writable,
                 BrokerMode::Product,
             )
             .map_err(respond)?;

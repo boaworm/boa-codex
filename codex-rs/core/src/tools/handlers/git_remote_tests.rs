@@ -71,6 +71,50 @@ fn git_dir_outside_the_launch_directory_needs_a_write_grant() {
 }
 
 #[test]
+fn the_configuration_of_a_confined_repository_is_not_writable() {
+    // The broker's promise rests on this: what it checked is what git then reads, because
+    // nothing in the session can change it in between. The folder is writable, the git
+    // directory inside it is not, and a grant that opens the git directory for writing
+    // keeps the configuration and the hooks out of it.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let base = dir.path().canonicalize().expect("canonical");
+    let launch = base.join("repo");
+    for folder in [launch.join(".git"), launch.join(".git/refs")] {
+        std::fs::create_dir_all(folder).expect("folder");
+    }
+    let baseline = CwdConfinement::new(vec![abs(&launch)], Vec::new(), false, false)
+        .expect("confined")
+        .apply(&PermissionProfile::workspace_write(), None);
+    let policy = effective_permission_profile(&baseline, None).file_system_sandbox_policy();
+    let can_write = |path: &Path| policy.can_write_local_path_with_cwd(path, &launch);
+
+    assert!(can_write(&launch.join("new file.txt")));
+    // The files that say what git runs and where it goes. Other paths in the git directory
+    // are writable, which is why the broker reads the refs and the branches itself.
+    for protected in [".git/config", ".git/config.worktree", ".git/hooks/pre-push"] {
+        assert!(
+            !can_write(&launch.join(protected)),
+            "{protected} is writable"
+        );
+    }
+
+    // A command that was granted the git directory still cannot plant a configuration.
+    let granted = AdditionalPermissionProfile {
+        file_system: Some(FileSystemPermissions::from_read_write_roots(
+            /*read*/ None,
+            Some(vec![abs(&launch.join(".git"))]),
+        )),
+        ..Default::default()
+    };
+    let granted_policy =
+        effective_permission_profile(&baseline, Some(&granted)).file_system_sandbox_policy();
+    let can_write = |path: &Path| granted_policy.can_write_local_path_with_cwd(path, &launch);
+    assert!(can_write(&launch.join(".git/index")));
+    assert!(!can_write(&launch.join(".git/config")));
+    assert!(!can_write(&launch.join(".git/hooks/pre-push")));
+}
+
+#[test]
 fn the_tool_takes_no_free_form_arguments() {
     let ToolSpec::Function(tool) = create_git_remote_tool() else {
         panic!("git_remote is a function tool");

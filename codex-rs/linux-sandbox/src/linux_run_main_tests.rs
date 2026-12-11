@@ -384,11 +384,11 @@ fn file_with_contents_target_is_created_with_its_contents_and_removed_after() {
     let changed = temp_dir.path().join("changed-commondir");
 
     let registrations = register_synthetic_mount_targets(&[
-        crate::bwrap::SyntheticMountTarget::missing_with_contents(&created, b"."),
-        crate::bwrap::SyntheticMountTarget::missing_with_contents(&changed, b"."),
+        crate::bwrap::SyntheticMountTarget::missing_with_contents(&created, b".\n"),
+        crate::bwrap::SyntheticMountTarget::missing_with_contents(&changed, b".\n"),
     ]);
-    assert_eq!(std::fs::read(&created).expect("read created"), b".");
-    assert_eq!(std::fs::read(&changed).expect("read changed"), b".");
+    assert_eq!(std::fs::read(&created).expect("read created"), b".\n");
+    assert_eq!(std::fs::read(&changed).expect("read changed"), b".\n");
     std::fs::write(&changed, "../other").expect("change file");
 
     cleanup_synthetic_mount_targets(&registrations);

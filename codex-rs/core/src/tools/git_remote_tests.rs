@@ -46,7 +46,19 @@ fn fetch(branch: Option<&str>, prune: bool) -> GitRemoteRequest {
 }
 
 fn prepared(repo: &Path, request: GitRemoteRequest) -> Result<GitRemotePlan, String> {
-    prepare(repo, request, &|_| true, BrokerMode::Product)
+    // Nothing outside the git directory is writable, which is the ordinary case and the
+    // one these tests are about; the tests about writable files pass their own answer.
+    prepare(repo, request, &|_| true, &|_| false, BrokerMode::Product)
+}
+
+/// The same, with this session able to write `path` and nothing else.
+fn prepared_writing(
+    repo: &Path,
+    request: GitRemoteRequest,
+    writable: &Path,
+) -> Result<GitRemotePlan, String> {
+    let is_writable = |path: &Path| path == writable;
+    prepare(repo, request, &|_| true, &is_writable, BrokerMode::Product)
 }
 
 /// `None`, with a note, where the tests cannot run git.
@@ -223,6 +235,7 @@ fn every_family_of_dangerous_local_keys_is_refused() {
         ("[core]\n\tfsmonitor = /tmp/monitor", "core.fsmonitor"),
         ("[core]\n\tfsmonitor = true", "core.fsmonitor"),
         ("[core]\n\talternateRefsCommand = x", "core.alternaterefscommand"),
+        ("[core]\n\tworktree = /elsewhere", "core.worktree"),
         ("[credential]\n\thelper = !evil", "credential.helper"),
         ("[credential \"https://dev.azure.com\"]\n\tuseHttpPath = true", "credential.*.usehttppath"),
         ("[url \"https://evil.example/\"]\n\tinsteadOf = https://dev.azure.com/", "url.*.insteadof"),
@@ -242,6 +255,9 @@ fn every_family_of_dangerous_local_keys_is_refused() {
         ("[remote \"origin\"]\n\tproxy = http://evil.example", "remote.*.proxy"),
         ("[remote \"origin\"]\n\tvcs = hg", "remote.*.vcs"),
         ("[remote \"origin\"]\n\tlfsurl = https://evil.example/lfs", "remote.*.lfsurl"),
+        ("[remote \"origin\"]\n\tpromisor = true", "remote.*.promisor"),
+        ("[remote \"origin\"]\n\tpartialCloneFilter = blob:none", "remote.*.partialclonefilter"),
+        ("[extensions]\n\tpartialClone = origin", "extensions.partialclone"),
         ("[protocol]\n\tallow = always", "protocol.allow"),
         ("[protocol \"ext\"]\n\tallow = always", "protocol.*.allow"),
         ("[include]\n\tpath = /tmp/more", "include.path"),
@@ -256,6 +272,9 @@ fn every_family_of_dangerous_local_keys_is_refused() {
         ("[lfs]\n\turl = https://evil.example/lfs", "lfs.url"),
         ("[lfs \"customtransfer.x\"]\n\tpath = evil", "lfs.*.path"),
         ("[fetch]\n\tbundleURI = https://evil.example/b", "fetch.bundleuri"),
+        ("[push]\n\tpushOption = audit=me", "push.pushoption"),
+        ("[push]\n\tgpgSign = true", "push.gpgsign"),
+        ("[push \"x\"]\n\tpushOption = audit=me", "push.*.pushoption"),
     ] {
         assert_eq!(refused_config_keys(&config(text)), vec![name.to_string()], "{text}");
     }
@@ -264,6 +283,11 @@ fn every_family_of_dangerous_local_keys_is_refused() {
 #[test]
 fn ordinary_local_configuration_is_accepted() {
     let text = "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\tfsmonitor = false\n\tautocrlf = input\n[remote \"origin\"]\n\turl = https://org@dev.azure.com/org/Project/_git/Repo\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n\tpushurl = https://dev.azure.com/org/Project/_git/Repo\n\tprune = true\n[branch \"main\"]\n\tremote = origin\n\tmerge = refs/heads/main\n[user]\n\tname = Some One\n[http]\n\tpostBuffer = 524288000\n\tsslVerify = true\n[lfs]\n\trepositoryformatversion = 0\n[lfs \"https://dev.azure.com/org/Project/_git/Repo.git/info/lfs\"]\n\taccess = basic\n[gpg]\n\tformat = ssh\n[push]\n\tautoSetupRemote = true\n";
+    assert_eq!(refused_config_keys(&config(text)), Vec::<String>::new());
+
+    // A push that signs nothing and sends no options; what it says about tags and force is
+    // answered on the command line rather than refused here.
+    let text = "[core]\n\tbare = false\n[remote \"origin\"]\n\turl = https://example.com/a.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[push]\n\tdefault = simple\n\tfollowTags = true\n\tuseForceIfIncludesTip = true\n";
     assert_eq!(refused_config_keys(&config(text)), Vec::<String>::new());
 }
 
@@ -334,7 +358,14 @@ fn unusable_remotes_and_repositories_are_refused() {
 #[test]
 fn unapproved_git_directory_is_refused() {
     let (_dir, repo) = file_repo(ORIGIN);
-    let err = prepare(&repo, push("main"), &|_| false, BrokerMode::Product).expect_err("refused");
+    let err = prepare(
+        &repo,
+        push("main"),
+        &|_| false,
+        &|_| false,
+        BrokerMode::Product,
+    )
+    .expect_err("refused");
     assert!(err.contains("has not approved"), "{err}");
     assert!(err.contains(&repo.join(".git").display().to_string()), "{err}");
 
@@ -349,9 +380,175 @@ fn unapproved_git_directory_is_refused() {
         .expect(".git file");
     let common = repo.join(".git");
     let only_own = |dir: &Path| dir != common;
-    let err = prepare(&worktree, push("main"), &only_own, BrokerMode::Product)
-        .expect_err("refused");
+    let err = prepare(
+        &worktree,
+        push("main"),
+        &only_own,
+        &|_| false,
+        BrokerMode::Product,
+    )
+    .expect_err("refused");
     assert!(err.contains(&common.display().to_string()), "{err}");
+}
+
+#[test]
+fn a_configuration_the_session_could_still_write_refuses_the_run() {
+    let (_dir, repo) = file_repo(ORIGIN);
+    let config = repo.join(".git/config");
+
+    // Writable: the check and the run could be given different files.
+    let err = prepared_writing(&repo, fetch(None, false), &config).expect_err("refused");
+    assert!(err.contains("can be written"), "{err}");
+    assert!(err.contains("git push"), "{err}");
+    assert!(err.contains(&config.display().to_string()), "{err}");
+    assert!(!err.contains("dev.azure.com"), "{err}");
+
+    // The same repository, with the file outside the session's reach: allowed.
+    assert!(prepared(&repo, fetch(None, false)).is_ok());
+
+    // A `config.worktree` that is not there yet is still a file git may read.
+    std::fs::write(
+        repo.join(".git/config"),
+        format!("{ORIGIN}[extensions]\n\tworktreeConfig = true\n"),
+    )
+    .expect("config");
+    let worktree_config = repo.join(".git/config.worktree");
+    std::fs::write(&worktree_config, "[user]\n\tname = Some One\n").expect("config.worktree");
+    let err = prepared_writing(&repo, fetch(None, false), &worktree_config).expect_err("refused");
+    assert!(err.contains("config.worktree"), "{err}");
+    assert!(prepared(&repo, fetch(None, false)).is_ok());
+}
+
+#[test]
+fn the_configuration_outside_the_repository_is_checked_the_same_way() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let global = dir.path().join("gitconfig");
+    std::fs::write(&global, "[user]\n\tname = Some One\n").expect("gitconfig");
+    let mode = BrokerMode::Test {
+        git_config_global: global.clone(),
+    };
+    assert_eq!(parent_config_files(&mode), vec![global.clone()]);
+
+    // The repository's own files are in order; the user's configuration is something this
+    // session could still write, and git is going to read that one too.
+    let (_dir, repo) = file_repo(ORIGIN);
+    let is_writable = |path: &Path| path == global.as_path();
+    let err =
+        prepare(&repo, fetch(None, false), &|_| true, &is_writable, mode).expect_err("refused");
+    assert!(err.contains("can be written"), "{err}");
+    assert!(err.contains(&global.display().to_string()), "{err}");
+}
+
+/// A worktree whose `.git` file points at `contents` as its `commondir`.
+fn linked_worktree(repo: &Path, contents: &str) -> PathBuf {
+    let worktree_git = repo.join(".git/worktrees/wt");
+    std::fs::create_dir_all(&worktree_git).expect("worktree git dir");
+    std::fs::write(worktree_git.join("HEAD"), "ref: refs/heads/main\n").expect("HEAD");
+    std::fs::write(worktree_git.join("commondir"), contents).expect("commondir");
+    let worktree = repo.parent().expect("parent").join("wt");
+    std::fs::create_dir_all(&worktree).expect("worktree");
+    std::fs::write(
+        worktree.join(".git"),
+        format!("gitdir: {}\n", worktree_git.display()),
+    )
+    .expect(".git file");
+    worktree
+}
+
+#[test]
+fn a_pointer_file_that_is_not_one_plain_path_refuses_the_run() {
+    // `find_git_repository` trims what it reads and git does not, so trailing whitespace
+    // has Codex check one repository while git reads another one's files. These are the
+    // bytes where the trim still finds a repository, so the refusal says why.
+    for (contents, note) in [
+        ("../.. \n", "a trailing space"),
+        ("../..\t\n", "a trailing tab"),
+        ("../..\r\n", "a carriage return"),
+        ("../..\n\n", "an empty second line"),
+        ("\n", "only a newline"),
+    ] {
+        let (_dir, repo) = file_repo(ORIGIN);
+        let worktree = linked_worktree(&repo, contents);
+        let common = repo.join(".git/worktrees/wt");
+
+        let err = prepared(&worktree, push("main")).expect_err("refused");
+        // A lone newline leaves the reader no path at all, so there is no repository to
+        // ask about; the rest get as far as the check that says which file is at fault.
+        let expected = if note == "only a newline" {
+            "not inside a git repository"
+        } else {
+            "commondir"
+        };
+        assert!(err.contains(expected), "{note}: {err}");
+        // The very same bytes with nothing to trim are the ordinary linked worktree.
+        std::fs::write(common.join("commondir"), "../..\n").expect("commondir");
+        assert!(prepared(&worktree, push("main")).is_ok(), "{note}");
+    }
+
+    // Bytes that no reader can make a path out of are refused too, whatever says so first.
+    for (contents, note) in [("../..\n/../..\n", "two lines"), ("../..\0\n", "a NUL")] {
+        let (_dir, repo) = file_repo(ORIGIN);
+        let worktree = linked_worktree(&repo, contents);
+        let err = prepared(&worktree, push("main")).expect_err("refused");
+        assert!(
+            err.contains("commondir") || err.contains("not inside a git repository"),
+            "{note}: {err}"
+        );
+    }
+
+    // `commondir` may not name a repository of its own further afield.
+    let (_dir, repo) = file_repo(ORIGIN);
+    let elsewhere = repo.parent().expect("parent").join("other/.git");
+    std::fs::create_dir_all(elsewhere.join("objects")).expect("other git dir");
+    std::fs::write(elsewhere.join("HEAD"), "ref: refs/heads/main\n").expect("other HEAD");
+    let worktree = linked_worktree(&repo, &format!("{}/\n", elsewhere.display()));
+    let err = prepared(&worktree, push("main")).expect_err("refused");
+    assert!(err.contains("commondir"), "{err}");
+}
+
+/// Fetching one branch uses only the refspec that maps the remote's branches. A second
+/// refspec, such as one for tags, would have git ask the remote for `refs/tags/<branch>`,
+/// which it does not have, and fail the whole fetch.
+#[test]
+fn one_branch_is_fetched_through_the_heads_refspec_only() {
+    let (_dir, repo) = file_repo(
+        "[core]\n\tbare = false\n[remote \"origin\"]\n\turl = https://example.com/a.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n\tfetch = +refs/tags/*:refs/remotes/origin/tags/*\n",
+    );
+    let words = |text: &str| -> Vec<String> { text.split(' ').map(str::to_string).collect() };
+    let plan = prepared(&repo, fetch(Some("main"), false)).expect("prepared");
+    assert_eq!(
+        after_base(&plan, &plan.commands().expect("commands")[0]),
+        words(
+            "fetch --no-recurse-submodules https://example.com/a.git +refs/heads/main:refs/remotes/origin/main"
+        )
+    );
+    // The whole remote still takes every vetted refspec.
+    let plan = prepared(&repo, fetch(None, false)).expect("prepared");
+    assert_eq!(
+        after_base(&plan, &plan.commands().expect("commands")[0]),
+        words(
+            "fetch --no-recurse-submodules https://example.com/a.git +refs/heads/*:refs/remotes/origin/* +refs/tags/*:refs/remotes/origin/tags/*"
+        )
+    );
+
+    // Without a refspec for the branches there is nothing to name one branch by.
+    let (_dir, repo) = file_repo(
+        "[core]\n\tbare = false\n[remote \"origin\"]\n\turl = https://example.com/a.git\n\tfetch = +refs/tags/*:refs/remotes/origin/tags/*\n",
+    );
+    let err = prepared(&repo, fetch(Some("main"), false))
+        .and_then(|plan| plan.commands())
+        .expect_err("refused");
+    assert!(err.contains("refs/heads/*"), "{err}");
+}
+
+/// While a confined command runs, the sandbox leaves `.git/commondir` holding `.\n` on the
+/// host (it masks a missing one so that it cannot be created). A run of the broker at the
+/// same time must still go ahead: that is the git directory itself, one path, one newline.
+#[test]
+fn the_sandbox_commondir_placeholder_is_the_git_directory_itself() {
+    let (_dir, repo) = file_repo(ORIGIN);
+    std::fs::write(repo.join(".git/commondir"), ".\n").expect("commondir");
+    assert!(prepared(&repo, push("main")).is_ok());
 }
 
 #[test]
@@ -438,6 +635,7 @@ fn commands_are_built_in_one_fixed_shape() {
         "submodule.recurse=false",
         "fetch.recurseSubmodules=false",
         "push.recurseSubmodules=no",
+        "push.followTags=false",
         "advice.detachedHead=false",
         "color.ui=false",
     ] {
@@ -445,27 +643,38 @@ fn commands_are_built_in_one_fixed_shape() {
         base.push(setting.to_string());
     }
     base.push(format!("--git-dir={}", repo.join(".git").display()));
+    base.push(format!("--work-tree={}", repo.display()));
     assert_eq!(plan.base_args(), base);
     assert!(plan.git.is_absolute());
 
+    // The fetch names the URL that was read, not the remote: named by the remote, git
+    // looks the URL up in the configuration again when it runs.
     let commands = plan.commands().expect("commands");
     assert_eq!(commands.len(), 1);
     assert_eq!(
         after_base(&plan, &commands[0]),
-        words("fetch --no-recurse-submodules origin")
+        words(
+            "fetch --no-recurse-submodules https://org@dev.azure.com/org/Project/_git/Repo +refs/heads/*:refs/remotes/origin/*"
+        )
     );
     assert_eq!(plan.approval_command().expect("command"), commands[0]);
 
     let plan = prepared(&repo, fetch(Some("feature/x"), true)).expect("prepared");
     assert_eq!(
         after_base(&plan, &plan.commands().expect("commands")[0]),
-        words("fetch --prune --no-recurse-submodules origin feature/x")
+        words(
+            "fetch --prune --no-recurse-submodules https://org@dev.azure.com/org/Project/_git/Repo \
+             +refs/heads/feature/x:refs/remotes/origin/feature/x"
+        )
     );
 
     let plan = prepared(&repo, push("feature/x")).expect("prepared");
     assert_eq!(
         after_base(&plan, &plan.commands().expect("commands")[0]),
-        words("push --no-recurse-submodules origin refs/heads/feature/x:refs/heads/feature/x")
+        words(
+            "push --no-recurse-submodules https://org@dev.azure.com/org/Project/_git/Repo \
+             refs/heads/feature/x:refs/heads/feature/x"
+        )
     );
 
     let plan = prepared(
@@ -480,7 +689,36 @@ fn commands_are_built_in_one_fixed_shape() {
     .expect("prepared");
     assert_eq!(
         after_base(&plan, &plan.commands().expect("commands")[0]),
-        words("push --force-with-lease --no-recurse-submodules origin refs/heads/main:refs/heads/feature/x")
+        words(
+            "push --force-with-lease=refs/heads/feature/x: --no-recurse-submodules \
+             https://org@dev.azure.com/org/Project/_git/Repo refs/heads/main:refs/heads/feature/x"
+        )
+    );
+
+    // With the remote's branch known locally, the expectation is written out with it.
+    std::fs::create_dir_all(repo.join(".git/refs/remotes/origin/feature")).expect("refs folder");
+    std::fs::write(
+        repo.join(".git/refs/remotes/origin/feature/x"),
+        "0123456789012345678901234567890123456789\n",
+    )
+    .expect("remote-tracking ref");
+    let plan = prepared(
+        &repo,
+        GitRemoteRequest::Push {
+            remote: "origin".to_string(),
+            branch: "main".to_string(),
+            remote_branch: "feature/x".to_string(),
+            force_with_lease: true,
+        },
+    )
+    .expect("prepared");
+    assert_eq!(
+        after_base(&plan, &plan.commands().expect("commands")[0]),
+        words(
+            "push --force-with-lease=refs/heads/feature/x:0123456789012345678901234567890123456789 \
+             --no-recurse-submodules https://org@dev.azure.com/org/Project/_git/Repo \
+             refs/heads/main:refs/heads/feature/x"
+        )
     );
 
     // A name that slipped past the first check still cannot become an option.
@@ -492,6 +730,145 @@ fn commands_are_built_in_one_fixed_shape() {
         force_with_lease: false,
     };
     assert!(tampered.commands().is_err());
+    let mut tampered = plan.clone();
+    tampered.request = GitRemoteRequest::Fetch {
+        remote: "origin".to_string(),
+        branch: Some("--prune=evil".to_string()),
+        prune: false,
+    };
+    assert!(tampered.commands().is_err());
+}
+
+#[test]
+fn only_a_refspec_that_stays_in_the_remote_s_own_refs_is_carried() {
+    let refspecs = |text: &str| {
+        let text =
+            format!("[remote \"origin\"]\n\turl = https://example.com/a.git\n\tfetch = {text}\n");
+        fetch_refspecs(&config(&text), "origin")
+    };
+
+    assert_eq!(
+        refspecs("+refs/heads/*:refs/remotes/origin/*"),
+        Ok(vec!["+refs/heads/*:refs/remotes/origin/*".to_string()])
+    );
+    assert_eq!(
+        refspecs("refs/heads/main:refs/remotes/origin/main"),
+        Ok(vec!["refs/heads/main:refs/remotes/origin/main".to_string()])
+    );
+    // A `*` inside a name stands for the same text on both sides, as git has it.
+    assert_eq!(
+        refspecs("+refs/tags/release-*:refs/remotes/origin/release-*"),
+        Ok(vec![
+            "+refs/tags/release-*:refs/remotes/origin/release-*".to_string()
+        ])
+    );
+    // Two of them, as `git remote set-branches --add` leaves them.
+    assert_eq!(
+        fetch_refspecs(
+            &config(
+                "[remote \"origin\"]\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n\tfetch = +refs/tags/*:refs/remotes/origin/tags/*\n"
+            ),
+            "origin"
+        ),
+        Ok(vec![
+            "+refs/heads/*:refs/remotes/origin/*".to_string(),
+            "+refs/tags/*:refs/remotes/origin/tags/*".to_string(),
+        ])
+    );
+
+    for bad in [
+        // What arrives would be a branch, a tag, or another remote's refs.
+        "+refs/heads/*:refs/heads/*",
+        "+refs/heads/*:refs/heads/main",
+        "+refs/heads/*:refs/tags/*",
+        "+refs/heads/*:refs/remotes/other/*",
+        "+refs/heads/*:refs/remotes/origin",
+        "+refs/heads/*:refs/*",
+        "+HEAD:refs/remotes/origin/HEAD",
+        // Not a refspec, or one with something in it that has no business on a command
+        // line.
+        "refs/heads/main",
+        "+refs/heads/*:refs/remotes/origin/*:x",
+        "+refs/heads/*::refs/remotes/origin/*",
+        "+refs/heads/*:refs/remotes/origin/*a*",
+        "+refs/heads/*:!refs/remotes/origin/*",
+        "",
+    ] {
+        assert!(refspecs(bad).is_err(), "{bad:?}");
+    }
+
+    // A remote with no refspec at all: nothing says where the objects would go.
+    assert!(
+        fetch_refspecs(
+            &config("[remote \"origin\"]\n\turl = https://example.com/a.git\n"),
+            "origin"
+        )
+        .is_err()
+    );
+
+    // A `fetch` with no value at all is git's boolean true, not a refspec.
+    assert!(
+        fetch_refspecs(&config("[remote \"origin\"]\n\tfetch\n"), "origin",).is_err(),
+        "a `fetch` without a value"
+    );
+
+    // A quoted value keeps a space that git would then use as part of the destination.
+    let spaced = vec![ConfigEntry {
+        section: "remote".to_string(),
+        subsection: Some("origin".to_string()),
+        key: "fetch".to_string(),
+        value: Some("+refs/heads/*:refs/remotes/origin/ ".to_string()),
+    }];
+    assert!(fetch_refspecs(&spaced, "origin").is_err());
+}
+
+#[test]
+fn a_ref_holds_an_expectation_only_when_it_holds_an_object_id() {
+    let (_dir, repo) = file_repo(ORIGIN);
+    let tracking = repo.join(".git/refs/remotes/origin/main");
+    assert_eq!(
+        ref_object_id(
+            &find_git_repository(&repo).expect("repository"),
+            "refs/remotes/origin/main"
+        ),
+        None
+    );
+    std::fs::create_dir_all(tracking.parent().expect("parent")).expect("folder");
+    for (contents, expected) in [
+        (
+            "0123456789012345678901234567890123456789\n",
+            Some("0123456789012345678901234567890123456789"),
+        ),
+        // A symbolic ref, a short id, a stray space: nothing to expect from these.
+        ("ref: refs/heads/main\n", None),
+        ("0123\n", None),
+        ("0123456789012345678901234567890123456789 \n", None),
+        ("0123456789012345678901234567890123456789", None),
+        ("x123456789012345678901234567890123456789\n", None),
+    ] {
+        std::fs::write(&tracking, contents).expect("ref");
+        let found = ref_object_id(
+            &find_git_repository(&repo).expect("repository"),
+            "refs/remotes/origin/main",
+        );
+        assert_eq!(found.as_deref(), expected, "{contents:?}");
+    }
+
+    // `packed-refs` holds it as well.
+    std::fs::remove_file(&tracking).expect("loose ref");
+    std::fs::write(
+        repo.join(".git/packed-refs"),
+        "# pack-refs with: peeled fully-peeled sorted\n0123456789012345678901234567890123456789 refs/remotes/origin/main\n0123456789012345678901234567890123456789 refs/tags/v1\n^4567\n",
+    )
+    .expect("packed-refs");
+    assert_eq!(
+        ref_object_id(
+            &find_git_repository(&repo).expect("repository"),
+            "refs/remotes/origin/main"
+        )
+        .as_deref(),
+        Some("0123456789012345678901234567890123456789")
+    );
 }
 
 #[test]
@@ -516,12 +893,19 @@ fn lfs_commands_go_with_the_transfer() {
             .collect::<Vec<_>>(),
         vec![
             words("lfs push origin refs/heads/main"),
-            words("push --no-recurse-submodules origin refs/heads/main:refs/heads/main"),
+            words(
+                "push --no-recurse-submodules https://org@dev.azure.com/org/Project/_git/Repo \
+                 refs/heads/main:refs/heads/main"
+            ),
         ]
     );
     let shown = plan.approval_command().expect("command");
     assert_eq!(shown[..2], ["bash".to_string(), "-lc".to_string()]);
-    assert!(shown[2].contains(" lfs push origin refs/heads/main && "), "{}", shown[2]);
+    assert!(
+        shown[2].contains(" lfs push origin refs/heads/main && "),
+        "{}",
+        shown[2]
+    );
     assert!(plan.approval_reason().contains("Git LFS"));
 
     // Fetch: the branch first, then its objects.
@@ -533,7 +917,10 @@ fn lfs_commands_go_with_the_transfer() {
             .map(|command| after_base(&plan, command))
             .collect::<Vec<_>>(),
         vec![
-            words("fetch --no-recurse-submodules origin main"),
+            words(
+                "fetch --no-recurse-submodules https://org@dev.azure.com/org/Project/_git/Repo \
+                 +refs/heads/main:refs/remotes/origin/main"
+            ),
             words("lfs fetch origin refs/remotes/origin/main"),
         ]
     );
@@ -768,7 +1155,15 @@ impl Sandbox {
     }
 
     fn prepare(&self, request: GitRemoteRequest) -> Result<GitRemotePlan, String> {
-        prepare(&self.work(), request, &|_| true, self.mode.clone())
+        // The test's own configuration file is not writable either, which is what the
+        // sandbox makes the case for a repository in the launch directory.
+        prepare(
+            &self.work(),
+            request,
+            &|_| true,
+            &|_| false,
+            self.mode.clone(),
+        )
     }
 
     async fn run(&self, request: GitRemoteRequest) -> GitRemoteOutput {
@@ -799,11 +1194,17 @@ async fn push_delivers_a_commit_without_running_hooks() {
     assert!(output.success, "{}", output.text);
     assert!(output.text.contains("exit code: 0"), "{}", output.text);
     assert!(
-        output.text.starts_with("$ git push --no-recurse-submodules origin refs/heads/main:refs/heads/main\n"),
+        output.text.starts_with(&format!(
+            "$ git push --no-recurse-submodules {} refs/heads/main:refs/heads/main\n",
+            remote.display()
+        )),
         "{}",
         output.text
     );
-    assert_eq!(sandbox.git(&remote, &["rev-parse", "refs/heads/main"]), head);
+    assert_eq!(
+        sandbox.git(&remote, &["rev-parse", "refs/heads/main"]),
+        head
+    );
     assert!(!marker.exists(), "the pre-push hook ran");
 
     // The hook is a live one: the same push by plain git runs it.
@@ -852,7 +1253,10 @@ async fn fetch_brings_a_new_commit_and_changes_nothing_else() {
 
     assert!(output.success, "{}", output.text);
     assert!(
-        output.text.starts_with("$ git fetch --no-recurse-submodules origin\nexit code: 0\n"),
+        output.text.starts_with(&format!(
+            "$ git fetch --no-recurse-submodules {} +refs/heads/*:refs/remotes/origin/*\nexit code: 0\n",
+            sandbox.base.join("remote.git").display()
+        )),
         "{}",
         output.text
     );
@@ -904,8 +1308,90 @@ async fn local_configuration_that_runs_programs_stops_the_broker() {
 
     // And outside the test mode a remote that is a folder is refused.
     sandbox.git(&work, &["config", "--unset", "core.sshCommand"]);
-    let err = prepare(&work, push("main"), &|_| true, BrokerMode::Product).expect_err("refused");
+    let err = prepare(
+        &work,
+        push("main"),
+        &|_| true,
+        &|_| false,
+        BrokerMode::Product,
+    )
+    .expect_err("refused");
     assert!(err.contains("not accepted"), "{err}");
+}
+
+#[tokio::test]
+async fn a_configuration_changed_after_the_check_cannot_move_the_run() {
+    let Some(sandbox) = Sandbox::new() else {
+        return;
+    };
+    let work = sandbox.work();
+    let remote = sandbox.base.join("remote.git");
+    let head = sandbox.git(&work, &["rev-parse", "HEAD"]);
+    sandbox.git(
+        &sandbox.base,
+        &["init", "--quiet", "--bare", "-b", "main", "decoy.git"],
+    );
+    let decoy = sandbox.base.join("decoy.git");
+    let plan = sandbox.prepare(push("main")).expect("prepared");
+
+    // The files change after the check and before the run: another repository under the
+    // same remote name, and a program for git to run on the way. This is what a session
+    // that could write `.git/config` would do between the two, which is why the run takes
+    // the URL from the plan and the configuration is not allowed to be writable.
+    sandbox.git(
+        &work,
+        &["config", "remote.origin.url", &decoy.display().to_string()],
+    );
+
+    // The second check the handler makes before running notices the different repository.
+    let current = prepare(
+        &work,
+        push("main"),
+        &|_| true,
+        &|_| false,
+        sandbox.mode.clone(),
+    )
+    .expect("prepared");
+    assert!(!plan.same_operation(&current));
+
+    // And a key that would make git run a program, added after the check, is refused when
+    // the check is made again.
+    std::fs::write(
+        work.join(".git/config"),
+        format!(
+            "{}[core]\n\tsshCommand = touch '{}'\n",
+            std::fs::read_to_string(work.join(".git/config")).expect("config"),
+            sandbox.base.join("ssh-ran").display()
+        ),
+    )
+    .expect("config");
+    let err = prepare(
+        &work,
+        push("main"),
+        &|_| true,
+        &|_| false,
+        sandbox.mode.clone(),
+    )
+    .expect_err("refused");
+    assert!(err.contains("core.sshcommand"), "{err}");
+
+    // And the run made from the first plan still goes to the remote that was shown.
+    let output = execute(&plan, &CancellationToken::new(), Duration::from_secs(120)).await;
+    assert!(output.success, "{}", output.text);
+    assert_eq!(
+        sandbox.git(&remote, &["rev-parse", "refs/heads/main"]),
+        head
+    );
+    assert!(
+        !decoy.join("refs/heads/main").exists(),
+        "the decoy repository received the branch"
+    );
+    // (git would not call ssh for a remote that is a folder; what matters is that the run
+    // is made of the plan and not of the file as it is by then.)
+    assert!(
+        !sandbox.base.join("ssh-ran").exists(),
+        "git ran the program the file names now"
+    );
 }
 
 #[tokio::test]

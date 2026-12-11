@@ -16,6 +16,18 @@
 //! else would run unsandboxed, with the user's credentials, so such a key refuses the
 //! whole operation. The user's global and system configuration are trusted, they are
 //! the user's own, and are left alone: that is where the credential helper lives.
+//!
+//! Checking that file and then running git is only worth something if nothing changes it
+//! in between, and a session that can write a configuration file can race the check with a
+//! background loop: a fetch answered "for the session" makes the next attempt run without
+//! asking. So two things hold together what the check found. What can be pinned goes on
+//! git's command line, where it wins over every file: the URL rather than the remote name,
+//! the fetch refspec, the worktree whose `.lfsconfig` git-lfs reads, and the settings that
+//! could otherwise start a program or move a push. What cannot be pinned without throwing
+//! away the user's own settings - `core.sshCommand` and `credential.helper`, which live in
+//! the global file - is covered by the other half: the operation is refused when a
+//! configuration file git will read, in the git directories or the user's own, is writable
+//! under the session's current permissions.
 
 use std::collections::BTreeSet;
 use std::collections::VecDeque;
@@ -31,6 +43,7 @@ use std::time::Duration;
 
 use codex_protocol::cwd_confinement::GitRepository;
 use codex_protocol::cwd_confinement::find_git_repository;
+use codex_protocol::cwd_confinement::git_reads_these_directories;
 use codex_protocol::git_config_scan::ConfigEntry;
 use codex_protocol::git_config_scan::parse_strict;
 use serde::Deserialize;
@@ -52,6 +65,9 @@ const MAX_NAME_LEN: usize = 200;
 /// Passed before the subcommand on every run. Command-line configuration wins over
 /// every file, so no hook, file-system monitor, background maintenance or submodule of
 /// the repository runs, and no transport that executes a program is allowed.
+///
+/// These hold for every repository, so they also cover a key that appeared in the
+/// configuration after it was checked: whatever the file says, this wins.
 pub(crate) const HARDENING: &[&str] = &[
     "core.hooksPath=/dev/null",
     "core.fsmonitor=false",
@@ -62,6 +78,8 @@ pub(crate) const HARDENING: &[&str] = &[
     "submodule.recurse=false",
     "fetch.recurseSubmodules=false",
     "push.recurseSubmodules=no",
+    // A push sends one branch and no tags, whatever the repository asks for.
+    "push.followTags=false",
     "advice.detachedHead=false",
     "color.ui=false",
 ];
@@ -313,7 +331,14 @@ pub(crate) fn refused_config_keys(entries: &[ConfigEntry]) -> Vec<String> {
             "core" => {
                 matches!(
                     key,
-                    "sshcommand" | "gitproxy" | "askpass" | "hookspath" | "alternaterefscommand"
+                    "sshcommand"
+                        | "gitproxy"
+                        | "askpass"
+                        | "hookspath"
+                        | "alternaterefscommand"
+                        // Moves the files, and with them the `.lfsconfig` that git-lfs
+                        // reads, to somewhere other than the one that was checked.
+                        | "worktree"
                 ) || (key == "fsmonitor" && entry.as_bool() != Some(false))
             }
             // Credential helpers, URL rewriting, files pulled in from elsewhere (which
@@ -334,10 +359,20 @@ pub(crate) fn refused_config_keys(entries: &[ConfigEntry]) -> Vec<String> {
                     | "vcs"
                     | "lfsurl"
                     | "lfspushurl"
+                    // A lazy fetch pulls from a remote of the repository's choosing,
+                    // during this run and without a word about it in the prompt.
+                    | "promisor"
+                    | "partialclonefilter"
             ),
             "gpg" => key.contains("program") || key.contains("command"),
             "lfs" => !LFS_ALLOWED.contains(&key),
             "fetch" | "transfer" => key == "bundleuri",
+            // Push options go to the far end's hooks, and a signed push runs gpg or
+            // ssh-keygen: neither is what the prompt promises.
+            "push" => matches!(key, "pushoption" | "gpgsign"),
+            // The other half of a partial clone: it makes git fetch from a promisor
+            // remote on demand.
+            "extensions" => key == "partialclone",
             _ => false,
         };
         if refuse {
@@ -382,6 +417,9 @@ pub(crate) struct LocalConfig {
     /// The variables git uses: `config`, and `config.worktree` when the repository has
     /// `extensions.worktreeConfig`.
     pub(crate) effective: Vec<ConfigEntry>,
+    /// Those files themselves. None of them may be writable while the broker runs: what
+    /// was read here is what git is then made to use.
+    pub(crate) paths: Vec<PathBuf>,
 }
 
 fn read_config_file(path: &Path) -> Result<Option<Vec<ConfigEntry>>, String> {
@@ -404,7 +442,8 @@ fn read_config_file(path: &Path) -> Result<Option<Vec<ConfigEntry>>, String> {
 }
 
 pub(crate) fn read_local_config(repo: &GitRepository) -> Result<LocalConfig, String> {
-    let Some(main) = read_config_file(&repo.common_dir.join("config"))? else {
+    let main_path = repo.common_dir.join("config");
+    let Some(main) = read_config_file(&main_path)? else {
         return Err("the repository has no `config` file".to_string());
     };
     let worktree_config = main.iter().any(|entry| {
@@ -416,6 +455,7 @@ pub(crate) fn read_local_config(repo: &GitRepository) -> Result<LocalConfig, Str
     let mut config = LocalConfig {
         all: main.clone(),
         effective: main,
+        paths: vec![main_path],
     };
     let mut others = vec![(repo.common_dir.join("config.worktree"), !linked)];
     if linked {
@@ -424,6 +464,7 @@ pub(crate) fn read_local_config(repo: &GitRepository) -> Result<LocalConfig, Str
     }
     for (path, used_by_git) in others {
         if let Some(entries) = read_config_file(&path)? {
+            config.paths.push(path.clone());
             if used_by_git && worktree_config {
                 config.effective.extend(entries.iter().cloned());
             }
@@ -483,6 +524,153 @@ pub(crate) fn local_branch_exists(repo: &GitRepository, branch: &str) -> bool {
     })
 }
 
+/// The object a ref names in the repository's own files, when it names one: a loose ref
+/// holding an object id, or a line in `packed-refs`. Anything else - a symbolic ref, a
+/// half-written line - is `None`, which means there is nothing here to expect.
+pub(crate) fn ref_object_id(repo: &GitRepository, name: &str) -> Option<String> {
+    let object_id = |text: &str| -> Option<String> {
+        let hex = (text.len() == 40 || text.len() == 64)
+            && text.bytes().all(|byte| byte.is_ascii_hexdigit());
+        hex.then(|| text.to_string())
+    };
+    if validate_name("ref", name).is_err() {
+        return None;
+    }
+    if let Ok(contents) = std::fs::read_to_string(repo.common_dir.join(name)) {
+        return object_id(contents.strip_suffix('\n')?);
+    }
+    std::fs::read_to_string(repo.common_dir.join("packed-refs"))
+        .ok()
+        .and_then(|packed| {
+            packed
+                .lines()
+                .filter(|line| !line.starts_with(['#', '^']))
+                .find_map(|line| {
+                    let (object, ref_name) = line.split_once(' ')?;
+                    (ref_name == name).then(|| object_id(object))?
+                })
+        })
+}
+
+/// A part of a ref name as it goes on the command line: plain characters, no empty part,
+/// and no `*` for a whole part of its own, because that is the trailing wildcard of a
+/// refspec and is checked apart. A `*` inside a part, as in `release-*`, is carried as it
+/// is and stands for the same text on both sides.
+fn is_ref_name(name: &str) -> bool {
+    name.starts_with("refs/")
+        && name.split('/').all(|part| {
+            !part.is_empty()
+                && part != "*"
+                && part != ".."
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '*'))
+        })
+}
+
+/// The `remote.<n>.fetch` refspecs of `remote` in `entries`, vetted for the command line.
+///
+/// A refspec says where what arrives from the remote is written at home, and a
+/// repository's configuration is not trusted, so one that writes outside
+/// `refs/remotes/<remote>/` - into `refs/heads/*`, say - is refused: the model cannot
+/// write the branches itself, and a fetch must not do it for it. The strings come back as
+/// the file has them, because refspecs given on the command line take the place of the
+/// configured ones: what is vetted here is what git uses, whatever the file says by then.
+pub(crate) fn fetch_refspecs(entries: &[ConfigEntry], remote: &str) -> Result<Vec<String>, String> {
+    let mut refspecs = Vec::new();
+    for entry in entries {
+        if entry.section != "remote"
+            || entry.subsection.as_deref() != Some(remote)
+            || entry.key != "fetch"
+        {
+            continue;
+        }
+        let problem =
+            |reason: &str| format!("remote `{remote}` has a `fetch` refspec that {reason}");
+        let spec = entry
+            .value
+            .as_deref()
+            .ok_or_else(|| problem("has no value"))?;
+        let (source, destination) = spec
+            .strip_prefix('+')
+            .unwrap_or(spec)
+            .split_once(':')
+            .ok_or_else(|| problem("is not `what:where`"))?;
+        // git matches the `*` of one side against the other, so either both end in one or
+        // neither does; a `*` anywhere else is not a refspec this tool will carry.
+        if source.ends_with("/*") != destination.ends_with("/*") {
+            return Err(problem("does not use `*` on both sides, or only on one"));
+        }
+        // Where what arrives may go: this remote's own corner of the repository, and never
+        // the `refs/remotes/<remote>` folder itself.
+        if !destination
+            .strip_prefix(&format!("refs/remotes/{remote}/"))
+            .is_some_and(|rest| !rest.is_empty())
+        {
+            return Err(problem(
+                "writes somewhere other than its own `refs/remotes/`; a fetch may not move a branch",
+            ));
+        }
+        let source = source.strip_suffix("/*").unwrap_or(source);
+        let destination = destination.strip_suffix("/*").unwrap_or(destination);
+        if !is_ref_name(source) || !is_ref_name(destination) {
+            return Err(problem("is not made of plain ref names"));
+        }
+        refspecs.push(spec.to_string());
+    }
+    if refspecs.is_empty() {
+        return Err(format!(
+            "the repository's configuration has no `remote.{remote}.fetch`, so git_remote cannot say where what is fetched is written. A normal `git fetch` in the shell still works; it asks for approval."
+        ));
+    }
+    Ok(refspecs)
+}
+
+/// The local ref that holds what `remote` had for `branch` the last time it was fetched,
+/// from the vetted refspec that maps `refs/heads/*`. A lease looks there too, so the
+/// expectation and the lookup are the same ref.
+fn tracking_ref(refspecs: &[String], remote: &str, branch: &str) -> String {
+    refspecs
+        .iter()
+        .find_map(|spec| {
+            let (source, destination) = spec.strip_prefix('+').unwrap_or(spec).split_once(':')?;
+            (source == "refs/heads/*").then(|| destination.replace('*', branch))
+        })
+        .unwrap_or_else(|| format!("refs/remotes/{remote}/{branch}"))
+}
+
+/// The configuration files outside the repository that the git to be run will read: the
+/// user's global file, the XDG one, and the system file. [`child_env`] keeps `HOME` and
+/// `XDG_CONFIG_HOME` and drops `GIT_CONFIG_*`, so these are the paths git will use rather
+/// than the ones this process's environment names. They are the user's own and trusted -
+/// unless this session can write one of them, which refuses the run just like a writable
+/// file in the git directories does.
+pub(crate) fn parent_config_files(mode: &BrokerMode) -> Vec<PathBuf> {
+    let existing = |paths: Vec<PathBuf>| -> Vec<PathBuf> {
+        paths.into_iter().filter(|path| path.is_file()).collect()
+    };
+    match mode {
+        BrokerMode::Product => {
+            let home = std::env::var_os("HOME").map(PathBuf::from);
+            let config_home = std::env::var_os("XDG_CONFIG_HOME")
+                .filter(|path| Path::new(path).is_absolute())
+                .map(PathBuf::from)
+                .or_else(|| home.as_deref().map(|home| home.join(".config")));
+            let xdg = config_home.map(|dir| dir.join("git").join("config"));
+            let mut paths = Vec::new();
+            if let Some(home) = home {
+                paths.push(home.join(".gitconfig"));
+            }
+            paths.extend(xdg);
+            // `GIT_CONFIG_NOSYSTEM` does not reach the child, so git reads this one too.
+            paths.push(PathBuf::from("/etc/gitconfig"));
+            existing(paths)
+        }
+        #[cfg(test)]
+        BrokerMode::Test { git_config_global } => existing(vec![git_config_global.clone()]),
+    }
+}
+
 /// Whether the repository uses Git LFS: an `lfs` folder in a git directory, or
 /// `filter=lfs` in the top `.gitattributes`.
 pub(crate) fn uses_lfs(repo: &GitRepository) -> bool {
@@ -521,17 +709,28 @@ pub(crate) struct GitRemotePlan {
     /// being asked.
     url: String,
     pub(crate) display_url: String,
+    /// The `remote.<n>.fetch` refspecs that were vetted. They go on the command line in
+    /// place of whatever the file holds by then, and one of them says which local ref
+    /// holds the remote's branch.
+    refspecs: Vec<String>,
+    /// For `--force-with-lease`: the object the remote's branch was found to hold, read
+    /// from the local ref while validating. `None` when the ref is not there at all,
+    /// which the command then says must not be there. It is never left to git to decide
+    /// what the lease expects, which without a value means a plain force.
+    lease: Option<String>,
     pub(crate) lfs: LfsStep,
     mode: BrokerMode,
 }
 
 /// Validates `request` for the repository `cwd` is in, without running anything.
-/// `git_dir_approved` says whether a git directory is one the session may use. Errors
-/// are written for the model.
+/// `git_dir_approved` says whether a git directory is one the session may use, and
+/// `config_is_writable` whether the session could change a file under the permissions it
+/// has now. Errors are written for the model.
 pub(crate) fn prepare(
     cwd: &Path,
     request: GitRemoteRequest,
     git_dir_approved: &dyn Fn(&Path) -> bool,
+    config_is_writable: &dyn Fn(&Path) -> bool,
     mode: BrokerMode,
 ) -> Result<GitRemotePlan, String> {
     const SHELL_FALLBACK: &str =
@@ -551,6 +750,11 @@ pub(crate) fn prepare(
             dir.display()
         ));
     }
+    // The two files that tell git which directories to use have to say what was read, to
+    // the byte: git keeps the whitespace that this side trims, so `../evil ` would have
+    // the configuration checked in `evil` and git reading `evil /config`.
+    git_reads_these_directories(&repo)
+        .map_err(|problem| format!("git_remote refused: {problem}. {SHELL_FALLBACK}"))?;
     let config = read_local_config(&repo)
         .map_err(|problem| format!("git_remote refused: {problem}. {SHELL_FALLBACK}"))?;
     let refused = refused_config_keys(&config.all);
@@ -558,6 +762,22 @@ pub(crate) fn prepare(
         return Err(format!(
             "git_remote refused: the repository's own git configuration has settings that make git run a program or redirect the connection, which is not safe outside the sandbox: {}. The user can remove them from the repository's configuration. {SHELL_FALLBACK}",
             refused.join(", ")
+        ));
+    }
+    // Nothing that git is about to read may be something the session can still change: a
+    // background loop in the sandbox would otherwise be free to swap a good file for a bad
+    // one between this check and the run, and a fetch approved for the session asks twice
+    // at most.
+    let outside = parent_config_files(&mode);
+    let changeable = config
+        .paths
+        .iter()
+        .chain(&outside)
+        .find(|path| config_is_writable(path));
+    if let Some(path) = changeable {
+        return Err(format!(
+            "git_remote refused: {} can be written under this session's permissions, so it could change after the check and before git runs. {SHELL_FALLBACK}",
+            path.display()
         ));
     }
     if config
@@ -573,6 +793,11 @@ pub(crate) fn prepare(
     validate_remote_url(&url, &mode).map_err(|problem| {
         format!("git_remote refused: the URL of remote `{remote}` is not accepted: {problem}. {SHELL_FALLBACK}")
     })?;
+    // Read once, then given to git on the command line, where a refspec on it takes the
+    // place of the configured ones: the file has no further say in where what arrives is
+    // written.
+    let refspecs = fetch_refspecs(&config.effective, remote)
+        .map_err(|problem| format!("git_remote refused: {problem}. {SHELL_FALLBACK}"))?;
     if let GitRemoteRequest::Push { branch, .. } = &request {
         if !local_branch_exists(&repo, branch) {
             return Err(format!(
@@ -591,6 +816,18 @@ pub(crate) fn prepare(
             ));
         }
     }
+    // What a forced push is to expect, read here rather than left to git: a lease without
+    // a value is only tied to a remote-tracking ref that happens to be there, and where
+    // there is none it forces.
+    let lease = match &request {
+        GitRemoteRequest::Push {
+            remote,
+            remote_branch,
+            force_with_lease: true,
+            ..
+        } => ref_object_id(&repo, &tracking_ref(&refspecs, remote, remote_branch)),
+        _ => None,
+    };
     let lfs = if uses_lfs(&repo) {
         match working_lfs_config_problem(&repo) {
             None => LfsStep::Run,
@@ -613,6 +850,8 @@ pub(crate) fn prepare(
         repo,
         git,
         url,
+        refspecs,
+        lease,
         lfs,
         mode,
     })
@@ -661,51 +900,92 @@ impl GitRemotePlan {
         // Pinned: git must use the repository that was checked or fail, never search
         // for another one further up.
         args.push(format!("--git-dir={}", self.repo.git_dir.display()));
+        // And the files that go with it. Naming the worktree too leaves nothing for
+        // `core.worktree` (refused, but it could appear after the check) to move: the
+        // `.lfsconfig` git-lfs reads is the one in these files that was checked.
+        args.push(format!("--work-tree={}", self.repo.worktree_top.display()));
         args
     }
 
     /// The fetch or push itself, from the subcommand on.
     fn transfer_args(&self) -> Result<Vec<String>, String> {
         Ok(match &self.request {
-            GitRemoteRequest::Fetch {
-                remote,
-                branch,
-                prune,
-            } => {
+            GitRemoteRequest::Fetch { branch, prune, .. } => {
                 let mut args = strings(&["fetch"]);
                 if *prune {
                     args.push("--prune".to_string());
                 }
                 args.push("--no-recurse-submodules".to_string());
-                args.push(operand(remote)?.to_string());
-                if let Some(branch) = branch {
-                    args.push(operand(branch)?.to_string());
-                }
+                // The URL, not the name: named by the remote, git looks the URL up in the
+                // configuration again when it runs, and `-c remote.<n>.url=` adds to what
+                // is there instead of replacing it.
+                args.push(self.url.clone());
+                args.extend(self.pinned_refspecs(branch.as_deref())?);
                 args
             }
             GitRemoteRequest::Push {
-                remote,
                 branch,
                 remote_branch,
                 force_with_lease,
+                ..
             } => {
+                let (branch, remote_branch) = (operand(branch)?, operand(remote_branch)?);
                 let mut args = strings(&["push"]);
                 if *force_with_lease {
-                    args.push("--force-with-lease".to_string());
+                    // With the expectation written out: the branch on the remote may be
+                    // replaced only if it still holds this object, and after an empty
+                    // colon it must not be there at all. A bare `--force-with-lease`
+                    // protects a branch only when a remote-tracking ref for it happens to
+                    // exist, and is a plain force where it does not.
+                    args.push(format!(
+                        "--force-with-lease=refs/heads/{remote_branch}:{}",
+                        self.lease.clone().unwrap_or_default()
+                    ));
                 }
                 args.push("--no-recurse-submodules".to_string());
-                args.push(operand(remote)?.to_string());
-                args.push(format!(
-                    "refs/heads/{}:refs/heads/{}",
-                    operand(branch)?,
-                    operand(remote_branch)?
-                ));
+                args.push(self.url.clone());
+                args.push(format!("refs/heads/{branch}:refs/heads/{remote_branch}"));
                 args
             }
         })
     }
 
-    /// The `git lfs` command that goes with the transfer, from the subcommand on.
+    /// The refspecs for a fetch: the vetted ones, or the same ones narrowed to one
+    /// branch. With a URL on the command line nothing narrows a refspec by itself, which
+    /// is what the `*` of a configured one would have done, so the substitution of the
+    /// branch for the `*` is done here and the result is checked again on the way out.
+    fn pinned_refspecs(&self, branch: Option<&str>) -> Result<Vec<String>, String> {
+        let Some(branch) = branch else {
+            return Ok(self.refspecs.clone());
+        };
+        let branch = operand(branch)?;
+        // Only the refspec that maps the remote's branches, as `git fetch <remote> <branch>`
+        // would use: a second one (`+refs/pull/*/head:...`, `refs/tags/*:...`) would ask the
+        // remote for a ref named after the branch that it does not have, and fail the fetch.
+        let heads = self.refspecs.iter().find_map(|spec| {
+            let (force, body) = match spec.strip_prefix('+') {
+                Some(body) => ("+", body),
+                None => ("", spec.as_str()),
+            };
+            let (source, destination) = body.split_once(':')?;
+            let prefix = destination.strip_suffix('*')?;
+            (source == "refs/heads/*" && prefix.ends_with('/'))
+                .then(|| format!("{force}refs/heads/{branch}:{prefix}{branch}"))
+        });
+        heads.map(|spec| vec![spec]).ok_or_else(|| {
+            format!(
+                "git_remote refused: remote `{}` has no `refs/heads/*` fetch refspec, so one branch cannot be fetched by name. {}",
+                self.request.remote(),
+                "A normal `git fetch` in the shell still works; it asks for approval."
+            )
+        })
+    }
+
+    /// The `git lfs` command that goes with the transfer, from the subcommand on. The
+    /// remote is named here rather than spelled out: git-lfs takes its endpoint from the
+    /// remote's URL, and the ways to another URL are all closed - the configuration it
+    /// reads has been checked and cannot be written, `lfs.url` and `remote.*.lfsurl` are
+    /// refused, and the worktree whose `.lfsconfig` it reads is named on the command line.
     fn lfs_args(&self) -> Result<Vec<String>, String> {
         Ok(match &self.request {
             GitRemoteRequest::Fetch { remote, branch, .. } => {

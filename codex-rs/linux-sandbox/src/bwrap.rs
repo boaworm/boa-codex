@@ -1211,7 +1211,11 @@ fn append_empty_file_bind_data_args(bwrap_args: &mut BwrapArgs, path: &Path) -> 
 /// `.git/commondir`, and the content that stands in for one that is missing or empty: the git
 /// directory itself. See [`append_read_only_subpath_args`].
 const GIT_COMMONDIR_NAME: &str = "commondir";
-const GIT_COMMONDIR_SELF: &[u8] = b".";
+/// With its newline: git takes only the newline off, and the git remote broker refuses a
+/// `commondir` that is not exactly one path and one newline (see
+/// `codex_protocol::cwd_confinement::git_reads_these_directories`). The host sees this file
+/// while a confined command runs, so a broker run at the same time reads it too.
+const GIT_COMMONDIR_SELF: &[u8] = b".\n";
 
 /// Whether `path` is absent, or an empty regular file: what a protected name that is not there
 /// yet looks like, and what a concurrent sandbox run can leave behind.

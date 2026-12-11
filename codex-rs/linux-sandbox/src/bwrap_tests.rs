@@ -580,7 +580,7 @@ fn missing_git_commondir_is_masked_as_the_git_dir_itself() {
     let targets = synthetic_mount_target_paths(&args);
     assert!(targets.contains(&commondir), "{targets:#?}");
     assert!(targets.contains(&gitdir), "{targets:#?}");
-    assert_eq!(bind_data_contents(&args, &commondir), Some(b".".to_vec()));
+    assert_eq!(bind_data_contents(&args, &commondir), Some(b".\n".to_vec()));
     let commondir_target = args
         .synthetic_mount_targets
         .iter()
@@ -588,7 +588,7 @@ fn missing_git_commondir_is_masked_as_the_git_dir_itself() {
         .expect("commondir target");
     assert_eq!(
         commondir_target.kind(),
-        crate::bwrap::SyntheticMountTargetKind::FileWithContents(b"."),
+        crate::bwrap::SyntheticMountTargetKind::FileWithContents(b".\n"),
         "the host side of the mask is created as `.`, so git outside the sandbox keeps working",
     );
     assert_eq!(bind_data_contents(&args, &gitdir), Some(Vec::new()));
