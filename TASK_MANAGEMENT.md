@@ -37,6 +37,12 @@ tasks/                    gitignored; never committed to this repository
    that down in `NOTES.md` and carries on without it, instead of asking for access.
 6. **Report in `NOTES.md`:** what changed, the commits, the baseline and final test results,
    what is left open, anything the task file got wrong.
+7. **Stay on this platform.** Name the machine's target triple in every task (here
+   `aarch64-unknown-linux-gnu`). Agents build, test and fetch only for it, always with
+   `--release`; never a plain `cargo fetch` (it downloads every platform's crates in
+   `Cargo.lock`, including the Windows ones), never `rustup target add` or cross-compiling.
+   They do not edit, build or test Windows or macOS code unless the task names it; a needed
+   counterpart there goes into `NOTES.md` as a follow-up.
 
 ## Creating a task
 
@@ -77,7 +83,7 @@ on, and say what "done" means. Sections, in order:
 1. **Title:** `# TASK NN: <one-line problem> (P0..P3)`.
 2. **Origin:** where it was split from, base commit, date, "effort NN of MM". Other tasks are
    referred to by number; their files are `tasks/<NN>/TASK.md`.
-3. **Rules and environment.** The six rules above with `$T` spelled out, and this block,
+3. **Rules and environment.** The seven rules above with `$T` spelled out, and this block,
    checked on the target machine (toolchain name, paths):
 
    ```bash
@@ -156,5 +162,14 @@ inside `$T` without new permissions.
 - **`TMPDIR` inside a git repository makes a few tests fail**, and so does binding sockets
   inside the agent sandbox. Record a baseline first so these are not mistaken for
   regressions.
+- **Agents wander off-platform.** One agent ran a plain `cargo fetch` and downloaded the
+  Windows crates in `Cargo.lock`, then ran a debug `cargo test`. Hence rule 7: name the
+  target triple and `--release` in the task, and say that other platforms are out of scope.
+- **The agent's own sandbox hides the toolchain.** Under boa-codex's confinement a command
+  sees only the working directory and system paths: `~/.rustup` and `~/.cargo` do not exist
+  from inside. Copy the toolchain into the task (`$T/toolchain`, about 600 MB) and put
+  `$T/toolchain/bin` on `PATH` instead of `RUSTUP_HOME`. Codex's own home must sit outside
+  the task directory: inside it, bwrap fails to start the session (it mounts `.codex`
+  read-only and then cannot create the missing `.credentials.json` mount target).
 - **Debug builds rebuild everything.** Only the release profile had a warm cache; use
   `--release`, or copy a warm `target/` into the clone.
