@@ -7,7 +7,7 @@ use codex_protocol::shell_environment::scrub_non_inheritable_env_vars;
 
 use crate::GitToolingError;
 
-const DISABLED_HOOKS_PATH: &str = if false { "NUL" } else { "/dev/null" };
+const GIT_PROGRAM: &str = "git";
 
 /// Encodes Git overrides without treating equals signs in keys as separators.
 pub fn git_config_override_env(
@@ -115,21 +115,28 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    let iterator = args.into_iter();
-    let (lower, upper) = iterator.size_hint();
-    let mut args_vec = Vec::with_capacity(upper.unwrap_or(lower) + 4);
-    args_vec.push(OsString::from("-c"));
-    args_vec.push(OsString::from(crate::SAFE_BARE_REPOSITORY_CONFIG));
-    // Keep internal Git helper commands independent of configured hook directories.
-    args_vec.push(OsString::from("-c"));
-    args_vec.push(OsString::from(format!(
-        "core.hooksPath={DISABLED_HOOKS_PATH}"
-    )));
-    for arg in iterator {
-        args_vec.push(OsString::from(arg.as_ref()));
-    }
+    let args: Vec<OsString> = args
+        .into_iter()
+        .map(|arg| arg.as_ref().to_os_string())
+        .collect();
+    // One hardened constructor: repository-selected programs stay out of argv, and the
+    // filter drivers Git could execute are blanked before the command runs. No answer
+    // from the query means no run: an unenumerated driver can still be assigned by the
+    // repository's own `.gitattributes`.
+    let Some(filter_overrides) =
+        crate::blocking_filter_blanking_for_command(Path::new(GIT_PROGRAM), dir, &args, env)
+    else {
+        return Err(GitToolingError::FilterDriversUnavailable {
+            command: build_command_string(&args),
+        });
+    };
+    let args_vec =
+        crate::hardened_git_args(&args, crate::FsmonitorOverride::Disabled, &filter_overrides);
     let command_string = build_command_string(&args_vec);
-    let mut command = codex_utils_process::background_command("git");
+    let mut command = codex_utils_process::background_command(GIT_PROGRAM);
+    // Inherited Git environment is removed first, so the caller's own repository
+    // selection below is the only one the child sees.
+    crate::isolate_git_environment(&mut command);
     command.current_dir(dir);
     if let Some(envs) = env {
         for (key, value) in envs {

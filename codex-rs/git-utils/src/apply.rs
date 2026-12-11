@@ -10,9 +10,12 @@ use codex_protocol::shell_environment::scrub_non_inheritable_env_vars;
 use once_cell::sync::Lazy;
 use regex::Regex;
 use std::ffi::OsStr;
+use std::ffi::OsString;
 use std::io;
 use std::path::Path;
 use std::path::PathBuf;
+
+const GIT_PROGRAM: &str = "git";
 
 /// Parameters for invoking [`apply_git_patch`].
 #[derive(Debug, Clone)]
@@ -125,12 +128,15 @@ pub fn apply_git_patch(req: &ApplyGitRequest) -> io::Result<ApplyGitResult> {
 }
 
 fn resolve_git_root(cwd: &Path) -> io::Result<PathBuf> {
-    let mut command = std::process::Command::new("git");
-    command
-        .args(["-c", crate::SAFE_BARE_REPOSITORY_CONFIG])
-        .arg("rev-parse")
-        .arg("--show-toplevel")
-        .current_dir(cwd);
+    // `rev-parse` reads no worktree contents, so no filter driver is at risk here.
+    let argv = crate::hardened_git_args(
+        &["rev-parse", "--show-toplevel"],
+        crate::FsmonitorOverride::Disabled,
+        &[],
+    );
+    let mut command = std::process::Command::new(GIT_PROGRAM);
+    crate::isolate_git_environment(&mut command);
+    command.args(&argv).current_dir(cwd);
     scrub_non_inheritable_env_vars(&mut command);
     let out = command.output()?;
     let code = out.status.code().unwrap_or(-1);
@@ -153,20 +159,52 @@ fn write_temp_patch(diff: &str) -> io::Result<(tempfile::TempDir, PathBuf)> {
 }
 
 fn run_git(cwd: &Path, git_cfg: &[String], args: &[String]) -> io::Result<(i32, String, String)> {
-    let mut cmd = std::process::Command::new("git");
-    for p in git_cfg {
-        cmd.arg(p);
-    }
-    cmd.args(["-c", crate::SAFE_BARE_REPOSITORY_CONFIG]);
-    for a in args {
-        cmd.arg(a);
-    }
+    let argv = hardened_apply_args(cwd, git_cfg, args)?;
+    let mut cmd = std::process::Command::new(GIT_PROGRAM);
+    crate::isolate_git_environment(&mut cmd);
+    cmd.args(&argv).current_dir(cwd);
     scrub_non_inheritable_env_vars(&mut cmd);
-    let out = cmd.current_dir(cwd).output()?;
+    let out = cmd.output()?;
     let code = out.status.code().unwrap_or(-1);
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     Ok((code, stdout, stderr))
+}
+
+/// Builds argv for one patch-stage `git` call through the shared hardened
+/// constructor.
+///
+/// `git apply --3way` and `git add` refresh index entries, which hashes worktree
+/// files through the configured clean filter, so the drivers Git could run are
+/// blanked. When the configured drivers cannot be read the call is refused, because a
+/// driver that `.gitattributes` assigns would otherwise run unenumerated. The operator's
+/// `CODEX_APPLY_GIT_CFG` overrides come first, because the last value Git sees for a key
+/// wins and Codex's own overrides must win.
+fn hardened_apply_args(
+    cwd: &Path,
+    git_cfg: &[String],
+    args: &[impl AsRef<OsStr>],
+) -> io::Result<Vec<OsString>> {
+    // `git apply` and `git add` run in the repository root found by `rev-parse`, so
+    // the driver query needs no extra repository selection.
+    let Some(filter_overrides) = crate::blocking_filter_blanking_for_command(
+        Path::new(GIT_PROGRAM),
+        cwd,
+        args,
+        /*env*/ None,
+    ) else {
+        return Err(io::Error::other(
+            "refusing to stage this patch: the repository's configured git filter drivers could \
+             not be read, and an unread driver could still be assigned by .gitattributes",
+        ));
+    };
+    let mut argv: Vec<OsString> = git_cfg.iter().map(OsString::from).collect();
+    argv.extend(crate::hardened_git_args(
+        args,
+        crate::FsmonitorOverride::Disabled,
+        &filter_overrides,
+    ));
+    Ok(argv)
 }
 
 fn quote_shell(s: &str) -> String {
@@ -335,15 +373,16 @@ pub fn stage_paths(git_root: &Path, diff: &str) -> io::Result<()> {
     if existing.is_empty() {
         return Ok(());
     }
-    let mut cmd = std::process::Command::new("git");
-    cmd.args(["-c", crate::SAFE_BARE_REPOSITORY_CONFIG]);
-    cmd.arg("add");
-    cmd.arg("--");
-    for p in &existing {
-        cmd.arg(OsStr::new(p));
-    }
+    let mut args: Vec<OsString> = Vec::with_capacity(existing.len() + 2);
+    args.push(OsString::from("add"));
+    args.push(OsString::from("--"));
+    args.extend(existing.iter().map(|path| OsStr::new(path).to_os_string()));
+    let argv = hardened_apply_args(git_root, &[], &args)?;
+    let mut cmd = std::process::Command::new(GIT_PROGRAM);
+    crate::isolate_git_environment(&mut cmd);
+    cmd.args(&argv).current_dir(git_root);
     scrub_non_inheritable_env_vars(&mut cmd);
-    let out = cmd.current_dir(git_root).output()?;
+    let out = cmd.output()?;
     let _code = out.status.code().unwrap_or(-1);
     // We do not hard fail staging; best-effort is OK. Return Ok even on non-zero.
     Ok(())

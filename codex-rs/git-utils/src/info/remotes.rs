@@ -61,6 +61,8 @@ async fn get_git_remote_urls_with_progress(
         &["config", "--null", "--get-regexp", r"^(remote\.|url\.)"],
         cwd,
         crate::FsmonitorOverride::Disabled,
+        // A config query reads no worktree contents, so no filter driver is at risk.
+        &[],
     );
     command.env_remove("GIT_CONFIG");
     let config = run_git_command_with_timeout_output(&mut command, GIT_COMMAND_TIMEOUT).await?;
@@ -183,6 +185,9 @@ pub(crate) async fn git_resets_empty_fetch_url(cwd: &Path) -> Option<bool> {
         ],
         cwd,
         crate::FsmonitorOverride::Disabled,
+        // `ls-remote --get-url` resolves the configured URL locally and never reaches
+        // the transport, so no remote helper can run.
+        &[],
     );
     command
         .env("GIT_CONFIG_GLOBAL", null_device)

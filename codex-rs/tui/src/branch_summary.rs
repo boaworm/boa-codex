@@ -21,6 +21,7 @@ use crate::workspace_command::WorkspaceCommand;
 use crate::workspace_command::WorkspaceCommandError;
 use crate::workspace_command::WorkspaceCommandExecutor;
 use crate::workspace_command::WorkspaceCommandOutput;
+use crate::workspace_command::hardened_git_command;
 
 /// Additions and deletions between `HEAD` and a branch comparison base.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -214,6 +215,11 @@ async fn get_git_remotes(runner: &dyn WorkspaceCommandExecutor, cwd: &Path) -> O
 /// The lookup prefers remote-tracking refs over local branches so feature-only clones and stale
 /// local `main` branches do not inflate the status-line diff. When no remote default is available,
 /// local `main` or `master` is used as a last resort.
+///
+/// `git remote show <remote>` used to fill in a remote whose `refs/remotes/<remote>/HEAD` is
+/// missing. It contacts the remote, and `git remote show -n` answers `HEAD branch: (not
+/// queried)`, so no local-only reading answers that question; Codex's own git calls never
+/// reach a network, and the lookup stops at the local refs.
 async fn get_default_branch(
     runner: &dyn WorkspaceCommandExecutor,
     cwd: &Path,
@@ -222,11 +228,6 @@ async fn get_default_branch(
     for remote in remotes {
         if let Some(branch) =
             get_remote_default_branch_from_symbolic_ref(runner, cwd, &remote).await
-        {
-            return Some(branch);
-        }
-
-        if let Some(branch) = get_remote_default_branch_from_remote_show(runner, cwd, &remote).await
         {
             return Some(branch);
         }
@@ -263,40 +264,6 @@ async fn get_remote_default_branch_from_symbolic_ref(
     Some(DefaultBranch {
         merge_ref: trimmed.to_string(),
     })
-}
-
-/// Parses `git remote show` output to discover a remote's default branch ref.
-///
-/// This is a fallback for repositories where `refs/remotes/<remote>/HEAD` is not configured but
-/// `git remote show` can still report the upstream HEAD branch. The concrete remote-tracking ref
-/// must already exist locally before it is accepted.
-async fn get_remote_default_branch_from_remote_show(
-    runner: &dyn WorkspaceCommandExecutor,
-    cwd: &Path,
-    remote: &str,
-) -> Option<DefaultBranch> {
-    let output = run_git_command(runner, cwd, &["remote", "show", remote])
-        .await
-        .ok()?;
-    if !output.success() {
-        return None;
-    }
-
-    for line in output.stdout.lines() {
-        let line = line.trim();
-        let Some(rest) = line.strip_prefix("HEAD branch:") else {
-            continue;
-        };
-        let name = rest.trim();
-        let remote_ref = format!("refs/remotes/{remote}/{name}");
-        if !name.is_empty() && git_ref_exists(runner, cwd, &remote_ref).await {
-            return Some(DefaultBranch {
-                merge_ref: remote_ref,
-            });
-        }
-    }
-
-    None
 }
 
 /// Falls back to local `main` or `master` when no remote default branch can be found.
@@ -469,19 +436,24 @@ fn repo_search_order_from_output(stdout: &str) -> Option<Vec<String>> {
 }
 
 /// Runs a git command through the workspace-command abstraction.
+///
+/// The probes read the repository the workspace points at, which can be a clone whose
+/// configuration names programs Git will execute, so they carry the shared hardening
+/// overrides. `branch-changes` compares two commits and needs no path attributes, so the
+/// attribute sources are blanked instead of paying one extra round trip per probe to
+/// enumerate the configured filter drivers.
 async fn run_git_command(
     runner: &dyn WorkspaceCommandExecutor,
     cwd: &Path,
     args: &[&str],
 ) -> Result<WorkspaceCommandOutput, crate::workspace_command::WorkspaceCommandError> {
-    let mut argv = Vec::with_capacity(args.len() + 3);
-    argv.push("git".to_string());
-    argv.push("-c".to_string());
-    argv.push(codex_git_utils::SAFE_BARE_REPOSITORY_CONFIG.to_string());
-    argv.extend(args.iter().map(|arg| (*arg).to_string()));
-    runner
-        .run(WorkspaceCommand::new(argv, cwd.to_path_buf()).env("GIT_OPTIONAL_LOCKS", "0"))
-        .await
+    let command = hardened_git_command(
+        args,
+        cwd,
+        codex_git_utils::FsmonitorOverride::Disabled,
+        &codex_git_utils::attribute_blanking_overrides(),
+    );
+    runner.run(command).await
 }
 
 /// Runs a GitHub CLI command through the workspace-command abstraction.
@@ -508,7 +480,9 @@ async fn run_gh_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workspace_command::GIT_PROGRAM;
     use crate::workspace_command::WorkspaceCommand;
+    use crate::workspace_command::hardened_git_argv;
     use pretty_assertions::assert_eq;
     use std::future::Future;
     use std::pin::Pin;
@@ -669,18 +643,8 @@ mod tests {
     }
 
     fn response(argv: &[&str], exit_code: i32, stdout: &str) -> FakeResponse {
-        let mut argv: Vec<String> = argv.iter().map(|arg| (*arg).to_string()).collect();
-        if argv.first().map(String::as_str) == Some("git") {
-            argv.splice(
-                1..1,
-                [
-                    "-c".to_string(),
-                    codex_git_utils::SAFE_BARE_REPOSITORY_CONFIG.to_string(),
-                ],
-            );
-        }
         FakeResponse {
-            argv,
+            argv: expected_argv(argv),
             output: WorkspaceCommandOutput {
                 exit_code,
                 stdout: stdout.to_string(),
@@ -708,16 +672,7 @@ mod tests {
         }
 
         fn saw(&self, argv: &[&str]) -> bool {
-            let mut argv: Vec<String> = argv.iter().map(|arg| (*arg).to_string()).collect();
-            if argv.first().map(String::as_str) == Some("git") {
-                argv.splice(
-                    1..1,
-                    [
-                        "-c".to_string(),
-                        codex_git_utils::SAFE_BARE_REPOSITORY_CONFIG.to_string(),
-                    ],
-                );
-            }
+            let argv = expected_argv(argv);
             self.seen
                 .lock()
                 .expect("seen lock")
@@ -750,6 +705,20 @@ mod tests {
                 let response = responses.remove(index).expect("fake response");
                 Ok(response.output)
             })
+        }
+    }
+
+    /// Expands one short invocation to the argv a probe must arrive with: git calls carry
+    /// the shared hardening overrides, and other programs (`gh`) pass through unchanged.
+    fn expected_argv(argv: &[&str]) -> Vec<String> {
+        if argv.first().copied() == Some(GIT_PROGRAM) {
+            hardened_git_argv(
+                &argv[1..],
+                codex_git_utils::FsmonitorOverride::Disabled,
+                &codex_git_utils::attribute_blanking_overrides(),
+            )
+        } else {
+            argv.iter().map(|arg| (*arg).to_string()).collect()
         }
     }
 }

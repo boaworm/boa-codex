@@ -8,19 +8,14 @@
 use std::path::Path;
 use std::time::Duration;
 
-use crate::workspace_command::WorkspaceCommand;
 use crate::workspace_command::WorkspaceCommandExecutor;
 use crate::workspace_command::WorkspaceCommandOutput;
+use crate::workspace_command::hardened_git_command;
 use codex_git_utils::FsmonitorOverride;
 use codex_git_utils::FsmonitorProbeRunner;
 use codex_git_utils::detect_fsmonitor_override;
 
 const DIFF_COMMAND_TIMEOUT: Duration = Duration::from_secs(/*secs*/ 30);
-const DISABLE_HOOKS_CONFIG: &str = if false {
-    "core.hooksPath=NUL"
-} else {
-    "core.hooksPath=/dev/null"
-};
 const EXECUTABLE_FILTER_CONFIG_PATTERN: &str = r"^filter\..*\.(clean|process)$";
 
 // `/diff` may execute Git through a remote workspace, so git-utils owns the
@@ -33,10 +28,7 @@ struct WorkspaceFsmonitorProbeRunner<'a> {
 
 impl FsmonitorProbeRunner for WorkspaceFsmonitorProbeRunner<'_> {
     async fn run_probe(&mut self, args: &[&str]) -> Option<Vec<u8>> {
-        let argv = ["git", "-c", codex_git_utils::SAFE_BARE_REPOSITORY_CONFIG]
-            .into_iter()
-            .chain(args.iter().copied());
-        let command = WorkspaceCommand::new(argv, self.cwd.to_path_buf());
+        let command = hardened_git_command(args, self.cwd, FsmonitorOverride::Disabled, &[]);
         match self.runner.run(command).await {
             Ok(output) if output.success() => Some(output.stdout.into_bytes()),
             _ => None,
@@ -71,8 +63,6 @@ pub(crate) async fn get_git_diff(
             &diff_config_overrides,
             &[
                 "diff",
-                "--no-textconv",
-                "--no-ext-diff",
                 "--submodule=short",
                 "--ignore-submodules=dirty",
                 "--color",
@@ -103,8 +93,6 @@ pub(crate) async fn get_git_diff(
     {
         let args = [
             "diff",
-            "--no-textconv",
-            "--no-ext-diff",
             "--submodule=short",
             "--ignore-submodules=dirty",
             "--color",
@@ -231,21 +219,14 @@ async fn run_git_command(
     config_overrides: &[(String, String)],
     args: &[&str],
 ) -> Result<WorkspaceCommandOutput, String> {
-    let argv = [
-        "git",
-        "-c",
-        codex_git_utils::SAFE_BARE_REPOSITORY_CONFIG,
-        "-c",
-        fsmonitor.git_config_arg(),
-        "-c",
-        DISABLE_HOOKS_CONFIG,
-    ]
-    .into_iter()
-    .chain(args.iter().copied());
-    let mut command = WorkspaceCommand::new(argv, cwd.to_path_buf())
+    // The shared constructor carries the per-command overrides and inserts the
+    // external-diff and textconv guards after the subcommands that print diffs.
+    let mut command = hardened_git_command(args, cwd, fsmonitor, &[])
         .timeout(DIFF_COMMAND_TIMEOUT)
         .disable_output_cap();
     if !config_overrides.is_empty() {
+        // Environment configuration outranks every other layer, so the driver blanks go
+        // here rather than into argv: an inherited `GIT_CONFIG_COUNT` cannot outvote them.
         command = command.env("GIT_CONFIG_COUNT", config_overrides.len().to_string());
         for (index, (key, value)) in config_overrides.iter().enumerate() {
             command = command
@@ -259,7 +240,9 @@ async fn run_git_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workspace_command::WorkspaceCommand;
     use crate::workspace_command::WorkspaceCommandError;
+    use crate::workspace_command::hardened_git_argv;
     use pretty_assertions::assert_eq;
     use std::collections::HashMap;
     use std::collections::VecDeque;
@@ -339,8 +322,6 @@ mod tests {
                     FsmonitorOverride::Disabled,
                     &[
                         "diff",
-                        "--no-textconv",
-                        "--no-ext-diff",
                         "--submodule=short",
                         "--ignore-submodules=dirty",
                         "--color",
@@ -362,8 +343,6 @@ mod tests {
                     FsmonitorOverride::Disabled,
                     &[
                         "diff",
-                        "--no-textconv",
-                        "--no-ext-diff",
                         "--submodule=short",
                         "--ignore-submodules=dirty",
                         "--color",
@@ -383,8 +362,8 @@ mod tests {
         assert_eq!(result, Ok((true, "tracked\nuntracked\n".to_string())));
         let commands = runner.commands();
         assert_command_metadata(&commands, &cwd);
-        assert_eq!(commands[4].env, filter_override_env("filter.evil"));
-        assert_eq!(commands[6].env, filter_override_env("filter.evil"));
+        assert_filter_env_contains(&commands[4].env, "filter.evil");
+        assert_filter_env_contains(&commands[6].env, "filter.evil");
     }
 
     #[tokio::test]
@@ -428,8 +407,6 @@ mod tests {
                     FsmonitorOverride::BuiltIn,
                     &[
                         "diff",
-                        "--no-textconv",
-                        "--no-ext-diff",
                         "--submodule=short",
                         "--ignore-submodules=dirty",
                         "--color",
@@ -451,8 +428,6 @@ mod tests {
                     FsmonitorOverride::BuiltIn,
                     &[
                         "diff",
-                        "--no-textconv",
-                        "--no-ext-diff",
                         "--submodule=short",
                         "--ignore-submodules=dirty",
                         "--color",
@@ -509,8 +484,6 @@ mod tests {
                     FsmonitorOverride::Disabled,
                     &[
                         "diff",
-                        "--no-textconv",
-                        "--no-ext-diff",
                         "--submodule=short",
                         "--ignore-submodules=dirty",
                         "--color",
@@ -571,8 +544,6 @@ mod tests {
                     FsmonitorOverride::Disabled,
                     &[
                         "diff",
-                        "--no-textconv",
-                        "--no-ext-diff",
                         "--submodule=short",
                         "--ignore-submodules=dirty",
                         "--color",
@@ -597,7 +568,7 @@ mod tests {
 
         assert_eq!(
             error,
-            "git [\"diff\", \"--no-textconv\", \"--no-ext-diff\", \"--submodule=short\", \"--ignore-submodules=dirty\", \"--color\"] failed with status 2"
+            "git [\"diff\", \"--submodule=short\", \"--ignore-submodules=dirty\", \"--color\"] failed with status 2"
         );
         assert_command_metadata(&runner.commands(), &cwd);
     }
@@ -743,27 +714,11 @@ mod tests {
     }
 
     fn git_command(fsmonitor: FsmonitorOverride, args: &[&str]) -> Vec<String> {
-        [
-            "git",
-            "-c",
-            codex_git_utils::SAFE_BARE_REPOSITORY_CONFIG,
-            "-c",
-            fsmonitor.git_config_arg(),
-            "-c",
-            DISABLE_HOOKS_CONFIG,
-        ]
-        .into_iter()
-        .chain(args.iter().copied())
-        .map(str::to_string)
-        .collect()
+        hardened_git_argv(args, fsmonitor, &[])
     }
 
     fn git_probe_command(args: &[&str]) -> Vec<String> {
-        ["git", "-c", codex_git_utils::SAFE_BARE_REPOSITORY_CONFIG]
-            .into_iter()
-            .chain(args.iter().copied())
-            .map(str::to_string)
-            .collect()
+        git_command(FsmonitorOverride::Disabled, args)
     }
 
     fn filter_override_env(driver: &str) -> HashMap<String, Option<String>> {
@@ -785,6 +740,15 @@ mod tests {
             ),
             ("GIT_CONFIG_VALUE_2".to_string(), Some("false".to_string())),
         ])
+    }
+
+    /// Asserts the driver blanks reached the environment layer, where they outrank every
+    /// other configuration layer. The rest of the request is covered by
+    /// [`assert_git_env_isolated`].
+    fn assert_filter_env_contains(env: &HashMap<String, Option<String>>, driver: &str) {
+        for (key, value) in filter_override_env(driver) {
+            assert_eq!(env.get(&key), Some(&value), "missing {key}");
+        }
     }
 
     fn response(argv: Vec<String>, exit_code: i32, stdout: &str) -> FakeResponse {
@@ -830,16 +794,71 @@ mod tests {
     fn assert_command_metadata(commands: &[WorkspaceCommand], cwd: &Path) {
         for command in commands {
             assert_eq!(command.cwd.as_path(), cwd);
-            if matches!(
-                command.argv.get(3).map(String::as_str),
-                Some("config" | "version")
-            ) {
-                assert_eq!(command.env, HashMap::new());
+            assert_git_env_isolated(&command.env);
+            if is_fsmonitor_probe(&command.argv) {
                 assert_eq!(command.timeout, Duration::from_secs(/*secs*/ 5));
                 assert_eq!(command.disable_output_cap, false);
             } else {
                 assert_eq!(command.timeout, DIFF_COMMAND_TIMEOUT);
                 assert_eq!(command.disable_output_cap, true);
+            }
+        }
+    }
+
+    /// The fsmonitor probes are the only git calls with the short probe timeout. The
+    /// filter-driver query is a `config` call too, but it runs through the diff path, so
+    /// it keeps the diff timeout and the uncapped output.
+    fn is_fsmonitor_probe(argv: &[String]) -> bool {
+        match probe_subcommand(argv) {
+            Some("version") => true,
+            Some("config") => argv.iter().any(|arg| arg == "--get"),
+            _ => false,
+        }
+    }
+
+    /// The subcommand of one probe, skipping the program name and the per-command
+    /// `-c <key>=<value>` pairs the hardened constructor puts in front of it.
+    fn probe_subcommand(argv: &[String]) -> Option<&str> {
+        let mut index = 1;
+        while index < argv.len() {
+            match argv[index].as_str() {
+                "-c" => index += 2,
+                arg => {
+                    if !arg.starts_with('-') {
+                        return Some(arg);
+                    }
+                    index += 1;
+                }
+            }
+        }
+        None
+    }
+
+    /// Asserts what the environment request does for one git probe: every `GIT_` variable
+    /// the TUI inherited is requested removed, the two variables Codex always pins are set,
+    /// and nothing else is added. A caller's own `GIT_CONFIG_*` driver injection is
+    /// asserted by the tests that use it.
+    fn assert_git_env_isolated(env: &HashMap<String, Option<String>>) {
+        const PINNED: [&str; 2] = ["GIT_OPTIONAL_LOCKS", "GIT_TERMINAL_PROMPT"];
+        for (key, value) in env {
+            if PINNED.contains(&key.as_str()) {
+                assert_eq!(value, &Some("0".to_string()), "{key} must be pinned to 0");
+                continue;
+            }
+            let is_driver_injection = key == "GIT_CONFIG_COUNT"
+                || key.starts_with("GIT_CONFIG_KEY_")
+                || key.starts_with("GIT_CONFIG_VALUE_");
+            assert!(
+                is_driver_injection || key.starts_with("GIT_"),
+                "git probes must not touch other variables: {key}"
+            );
+            if !is_driver_injection {
+                assert_eq!(value, &None, "{key} must be removed, not set");
+            }
+        }
+        for name in std::env::vars_os().map(|(name, _)| name.to_string_lossy().into_owned()) {
+            if name.starts_with("GIT_") && !PINNED.contains(&name.as_str()) {
+                assert_eq!(env.get(&name), Some(&None), "{name} must not reach git");
             }
         }
     }

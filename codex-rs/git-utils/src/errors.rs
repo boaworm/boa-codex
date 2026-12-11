@@ -20,6 +20,11 @@ pub enum GitToolingError {
         #[source]
         source: FromUtf8Error,
     },
+    #[error(
+        "refusing to run `{command}`: the repository's configured git filter drivers could not \
+         be read, and an unread driver could still be assigned by .gitattributes"
+    )]
+    FilterDriversUnavailable { command: String },
     #[error("{path:?} is not a git repository")]
     NotAGitRepository { path: PathBuf },
     #[error("path {path:?} must be relative to the repository root")]

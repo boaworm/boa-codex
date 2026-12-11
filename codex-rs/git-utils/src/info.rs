@@ -9,6 +9,7 @@ use std::ffi::OsStr;
 use std::path::Path;
 use std::path::PathBuf;
 
+use codex_protocol::shell_environment::scrub_non_inheritable_env_vars;
 use futures::StreamExt;
 use futures::stream;
 use schemars::JsonSchema;
@@ -18,9 +19,14 @@ use tokio::process::Command;
 use tokio::time::Duration as TokioDuration;
 use ts_rs::TS;
 
+use crate::FILTER_DRIVER_QUERY;
 use crate::GitSha;
 use crate::SanitizedGitUrl;
+use crate::command_may_run_filters;
+use crate::filter_blanking_overrides_for_query;
 use crate::git_process::run_git_command_with_timeout_output;
+use crate::hardened_git_args;
+use crate::isolate_git_environment;
 
 /// Return `true` if the project folder specified by the `Config` is inside a
 /// Git repository.
@@ -359,12 +365,15 @@ struct LocalFsmonitorProbeRunner<'a> {
 impl crate::FsmonitorProbeRunner for LocalFsmonitorProbeRunner<'_> {
     async fn run_probe(&mut self, args: &[&str]) -> Option<Vec<u8>> {
         // Both probes are fast, bounded metadata queries that do not inspect the
-        // worktree or index, so do not reduce the requested command's timeout.
-        let mut command = Command::new(self.git);
-        command
-            .args(["-c", crate::SAFE_BARE_REPOSITORY_CONFIG])
-            .args(args)
-            .current_dir(self.cwd);
+        // worktree or index, so they need no filter overrides and do not reduce the
+        // requested command's timeout.
+        let mut command = local_git_command(
+            self.git,
+            args,
+            self.cwd,
+            crate::FsmonitorOverride::Disabled,
+            &[],
+        );
         match run_git_command_with_timeout_output(&mut command, GIT_COMMAND_TIMEOUT).await {
             Some(output) if output.status.success() => Some(output.stdout),
             _ => None,
@@ -386,26 +395,75 @@ pub(crate) async fn run_git_command_with_timeout_from(
     cwd: &Path,
     fsmonitor: crate::FsmonitorOverride,
 ) -> Option<std::process::Output> {
-    let mut command = local_git_command(git, args, cwd, fsmonitor);
+    let filter_overrides = filter_blanking_for_command(git, args, cwd).await?;
+    run_git_command_with_filter_overrides(git, args, cwd, fsmonitor, &filter_overrides).await
+}
+
+/// Runs one host Git command with overrides from an earlier
+/// [`filter_blanking_for_command`] call, so a caller that issues several worktree
+/// commands reads the configured drivers once.
+pub(crate) async fn run_git_command_with_filter_overrides(
+    git: &Path,
+    args: &[impl AsRef<OsStr>],
+    cwd: &Path,
+    fsmonitor: crate::FsmonitorOverride,
+    filter_overrides: &[(String, String)],
+) -> Option<std::process::Output> {
+    let mut command = local_git_command(git, args, cwd, fsmonitor, filter_overrides);
     run_git_command_with_timeout_output(&mut command, GIT_COMMAND_TIMEOUT).await
 }
 
+/// Returns overrides that blank the filter drivers Git could execute for `args`.
+///
+/// A worktree command needs the configured driver names, so this runs the driver
+/// query with the same per-command configuration and maps the answer through
+/// [`filter_blanking_overrides_for_query`]. `None` means Git did not answer, so the
+/// caller must not run the worktree command: guessing would leave a driver that
+/// `.gitattributes` assigns live.
+async fn filter_blanking_for_command(
+    git: &Path,
+    args: &[impl AsRef<OsStr>],
+    cwd: &Path,
+) -> Option<Vec<(String, String)>> {
+    if !command_may_run_filters(args) {
+        return Some(Vec::new());
+    }
+
+    let mut query = local_git_command(
+        git,
+        &FILTER_DRIVER_QUERY,
+        cwd,
+        crate::FsmonitorOverride::Disabled,
+        &[],
+    );
+    // Git exits 1 when no filter driver is configured, which is an answer.
+    let answer = match run_git_command_with_timeout_output(&mut query, GIT_COMMAND_TIMEOUT).await {
+        Some(output) if matches!(output.status.code(), Some(0) | Some(1)) => Some(output.stdout),
+        _ => None,
+    };
+    filter_blanking_overrides_for_query(answer.as_deref())
+}
+
+/// Builds one host Git command through the single hardened constructor.
+///
+/// `filter_overrides` comes from [`filter_blanking_for_command`]; a caller that knows
+/// the command cannot reach the worktree passes an empty list.
 pub(crate) fn local_git_command(
     git: &Path,
     args: &[impl AsRef<OsStr>],
     cwd: &Path,
     fsmonitor: crate::FsmonitorOverride,
+    filter_overrides: &[(String, String)],
 ) -> Command {
+    let argv = hardened_git_args(args, fsmonitor, filter_overrides);
     let mut command = Command::new(git);
-    command
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .args(["-c", crate::SAFE_BARE_REPOSITORY_CONFIG])
-        // Keep internal Git commands independent of repository-selected hooks
-        // and fsmonitor helpers while preserving built-in fsmonitor acceleration.
-        .args(["-c", &format!("core.hooksPath={DISABLED_HOOKS_PATH}")])
-        .args(["-c", fsmonitor.git_config_arg()])
-        .args(args)
-        .current_dir(cwd);
+    // Repository-selected Git environment must not reach the child process. The
+    // per-command overrides keep hooks, fsmonitor helpers, and every other
+    // repository-selected program out of Codex's own Git calls, while preserving
+    // built-in fsmonitor acceleration.
+    isolate_git_environment(command.as_std_mut());
+    command.args(argv).current_dir(cwd);
+    scrub_non_inheritable_env_vars(command.as_std_mut());
     command
 }
 
@@ -430,8 +488,12 @@ async fn get_git_remotes(cwd: &Path) -> Option<Vec<String>> {
 ///
 /// Preference order:
 /// 1) The symbolic ref at `refs/remotes/<remote>/HEAD` for the first remote (origin prioritized)
-/// 2) `git remote show <remote>` parsed for "HEAD branch: <name>"
-/// 3) Local fallback to existing `main` or `master` if present
+/// 2) Local fallback to existing `main` or `master` if present
+///
+/// `git remote show <remote>` used to fill in a missing remote `HEAD` symbolic ref.
+/// It contacts the remote, and `git remote show -n` reports `HEAD branch: (not
+/// queried)`, so no local-only reading answers that question. Codex's own Git calls
+/// never reach a network, so the lookup stops here.
 async fn get_default_branch(cwd: &Path) -> Option<String> {
     // Prefer the first remote (with origin prioritized)
     let remotes = get_git_remotes(cwd).await.unwrap_or_default();
@@ -452,23 +514,6 @@ async fn get_default_branch(cwd: &Path) -> Option<String> {
             let trimmed = sym.trim();
             if let Some((_, name)) = trimmed.rsplit_once('/') {
                 return Some(name.to_string());
-            }
-        }
-
-        // Fall back to parsing `git remote show <remote>` output
-        if let Some(show_output) =
-            run_git_command_with_timeout(&["remote", "show", &remote], cwd).await
-            && show_output.status.success()
-            && let Ok(text) = String::from_utf8(show_output.stdout)
-        {
-            for line in text.lines() {
-                let line = line.trim();
-                if let Some(rest) = line.strip_prefix("HEAD branch:") {
-                    let name = rest.trim();
-                    if !name.is_empty() {
-                        return Some(name.to_string());
-                    }
-                }
             }
         }
     }
@@ -690,11 +735,23 @@ async fn find_closest_sha(cwd: &Path, branches: &[String], remotes: &[String]) -
 
 async fn diff_against_sha(git: &Path, cwd: &Path, sha: &GitSha) -> Option<String> {
     let fsmonitor = detect_local_fsmonitor_override(git, cwd).await;
-    let output = run_git_command_with_timeout_from(
+    // One driver lookup answers for the diff below and for every untracked-file diff,
+    // which would otherwise repeat it once per file.
+    let filter_overrides = filter_blanking_for_command(git, &["diff"], cwd).await?;
+    let output = run_git_command_with_filter_overrides(
         git,
-        &["diff", "--no-textconv", "--no-ext-diff", &sha.0],
+        &[
+            "diff",
+            // A submodule worktree scan reads the submodule's own attributes and
+            // filter configuration, which this command's overrides do not cover.
+            // Report the gitlink instead of the submodule's contents.
+            "--submodule=short",
+            "--ignore-submodules=dirty",
+            &sha.0,
+        ],
         cwd,
         fsmonitor,
+        &filter_overrides,
     )
     .await?;
     // 0 is success and no diff.
@@ -724,12 +781,11 @@ async fn diff_against_sha(git: &Path, cwd: &Path, sha: &GitSha) -> Option<String
         if !untracked.is_empty() {
             // Use platform-appropriate null device and guard paths with `--`.
             let null_device: &str = if false { "NUL" } else { "/dev/null" };
+            let filter_overrides = filter_overrides.as_slice();
             let futures_iter = untracked.into_iter().map(|file| async move {
                 let file_owned = file;
                 let args_vec: Vec<&str> = vec![
                     "diff",
-                    "--no-textconv",
-                    "--no-ext-diff",
                     "--binary",
                     "--no-index",
                     // -- ensures that filenames that start with - are not treated as options.
@@ -737,7 +793,14 @@ async fn diff_against_sha(git: &Path, cwd: &Path, sha: &GitSha) -> Option<String
                     null_device,
                     &file_owned,
                 ];
-                run_git_command_with_timeout_from(git, &args_vec, cwd, fsmonitor).await
+                run_git_command_with_filter_overrides(
+                    git,
+                    &args_vec,
+                    cwd,
+                    fsmonitor,
+                    filter_overrides,
+                )
+                .await
             });
             // Keep earlier children reading and finishing while more paths remain.
             let results = stream::iter(futures_iter).buffered(MAX_CONCURRENT_UNTRACKED_DIFFS);
@@ -1019,8 +1082,9 @@ mod tests {
         codex_utils_cargo_bin::write_executable(
             &git,
             "#!/bin/sh\n\
-             if [ \"$1\" = \"-c\" ] && [ \"$2\" = \"safe.bareRepository=explicit\" ]; then shift 2; fi\n\
-             printf '%s\\n' \"$*\" >>\"$0.log\"\n\
+             argv=\"$*\"\n\
+             while [ \"$1\" = \"-c\" ]; do shift 2; done\n\
+             printf '%s\\n' \"$argv\" >>\"$0.log\"\n\
              case \"$1\" in\n\
              config) printf '/tmp/fsmonitor-helper\\000' ;;\n\
              *) printf 'worktree output\\n' ;;\n\
@@ -1046,18 +1110,17 @@ mod tests {
             (Some(0), b"worktree output\n".to_vec())
         );
         let disabled_hooks = format!("core.hooksPath={DISABLED_HOOKS_PATH}");
-        assert_eq!(
-            std::fs::read_to_string(log)
-                .expect("read fake Git log")
-                .lines()
-                .map(str::to_string)
-                .collect::<Vec<_>>(),
-            vec![
-                "config --null --get core.fsmonitor".to_string(),
-                "config --null --type=bool --fixed-value --get core.fsmonitor /tmp/fsmonitor-helper"
-                    .to_string(),
-                format!("-c {disabled_hooks} -c core.fsmonitor=false status --porcelain"),
-            ]
+        // Every call carries the hardened overrides, so compare the subcommand each
+        // call ended with and check the overrides reached Git.
+        assert_git_calls(
+            &log,
+            &[
+                "config --null --get core.fsmonitor",
+                "config --null --type=bool --fixed-value --get core.fsmonitor /tmp/fsmonitor-helper",
+                "config --null --name-only --get-regexp ^(filter|merge)\\.",
+                "status --porcelain",
+            ],
+            &format!("-c {disabled_hooks} -c core.fsmonitor=false"),
         );
     }
 
@@ -1080,8 +1143,9 @@ mod tests {
         codex_utils_cargo_bin::write_executable(
             &git,
             "#!/bin/sh\n\
-             if [ \"$1\" = \"-c\" ] && [ \"$2\" = \"safe.bareRepository=explicit\" ]; then shift 2; fi\n\
-             printf '%s\\n' \"$*\" >>\"$0.log\"\n\
+             argv=\"$*\"\n\
+             while [ \"$1\" = \"-c\" ]; do shift 2; done\n\
+             printf '%s\\n' \"$argv\" >>\"$0.log\"\n\
              case \"$1\" in\n\
              config)\n\
                GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=\"$0.global\" exec git \"$@\"\n\
@@ -1100,6 +1164,10 @@ mod tests {
                 "core.fsmonitor",
                 "/tmp/fsmonitor-helper",
             ])
+            // The fixture owns this file, so no repository lookup is needed, and one
+            // in the caller's directory can only fail (a linked worktree with a
+            // missing administrative directory makes Git exit 128).
+            .current_dir(temp_dir.path())
             .status()
             .expect("write global fsmonitor helper");
         assert_eq!(
@@ -1132,15 +1200,58 @@ mod tests {
             (Some(0), b"worktree output\n".to_vec())
         );
 
-        let actual = std::fs::read_to_string(log).expect("read layered-config Git log");
         let disabled_hooks = format!("core.hooksPath={DISABLED_HOOKS_PATH}");
+        assert_git_calls(
+            &log,
+            &[
+                "config --null --get core.fsmonitor",
+                "version --build-options",
+                "config --null --name-only --get-regexp ^(filter|merge)\\.",
+                "status --porcelain",
+            ],
+            &format!("-c {disabled_hooks} -c core.fsmonitor=true"),
+        );
+    }
+
+    /// Asserts the calls one fake Git received: one call per `suffixes` entry, in
+    /// order, each carrying the hardened per-command overrides.
+    fn assert_git_calls(log: &std::path::Path, suffixes: &[&str], fsmonitor_override: &str) {
+        let lines = std::fs::read_to_string(log)
+            .expect("read fake Git log")
+            .lines()
+            .map(str::to_string)
+            .collect::<Vec<_>>();
         assert_eq!(
-            actual.lines().map(str::to_string).collect::<Vec<_>>(),
-            vec![
-                "config --null --get core.fsmonitor".to_string(),
-                "version --build-options".to_string(),
-                format!("-c {disabled_hooks} -c core.fsmonitor=true status --porcelain"),
-            ]
+            lines.len(),
+            suffixes.len(),
+            "unexpected Git calls: {lines:?}"
+        );
+        for (line, suffix) in lines.iter().zip(suffixes) {
+            assert!(
+                line.ends_with(suffix),
+                "expected a call ending with {suffix}: {line}"
+            );
+            for override_arg in [
+                "-c safe.bareRepository=explicit",
+                "-c core.sshCommand=",
+                "-c gpg.program=",
+                "-c credential.helper=",
+                "-c protocol.ext.allow=never",
+                "-c diff.external=",
+                "-c log.showSignature=false",
+            ] {
+                assert!(
+                    line.contains(override_arg),
+                    "{override_arg} did not reach Git: {line}"
+                );
+            }
+        }
+        // The probes ask the question that the worktree command then answers, so only
+        // the last call carries the chosen fsmonitor override.
+        let last = lines.last().expect("at least one Git call");
+        assert!(
+            last.contains(fsmonitor_override),
+            "{fsmonitor_override} did not reach Git: {last}"
         );
     }
 }

@@ -1,14 +1,17 @@
 //! Runs isolated Git commands and decodes native filesystem paths.
 //!
-//! Commands remove inherited repository selectors and per-command Git config,
-//! select the repository from the supplied working directory, and disable hooks
-//! and filesystem monitoring.
+//! Commands are built by the single hardened constructor in `codex-git-utils`, so a
+//! repository cannot name a program that these commands execute: hooks, filesystem
+//! monitors, the transport, the signing program, and credential helpers all stay out.
+//! Commands also remove inherited repository selectors and per-command Git config,
+//! and select the repository from the supplied working directory.
 //!
 //! Filesystem monitoring is disabled uniformly, including Git's built-in daemon,
 //! rather than probing support. These command-local overrides avoid running
 //! repository-configured helpers without changing persistent Git settings.
 //!
-//! Working-tree operations also disable configured clean, smudge, and process filters.
+//! Working-tree operations also disable configured clean, smudge, and process filters,
+//! and the attribute sources that assign a driver to a path.
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -20,11 +23,15 @@ use std::process::Output;
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
-use codex_git_utils::SAFE_BARE_REPOSITORY_CONFIG;
+use codex_git_utils::FILTER_DRIVER_QUERY;
+use codex_git_utils::FsmonitorOverride;
+use codex_git_utils::attribute_blanking_overrides;
+use codex_git_utils::filter_blanking_overrides;
 use codex_git_utils::git_config_override_env;
+use codex_git_utils::hardened_git_config_overrides;
+use codex_git_utils::isolate_git_environment;
+use codex_git_utils::parse_filter_drivers;
 use codex_protocol::shell_environment::scrub_non_inheritable_env_vars;
-
-const DISABLED_HOOKS_PATH: &str = if false { "NUL" } else { "/dev/null" };
 
 #[derive(Clone, Copy)]
 pub(crate) enum GitOperation {
@@ -39,16 +46,10 @@ pub(crate) fn git_output(
 ) -> Result<Output> {
     let mut command = base_git_command(cwd);
     if matches!(operation, GitOperation::WorkingTree) {
-        command.envs(git_config_override_env(
-            configured_filters(cwd)?.into_iter().flat_map(|filter| {
-                [
-                    (format!("filter.{filter}.process"), String::new()),
-                    (format!("filter.{filter}.clean"), String::new()),
-                    (format!("filter.{filter}.smudge"), String::new()),
-                    (format!("filter.{filter}.required"), "false".to_owned()),
-                ]
-            }),
-        ));
+        let drivers = configured_filters(cwd)?
+            .into_iter()
+            .collect::<Vec<String>>();
+        command.envs(git_config_override_env(filter_blanking_overrides(&drivers)));
     }
     let output = command.args(args).output().context("failed to start git")?;
     ensure_git_success(&output)?;
@@ -139,55 +140,32 @@ pub fn default_worktree_base(cwd: &Path) -> Result<String> {
 
 fn base_git_command(cwd: &Path) -> Command {
     let mut command = Command::new("git");
-    // Git wrappers export repository-local state to their children. Select this
-    // repository from cwd, and install only our own per-command config below.
-    for name in [
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        "GIT_CEILING_DIRECTORIES",
-        "GIT_CONFIG",
-        "GIT_CONFIG_PARAMETERS",
-        "GIT_CONFIG_COUNT",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_IMPLICIT_WORK_TREE",
-        "GIT_GRAFT_FILE",
-        "GIT_INDEX_FILE",
-        "GIT_NO_REPLACE_OBJECTS",
-        "GIT_REPLACE_REF_BASE",
-        "GIT_PREFIX",
-        "GIT_SHALLOW_FILE",
-        "GIT_COMMON_DIR",
-    ] {
-        command.env_remove(name);
+    // Git wrappers export repository-local state to their children, so every inherited
+    // Git variable goes and this repository is selected from cwd instead. The shared
+    // helper also pins the two variables Codex always wants.
+    isolate_git_environment(&mut command);
+    // Repository configuration must not name an executable helper or a transport.
+    // These command-local overrides leave persistent Git settings untouched.
+    let overrides = hardened_git_config_overrides(FsmonitorOverride::Disabled)
+        .into_iter()
+        .chain(attribute_blanking_overrides());
+    command.current_dir(cwd);
+    for (key, value) in overrides {
+        command.arg("-c").arg(format!("{key}={value}"));
     }
-    command
-        .current_dir(cwd)
-        .arg("-c")
-        .arg(SAFE_BARE_REPOSITORY_CONFIG)
-        .arg("-c")
-        .arg(format!("core.hooksPath={DISABLED_HOOKS_PATH}"))
-        .arg("-c")
-        .arg("core.fsmonitor=")
-        .arg("-c")
-        .arg("attr.tree=")
-        .arg("-c")
-        .arg("core.attributesFile=")
-        .env("GIT_LFS_SKIP_SMUDGE", "1")
-        .env("GIT_TERMINAL_PROMPT", "0");
+    command.env("GIT_LFS_SKIP_SMUDGE", "1");
     scrub_non_inheritable_env_vars(&mut command);
     command
 }
 
+/// Returns the filter drivers Git has configured, from every configuration scope.
+///
+/// A driver from a higher scope still runs when a repository's `.gitattributes`
+/// assigns it, so the lookup is not limited to the repository's own configuration.
+/// Git exits `1` when no driver is configured, which answers the question.
 fn configured_filters(cwd: &Path) -> Result<BTreeSet<String>> {
     let output = base_git_command(cwd)
-        .args([
-            "config",
-            "--null",
-            "--name-only",
-            "--get-regexp",
-            "^filter\\.",
-        ])
+        .args(FILTER_DRIVER_QUERY)
         .output()
         .context("failed to inspect Git filter configuration")?;
 
@@ -198,19 +176,9 @@ fn configured_filters(cwd: &Path) -> Result<BTreeSet<String>> {
         ensure_git_success(&output)?;
     }
 
-    let mut filters = BTreeSet::new();
-    let names = String::from_utf8(output.stdout).context("Git filter names are not valid UTF-8")?;
-    for name in names.split('\0') {
-        if let Some((driver, attribute)) = name
-            .strip_prefix("filter.")
-            .and_then(|name| name.rsplit_once('.'))
-            && !driver.is_empty()
-            && matches!(attribute, "clean" | "smudge" | "process" | "required")
-        {
-            filters.insert(driver.to_owned());
-        }
-    }
-    Ok(filters)
+    let drivers =
+        parse_filter_drivers(&output.stdout).context("Git filter names are not valid UTF-8")?;
+    Ok(drivers.into_iter().collect())
 }
 
 fn ensure_git_success(output: &Output) -> Result<()> {

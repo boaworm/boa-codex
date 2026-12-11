@@ -12,10 +12,13 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::path::Path;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
+
+use codex_git_utils::FsmonitorOverride;
 
 use codex_app_server_client::AppServerRequestHandle;
 use codex_app_server_protocol::ClientRequest;
@@ -68,6 +71,12 @@ impl WorkspaceCommand {
         self
     }
 
+    /// Requests that the host remove one variable from the child environment.
+    pub(crate) fn env_remove(mut self, key: impl Into<String>) -> Self {
+        self.env.insert(key.into(), /*value*/ None);
+        self
+    }
+
     /// Sets the maximum wall-clock duration before app-server cancels the command.
     pub(crate) fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
@@ -79,6 +88,60 @@ impl WorkspaceCommand {
         self.disable_output_cap = true;
         self
     }
+}
+
+/// Program name for the git lookups the TUI owns.
+pub(crate) const GIT_PROGRAM: &str = "git";
+
+/// Builds argv for one TUI git lookup through the shared hardened constructor.
+///
+/// Repository configuration names programs that Git executes — clean, smudge, and
+/// process filters, external diff and textconv drivers, `core.sshCommand`,
+/// `gpg.program`, credential helpers, and the `ext::` transport — and TUI status
+/// lookups read whatever repository the workspace points at, so their argv carries the
+/// same overrides as core's own Git calls.
+pub(crate) fn hardened_git_argv(
+    args: &[&str],
+    fsmonitor: FsmonitorOverride,
+    filter_overrides: &[(String, String)],
+) -> Vec<String> {
+    std::iter::once(GIT_PROGRAM.to_string())
+        .chain(codex_git_utils::hardened_git_string_args(
+            args,
+            fsmonitor,
+            filter_overrides,
+        ))
+        .collect()
+}
+
+/// Describes one TUI git lookup with the shared overrides and an isolated environment.
+///
+/// The command runs wherever the active app-server runs, so the TUI cannot clear that
+/// host's environment; it requests removal for every `GIT_`-prefixed variable it
+/// inherited itself, which is the environment an embedded app-server starts from. Git
+/// reads worktree state (`GIT_DIR`, `GIT_INDEX_FILE`), configuration injection
+/// (`GIT_CONFIG_COUNT` and friends), the ssh program, and the external-diff helper from
+/// that namespace, and environment configuration outranks the per-command `-c` pairs.
+pub(crate) fn hardened_git_command(
+    args: &[&str],
+    cwd: &Path,
+    fsmonitor: FsmonitorOverride,
+    filter_overrides: &[(String, String)],
+) -> WorkspaceCommand {
+    let mut command = WorkspaceCommand::new(
+        hardened_git_argv(args, fsmonitor, filter_overrides),
+        cwd.to_path_buf(),
+    );
+    for name in std::env::vars_os().map(|(name, _)| name) {
+        if name.as_encoded_bytes().starts_with(b"GIT_")
+            && let Some(name) = name.into_string().ok()
+        {
+            command = command.env_remove(name);
+        }
+    }
+    command
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
 }
 
 /// Captured result from a completed workspace command.
