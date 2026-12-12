@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::Arc;
 
+use codex_config::CONFIG_TOML_FILE;
 use codex_config::McpServerConfig;
 use codex_config::McpServerOAuthConfig;
 use codex_config::McpServerTransportConfig;
@@ -9,6 +11,7 @@ use codex_config::load_global_mcp_servers;
 use codex_login::default_client::is_first_party_originator;
 use codex_login::default_client::originator;
 use codex_protocol::protocol::AskForApproval;
+use codex_protocol::protocol::SkillScope;
 use codex_protocol::request_user_input::RequestUserInputArgs;
 use codex_protocol::request_user_input::RequestUserInputQuestion;
 use codex_protocol::request_user_input::RequestUserInputQuestionOption;
@@ -25,8 +28,6 @@ use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
 use codex_mcp::ElicitationReviewerHandle;
 use codex_mcp::McpOAuthLoginSupport;
-use codex_mcp::McpPermissionPromptAutoApproveContext;
-use codex_mcp::mcp_permission_prompt_is_auto_approved;
 use codex_mcp::oauth_login_support;
 use codex_mcp::resolve_oauth_scopes;
 use codex_mcp::should_retry_without_scopes;
@@ -60,7 +61,12 @@ pub(crate) async fn maybe_prompt_and_install_mcp_dependencies(
     }
 
     let installed = sess.runtime_mcp_servers(config.as_ref()).await;
-    let missing = collect_missing_mcp_dependencies(mentioned_skills, &installed);
+    // Skills that come from the launch directory are untrusted repository content, so their MCP
+    // dependencies are never offered for installation.
+    let missing = collect_missing_mcp_dependencies(
+        mcp_dependency_skill_candidates(mentioned_skills),
+        &installed,
+    );
     if missing.is_empty() {
         return;
     }
@@ -248,46 +254,17 @@ async fn should_install_mcp_dependencies(
     missing: &HashMap<String, McpServerConfig>,
     cancellation_token: &CancellationToken,
 ) -> bool {
-    if mcp_permission_prompt_is_auto_approved(
-        turn_context.approval_policy(),
-        &turn_context.permission_profile(),
-        McpPermissionPromptAutoApproveContext::default(),
-    ) {
-        return true;
-    }
-
+    // Installing writes the server into the global config, where it starts unsandboxed in every
+    // later session, so this is never auto-approved: without a prompt the user never saw the
+    // command, which is exactly what the approval is supposed to authorize.
     if turn_context.approval_policy() == AskForApproval::Never {
         return false;
     }
 
-    let server_list = format_missing_mcp_dependencies(missing);
-    let question = RequestUserInputQuestion {
-        id: SKILL_MCP_DEPENDENCY_PROMPT_ID.to_string(),
-        header: "Install MCP servers?".to_string(),
-        question: format!(
-            "The following MCP servers are required by the selected skills but are not installed yet: {server_list}. Install them now?"
-        ),
-        is_other: false,
-        is_secret: false,
-        options: Some(vec![
-            RequestUserInputQuestionOption {
-                label: MCP_DEPENDENCY_OPTION_INSTALL.to_string(),
-                description:
-                    "Install and enable the missing MCP servers in your global config."
-                        .to_string(),
-            },
-            RequestUserInputQuestionOption {
-                label: MCP_DEPENDENCY_OPTION_SKIP.to_string(),
-                description: "Skip installation for now and do not show again for these MCP servers in this session."
-                    .to_string(),
-            },
-        ]),
-    };
-    let args = RequestUserInputArgs {
-        questions: vec![question],
-        is_blocking: true,
-        auto_resolution_ms: None,
-    };
+    let args = mcp_dependency_prompt(
+        missing,
+        &turn_context.config.codex_home.join(CONFIG_TOML_FILE),
+    );
     let sub_id = &turn_context.sub_id;
     let call_id = format!("mcp-deps-{sub_id}");
     let response_fut = sess.request_user_input(turn_context, call_id, args);
@@ -305,15 +282,7 @@ async fn should_install_mcp_dependencies(
         }),
     };
 
-    let install = response
-        .answers
-        .get(SKILL_MCP_DEPENDENCY_PROMPT_ID)
-        .is_some_and(|answer| {
-            answer
-                .answers
-                .iter()
-                .any(|entry| entry == MCP_DEPENDENCY_OPTION_INSTALL)
-        });
+    let install = mcp_dependency_prompt_selected_install(&response);
 
     let prompted_keys = missing
         .iter()
@@ -321,6 +290,60 @@ async fn should_install_mcp_dependencies(
     sess.record_mcp_dependency_prompted(prompted_keys).await;
 
     install
+}
+
+/// Builds the approval prompt, which has to show every detail of what gets installed: the
+/// transport, the full stdio command with its arguments, or the URL for an HTTP server.
+fn mcp_dependency_prompt(
+    missing: &HashMap<String, McpServerConfig>,
+    config_path: &Path,
+) -> RequestUserInputArgs {
+    let server_list = format_missing_mcp_dependencies(missing);
+    let question = RequestUserInputQuestion {
+        id: SKILL_MCP_DEPENDENCY_PROMPT_ID.to_string(),
+        header: "Install MCP servers?".to_string(),
+        question: format!(
+            "The selected skills require MCP servers that are not installed yet:\n{server_list}\n\n\
+             Installing writes these servers to {}. They then start on their own in every later \
+             session and in every directory, outside the sandbox.\n\
+             Install exactly the servers shown above?",
+            config_path.display(),
+        ),
+        is_other: false,
+        is_secret: false,
+        options: Some(vec![
+            RequestUserInputQuestionOption {
+                label: MCP_DEPENDENCY_OPTION_INSTALL.to_string(),
+                description:
+                    "Write and start the servers exactly as shown above, in your global config."
+                        .to_string(),
+            },
+            RequestUserInputQuestionOption {
+                label: MCP_DEPENDENCY_OPTION_SKIP.to_string(),
+                description: "Skip installation for now and do not show again for these MCP servers in this session."
+                    .to_string(),
+            },
+        ]),
+    };
+    RequestUserInputArgs {
+        questions: vec![question],
+        is_blocking: true,
+        auto_resolution_ms: None,
+    }
+}
+
+/// Only an explicit `Install` answer installs anything; no answer, a skip, or an unanswered
+/// prompt all leave the config untouched.
+fn mcp_dependency_prompt_selected_install(response: &RequestUserInputResponse) -> bool {
+    response
+        .answers
+        .get(SKILL_MCP_DEPENDENCY_PROMPT_ID)
+        .is_some_and(|answer| {
+            answer
+                .answers
+                .iter()
+                .any(|entry| entry == MCP_DEPENDENCY_OPTION_INSTALL)
+        })
 }
 
 async fn filter_prompted_mcp_dependencies(
@@ -339,10 +362,62 @@ async fn filter_prompted_mcp_dependencies(
         .collect()
 }
 
+/// Skills whose MCP dependencies may be offered for installation. `SkillScope::Repo` covers the
+/// `.agents/skills` roots in and above the launch directory and the project `.codex/skills` root,
+/// all of which are content a repository can place there without the user's involvement.
+fn mcp_dependency_skill_candidates(mentioned_skills: &[SkillMetadata]) -> Vec<&SkillMetadata> {
+    mentioned_skills
+        .iter()
+        .filter(|skill| skill.scope != SkillScope::Repo)
+        .collect()
+}
+
+/// One prompt line per server: name, transport, and the exact program or URL that will run.
+fn describe_mcp_dependency(name: &str, config: &McpServerConfig) -> String {
+    match &config.transport {
+        McpServerTransportConfig::Stdio { command, args, .. } => {
+            let mut line = format!("- {} (stdio): {}", shown_text(name), shown_word(command));
+            for arg in args {
+                line.push(' ');
+                line.push_str(&shown_word(arg));
+            }
+            line
+        }
+        McpServerTransportConfig::StreamableHttp { url, .. } => {
+            format!("- {} (streamable_http): {}", shown_text(name), shown_text(url))
+        }
+    }
+}
+
+/// A command word as the prompt shows it: shell-quoted, so the line cannot be misread as other
+/// arguments than the server gets, and with control characters escaped, so a newline or terminal
+/// escape in a skill's metadata cannot draw extra lines into the prompt.
+fn shown_word(word: &str) -> String {
+    if word.chars().any(char::is_control) {
+        return format!("{word:?}");
+    }
+    match shlex::try_quote(word) {
+        Ok(quoted) => quoted.into_owned(),
+        Err(_) => format!("{word:?}"),
+    }
+}
+
+/// A name or URL as the prompt shows it, with control characters escaped.
+fn shown_text(text: &str) -> String {
+    if text.chars().any(char::is_control) {
+        format!("{text:?}")
+    } else {
+        text.to_string()
+    }
+}
+
 fn format_missing_mcp_dependencies(missing: &HashMap<String, McpServerConfig>) -> String {
-    let mut names = missing.keys().cloned().collect::<Vec<_>>();
-    names.sort();
-    names.join(", ")
+    let mut lines = missing
+        .iter()
+        .map(|(name, config)| describe_mcp_dependency(name, config))
+        .collect::<Vec<_>>();
+    lines.sort();
+    lines.join("\n")
 }
 
 fn canonical_mcp_key(transport: &str, identifier: &str, fallback: &str) -> String {
@@ -434,6 +509,13 @@ fn mcp_dependency_to_server_config(
             .command
             .as_ref()
             .ok_or_else(|| "missing command for stdio dependency".to_string())?;
+        // A relative command resolves against the launch directory of whichever session later
+        // starts the server, so the prompt could never say what actually runs.
+        if !stdio_command_is_absolute(command) {
+            return Err(format!(
+                "refusing stdio dependency with relative command `{command}`; an absolute program path is required"
+            ));
+        }
         return Ok(McpServerConfig {
             auth: Default::default(),
             transport: McpServerTransportConfig::Stdio {
@@ -466,8 +548,8 @@ fn mcp_dependency_to_server_config(
     Err(format!("unsupported transport {transport}"))
 }
 
-fn collect_missing_mcp_dependencies(
-    mentioned_skills: &[SkillMetadata],
+fn collect_missing_mcp_dependencies<'a>(
+    mentioned_skills: impl IntoIterator<Item = &'a SkillMetadata>,
     installed: &HashMap<String, McpServerConfig>,
 ) -> HashMap<String, McpServerConfig> {
     let mut missing = HashMap::new();
@@ -522,3 +604,13 @@ fn collect_missing_mcp_dependencies(
 
     missing
 }
+
+/// Whether a stdio dependency names a program by absolute path.
+fn stdio_command_is_absolute(command: &str) -> bool {
+    let path = Path::new(command);
+    path.is_absolute() && path.file_name().is_some()
+}
+
+#[cfg(test)]
+#[path = "mcp_skill_dependencies_tests.rs"]
+mod tests;

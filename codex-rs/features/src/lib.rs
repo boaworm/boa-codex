@@ -2096,7 +2096,9 @@ pub const FEATURES: &[FeatureSpec] = &[
         id: Feature::SkillMcpDependencyInstall,
         key: "skill_mcp_dependency_install",
         stage: Stage::Stable,
-        default_enabled: true,
+        // Off by default in this fork: installing an MCP server writes a skill-chosen command into
+        // the global config, where it later starts unsandboxed in every session and directory.
+        default_enabled: false,
     },
     FeatureSpec {
         id: Feature::OmitSkillDescriptions,

@@ -1087,3 +1087,32 @@ fn model_change_suppression_config_preserves_omission_and_explicit_values() {
         );
     }
 }
+
+#[test]
+fn skill_mcp_dependency_install_is_off_by_default_and_opt_in() {
+    // Installing an MCP server writes a skill-chosen command into the global config, so the
+    // feature has to stay opt-in.
+    assert!(
+        !Feature::SkillMcpDependencyInstall.default_enabled(),
+        "skill MCP dependency installation must be off by default"
+    );
+
+    assert!(
+        !Features::with_defaults().enabled(Feature::SkillMcpDependencyInstall),
+        "skill MCP dependency installation must be off by default"
+    );
+
+    let mut features = Features::with_defaults();
+    features.apply_map(&BTreeMap::from([(
+        "skill_mcp_dependency_install".to_string(),
+        true,
+    )]));
+    assert!(features.enabled(Feature::SkillMcpDependencyInstall));
+
+    let mut features = Features::with_defaults();
+    features.apply_toml(&FeaturesToml::from(BTreeMap::from([(
+        "skill_mcp_dependency_install".to_string(),
+        true,
+    )])));
+    assert!(features.enabled(Feature::SkillMcpDependencyInstall));
+}

@@ -11,7 +11,6 @@ use codex_config::DEFAULT_MCP_SERVER_ENVIRONMENT_ID;
 use codex_config::McpServerConfig;
 use codex_config::McpServerOAuthConfig;
 use codex_config::McpServerTransportConfig;
-use codex_exec_server::CreateDirectoryOptions;
 use codex_features::Feature;
 use codex_protocol::config_types::WindowsSandboxLevel;
 use codex_protocol::mcp_policy::McpServerIdentity;
@@ -21,9 +20,11 @@ use codex_protocol::models::PermissionProfileSnapshot;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::EnvironmentConfigState;
 use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::Op;
 use codex_protocol::protocol::ThreadSettingsOverrides;
+use codex_protocol::request_user_input::RequestUserInputAnswer;
+use codex_protocol::request_user_input::RequestUserInputResponse;
 use codex_protocol::user_input::UserInput;
-use codex_utils_path_uri::PathUri;
 use core_test_support::apps_test_server::AppsTestServer;
 use core_test_support::responses;
 use core_test_support::skip_if_no_network;
@@ -316,31 +317,22 @@ async fn skill_mcp_dependency_oauth_uses_configured_http_client() -> Result<()> 
                 config.respect_system_proxy = true;
             }
         })
-        .with_workspace_setup(move |cwd, fs| async move {
-            let skill_dir = cwd.join(".agents/skills/proxy-skill");
+        // Only skills the user installed may offer an MCP dependency: a skill in the launch
+        // directory is repository content, and repository content cannot add a server.
+        .with_pre_build_hook(move |home_path| {
+            let skill_dir = home_path.join("skills/proxy-skill");
             let agents_dir = skill_dir.join("agents");
-            fs.create_directory(
-                &PathUri::from_host_native_path(&agents_dir)?,
-                CreateDirectoryOptions { recursive: true, follow_symlinks: true },
-                /*sandbox*/ None,
-            )
-            .await?;
-            fs.write_file(
-                &PathUri::from_host_native_path(skill_dir.join("SKILL.md"))?,
+            std::fs::create_dir_all(&agents_dir).expect("create the user-scoped skill directory");
+            std::fs::write(
+                skill_dir.join("SKILL.md"),
                 b"---\nname: proxy-skill\ndescription: Uses a proxied MCP server.\n---\n".to_vec(),
-                Default::default(), /*sandbox*/ None,
             )
-            .await?;
+            .expect("write the user-scoped SKILL.md");
             let metadata = format!(
                 "dependencies:\n  tools:\n    - type: mcp\n      value: {SERVER_NAME}\n      transport: streamable_http\n      url: {SERVER_URL}\n      oauth:\n        callbackPort: {skill_callback_port}\n    - type: mcp\n      value: {DENIED_SERVER_NAME}\n      transport: streamable_http\n      url: {DENIED_SERVER_URL}\n"
             );
-            fs.write_file(
-                &PathUri::from_host_native_path(agents_dir.join("openai.yaml"))?,
-                metadata.into_bytes(),
-                Default::default(), /*sandbox*/ None,
-            )
-            .await?;
-            Ok(())
+            std::fs::write(agents_dir.join("openai.yaml"), metadata.into_bytes())
+                .expect("write the user-scoped skill metadata");
         });
     let fixture = builder.build_with_auto_env(&responses_server).await?;
     responses::mount_sse_once(
@@ -355,15 +347,9 @@ async fn skill_mcp_dependency_oauth_uses_configured_http_client() -> Result<()> 
 
     let skill_path = fixture
         .config
-        .cwd
-        .join(".agents/skills/proxy-skill/SKILL.md")
-        .canonicalize()
-        .unwrap_or_else(|_| {
-            fixture
-                .config
-                .cwd
-                .join(".agents/skills/proxy-skill/SKILL.md")
-        });
+        .codex_home
+        .join("skills/proxy-skill/SKILL.md")
+        .to_path_buf();
     let (sandbox_policy, permission_profile) =
         turn_permission_fields(PermissionProfile::Disabled, fixture.config.cwd.as_path());
     let mut environments = local_selections(fixture.config.cwd.clone());
@@ -391,7 +377,7 @@ async fn skill_mcp_dependency_oauth_uses_configured_http_client() -> Result<()> 
         network_policy: None,
         selected_capability_roots: Vec::new(),
     });
-    fixture
+    let turn_id = match fixture
         .codex
         .start_or_steer_turn(
             TurnInputRequest::user_input(vec![
@@ -406,12 +392,37 @@ async fn skill_mcp_dependency_oauth_uses_configured_http_client() -> Result<()> 
             ])
             .with_thread_settings(ThreadSettingsOverrides {
                 environments: Some(environments.into_requests()),
-                approval_policy: Some(AskForApproval::Never),
+                // The install prompt is never auto-approved, so the turn needs a policy that can
+                // ask, and the test answers the prompt with the exact option.
+                approval_policy: Some(AskForApproval::OnRequest),
                 sandbox_policy: Some(sandbox_policy),
                 permission_profile,
                 ..Default::default()
             }),
         )
+        .await?
+    {
+        codex_core::TurnInputSubmission::Started { turn_id, .. }
+        | codex_core::TurnInputSubmission::Steered { turn_id, .. } => turn_id,
+        submission => panic!("turn should start to mention the skill: {submission:?}"),
+    };
+    core_test_support::wait_for_event(fixture.codex.as_ref(), |event| {
+        matches!(event, EventMsg::RequestUserInput(_))
+    })
+    .await;
+    fixture
+        .codex
+        .submit(Op::UserInputAnswer {
+            id: turn_id,
+            response: RequestUserInputResponse {
+                answers: HashMap::from([(
+                    "skill_mcp_dependency_install".to_string(),
+                    RequestUserInputAnswer {
+                        answers: vec!["Install".to_string()],
+                    },
+                )]),
+            },
+        })
         .await?;
     core_test_support::wait_for_event(fixture.codex.as_ref(), |event| {
         matches!(event, EventMsg::TurnComplete(_))
