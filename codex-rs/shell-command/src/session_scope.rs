@@ -1264,3 +1264,7 @@ fn redirect_target_is_plain(redirect: Node<'_>, script: &str) -> bool {
 #[cfg(test)]
 #[path = "session_scope_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "session_scope_grammar_checks.rs"]
+mod grammar_checks;

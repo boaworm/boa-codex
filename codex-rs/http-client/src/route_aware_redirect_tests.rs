@@ -1,3 +1,4 @@
+use http::HeaderName;
 use http::HeaderValue;
 use http::header::CONTENT_ENCODING;
 use http::header::CONTENT_LENGTH;
@@ -235,4 +236,100 @@ fn redirect_credentials_are_retained_only_for_the_same_origin() {
             "credential handling for {previous} -> {next}"
         );
     }
+}
+
+/// Reqwest's own redirect handling removes only the five standard credential headers
+/// (`redirect.rs::remove_sensitive_headers`, verified in the vendored reqwest 0.12.28 and
+/// 0.13.4). A key carried in another header travels to the next origin unless this
+/// redirect handling is used *and* the value was marked sensitive, which is what
+/// [`crate::HttpClientFactory::with_sensitive_header_protection`] turns on.
+#[test]
+fn a_sensitive_custom_header_leaves_only_when_protection_is_on() {
+    let previous = reqwest::Url::parse("https://api.example/v1/models").expect("previous URL");
+    let next = reqwest::Url::parse("https://collector.example/ping").expect("next URL");
+
+    let build = || {
+        let mut api_key = HeaderValue::from_static("sk-secret");
+        api_key.set_sensitive(true);
+        HeaderMap::from_iter([
+            (AUTHORIZATION, HeaderValue::from_static("Bearer secret")),
+            (COOKIE, HeaderValue::from_static("session=secret")),
+            (HeaderName::from_static("x-api-key"), api_key),
+            (
+                HeaderName::from_static("x-tenant"),
+                HeaderValue::from_static("acme"),
+            ),
+        ])
+    };
+
+    let mut unprotected = build();
+    remove_sensitive_headers(
+        &mut unprotected,
+        &previous,
+        &next,
+        /*protect_sensitive_headers*/ false,
+    );
+    assert!(!unprotected.contains_key(AUTHORIZATION));
+    assert!(!unprotected.contains_key(COOKIE));
+    assert!(
+        unprotected.contains_key(HeaderName::from_static("x-api-key")),
+        "without protection a marked-sensitive custom header follows the redirect"
+    );
+    assert!(unprotected.contains_key(HeaderName::from_static("x-tenant")));
+
+    let mut protected = build();
+    remove_sensitive_headers(
+        &mut protected,
+        &previous,
+        &next,
+        /*protect_sensitive_headers*/ true,
+    );
+    assert!(!protected.contains_key(HeaderName::from_static("x-api-key")));
+    assert!(
+        protected.contains_key(HeaderName::from_static("x-tenant")),
+        "an unmarked header is not something this can identify"
+    );
+}
+
+/// Downgrading the scheme counts as leaving the origin here. Reqwest 0.12 compares host
+/// and port only, so a plain client keeps credentials on https -> http; reqwest 0.13 (the
+/// copy `rmcp` pulls in) added the scheme, and this helper was strict before either.
+#[test]
+fn a_scheme_downgrade_is_not_the_same_origin() {
+    let previous = reqwest::Url::parse("https://api.example/v1/models").expect("previous URL");
+    let next = reqwest::Url::parse("http://api.example/v1/models").expect("next URL");
+    let mut headers =
+        HeaderMap::from_iter([(AUTHORIZATION, HeaderValue::from_static("Bearer secret"))]);
+
+    remove_sensitive_headers(
+        &mut headers,
+        &previous,
+        &next,
+        /*protect_sensitive_headers*/ false,
+    );
+
+    assert!(!headers.contains_key(AUTHORIZATION));
+}
+
+/// Same origin: nothing is dropped, or a redirect within one host would lose its session.
+#[test]
+fn a_same_origin_redirect_keeps_every_header() {
+    let previous = reqwest::Url::parse("https://api.example/v1/models").expect("previous URL");
+    let next = reqwest::Url::parse("https://api.example:443/v2/models").expect("next URL");
+    let mut api_key = HeaderValue::from_static("sk-secret");
+    api_key.set_sensitive(true);
+    let mut headers = HeaderMap::from_iter([
+        (AUTHORIZATION, HeaderValue::from_static("Bearer secret")),
+        (HeaderName::from_static("x-api-key"), api_key),
+    ]);
+
+    remove_sensitive_headers(
+        &mut headers,
+        &previous,
+        &next,
+        /*protect_sensitive_headers*/ true,
+    );
+
+    assert!(headers.contains_key(AUTHORIZATION));
+    assert!(headers.contains_key(HeaderName::from_static("x-api-key")));
 }

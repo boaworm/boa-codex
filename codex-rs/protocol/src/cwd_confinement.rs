@@ -1368,3 +1368,7 @@ pub fn confine_profile(
 #[cfg(test)]
 #[path = "cwd_confinement_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "cwd_confinement_full_access_tests.rs"]
+mod full_access_tests;
