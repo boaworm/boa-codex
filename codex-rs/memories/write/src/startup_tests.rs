@@ -728,44 +728,26 @@ async fn memories_startup_phase1_uses_live_thread_service_tier_and_detached_meta
         )
         .await?;
     let request = wait_for_single_request(&stage_one).await;
-    let metadata_header = request
-        .header("x-codex-turn-metadata")
-        .expect("detached memory request should include turn metadata");
-    let metadata: serde_json::Value =
-        serde_json::from_str(&metadata_header).expect("turn metadata json");
-    let client_metadata: serde_json::Value = serde_json::from_str(
-        request.body_json()["client_metadata"]["x-codex-turn-metadata"]
-            .as_str()
-            .expect("detached memory request should include client metadata"),
-    )
-    .expect("client metadata json");
-    assert_eq!(client_metadata, metadata);
-    assert_eq!(metadata["request_kind"].as_str(), Some("memory"));
-    assert_eq!(
-        metadata["turn_trigger"].as_str(),
-        Some("memory_consolidation")
-    );
-    assert_eq!(
-        metadata["thread_source"].as_str(),
-        Some("memory_consolidation")
-    );
-    assert_eq!(metadata["sandbox_mode"].as_str(), Some("workspace-write"));
-    assert!(metadata.get("session_id").is_none());
-    assert!(metadata.get("thread_id").is_none());
-    let turn_id = metadata["turn_id"].as_str().expect("memory turn ID");
-    uuid::Uuid::parse_str(turn_id).expect("memory turn ID is a UUID");
-    assert_eq!(metadata["root_turn_id"], metadata["turn_id"]);
+    // boa-codex (cleanup 15): a model request carries no turn metadata blob and no turn, thread or
+    // root-turn id any more, neither in a header nor in `client_metadata`.
+    assert_eq!(request.header("x-codex-turn-metadata"), None);
     let request_body = request.body_json();
-    assert_eq!(
-        request_body["client_metadata"]["turn_id"],
-        metadata["turn_id"]
-    );
-    assert_eq!(
-        request_body["client_metadata"]["root_turn_id"],
-        metadata["root_turn_id"]
-    );
-    assert!(metadata.get("window_id").is_none());
-    assert!(metadata.get("workspaces").is_none());
+    for key in [
+        "x-codex-turn-metadata",
+        "turn_id",
+        "root_turn_id",
+        "thread_id",
+        "session_id",
+        "window_id",
+    ] {
+        assert!(
+            request_body
+                .get("client_metadata")
+                .and_then(|metadata| metadata.get(key))
+                .is_none(),
+            "a detached memory request must not carry {key}: {request_body}"
+        );
+    }
 
     shutdown_test_codex(&test).await?;
     Ok(())
@@ -1152,16 +1134,18 @@ async fn run_memory_phase_two_model_request_test(
     let parent_permission_profile = config.permissions.effective_permission_profile();
     phase2::run(context, config, parent_permission_profile).await;
     let request = wait_for_single_request(&response).await;
-    let turn_metadata: serde_json::Value = serde_json::from_str(
-        request.body_json()["client_metadata"]["x-codex-turn-metadata"]
-            .as_str()
-            .expect("consolidation turn metadata"),
-    )?;
-    assert_eq!(turn_metadata["turn_trigger"], "memory_consolidation");
+    // boa-codex (cleanup 15): the body names no thread and carries no turn metadata any more; the
+    // first-party test provider still gets the consolidation thread in the `thread-id` header.
+    assert!(
+        request.body_json()["client_metadata"]
+            .get("x-codex-turn-metadata")
+            .is_none()
+    );
     let consolidation_thread_id = ThreadId::from_string(
-        request.body_json()["client_metadata"]["thread_id"]
-            .as_str()
-            .ok_or_else(|| anyhow::anyhow!("phase-2 request should include the child thread id"))?,
+        request
+            .header("thread-id")
+            .ok_or_else(|| anyhow::anyhow!("phase-2 request should name the child thread"))?
+            .as_str(),
     )?;
     wait_for_phase2_workspace_reset(&store, &root).await?;
     assert!(
