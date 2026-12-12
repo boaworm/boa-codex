@@ -114,17 +114,17 @@ pub(crate) async fn ask_for_blocked_paths(
         .granted_permissions(&environment.selection.environment_id);
     let policy =
         effective_permission_profile(profile, granted.as_ref()).file_system_sandbox_policy();
-    let (path, write) = blocked_paths(output, cwd.as_path())
+    let limits = OfferLimits::for_command(cwd.as_path());
+    let (path, write) = blocked_paths(output, cwd.as_path(), &limits)
         .into_iter()
         .filter(|path| !is_shell_startup_file(path.as_path()))
         .find_map(|path| {
             let readable = policy.can_read_local_path_with_cwd(path.as_path(), cwd.as_path());
             let writable = policy.can_write_local_path_with_cwd(path.as_path(), cwd.as_path());
-            // An unreadable path is asked for reading first; if the command
-            // then fails writing it, the next round asks for writing.
-            // A file that does not exist yet can only have been refused a write.
+            // A path that cannot be read is offered for reading first; only after that
+            // answer can a later round ask for writing the same file.
             let missing = path.as_path().symlink_metadata().is_err();
-            (!readable || !writable).then_some((path, readable || missing))
+            (!readable || !writable).then_some((path, offer_write(readable, missing)))
         })?;
     ask(
         &tool_ctx.session,
@@ -227,8 +227,46 @@ fn is_shell_startup_file(path: &Path) -> bool {
             .is_some_and(|name| NAMES.iter().any(|startup| name == *startup))
 }
 
-/// Paths named by "permission denied" lines in a command's output.
-fn blocked_paths(output: &str, cwd: &Path) -> Vec<AbsolutePathBuf> {
+/// Whether the offer for a blocked path asks to write it. A path whose read was refused is
+/// never offered for writing: the read comes first, and the write only after the user has
+/// answered it. A file that does not exist yet can only have been refused a write.
+fn offer_write(readable: bool, missing: bool) -> bool {
+    readable || missing
+}
+
+/// What a path offer must not reach, beside the path itself: the launch directories and
+/// the user's home. Taken from the process for a real command, and given by the test for
+/// `resolve`, which reads no environment of its own.
+#[derive(Debug, Clone, Default)]
+struct OfferLimits {
+    home: Option<PathBuf>,
+    roots: Vec<PathBuf>,
+}
+
+impl OfferLimits {
+    fn for_command(cwd: &Path) -> Self {
+        let mut roots: Vec<PathBuf> = cwd_confinement::active()
+            .map(|confinement| {
+                confinement
+                    .roots()
+                    .iter()
+                    .map(|root| root.as_path().to_path_buf())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !roots.iter().any(|root| root == cwd) {
+            roots.push(cwd.to_path_buf());
+        }
+        Self {
+            home: std::env::var_os("HOME").map(PathBuf::from),
+            roots,
+        }
+    }
+}
+
+/// Paths named by "permission denied" lines in a command's output that an offer may be
+/// made for; see [`resolve`].
+fn blocked_paths(output: &str, cwd: &Path, limits: &OfferLimits) -> Vec<AbsolutePathBuf> {
     let mut paths = Vec::new();
     for line in output.lines() {
         let Some((position, phrase)) = DENIAL_PHRASES
@@ -246,7 +284,7 @@ fn blocked_paths(output: &str, cwd: &Path) -> Vec<AbsolutePathBuf> {
             candidates.push(line[position + phrase.len()..].trim_start_matches([' ', ':']));
         }
         for candidate in candidates {
-            let Some(path) = resolve(candidate.trim(), cwd) else {
+            let Some(path) = resolve(candidate.trim(), cwd, limits) else {
                 continue;
             };
             if !paths.contains(&path) {
@@ -257,16 +295,30 @@ fn blocked_paths(output: &str, cwd: &Path) -> Vec<AbsolutePathBuf> {
     paths
 }
 
-/// Resolves `candidate` lexically; rejects text whose parent directory does not exist.
-fn resolve(candidate: &str, cwd: &Path) -> Option<AbsolutePathBuf> {
+/// Resolves `candidate` to the one file an offer may be made for. `None` rejects it, when
+/// the text names:
+///
+/// - a folder (`cat: ~/.ssh: Operation not permitted` names the folder, and an offer for
+///   a folder covers every file inside it, so the model's error output would buy a
+///   directory with one answer); the same limit that binds the "whole folder" answer, and
+///   a folder directly below the root (`/etc`, `/tmp`) is refused for the same reason;
+/// - the user's home or a folder above a launch directory, compared on the resolved path
+///   and without case, so that `/users/<name>` is `$HOME` on a case-insensitive file
+///   system even when `$HOME` was spelled `/Users/<name>`;
+/// - text that is not a path, or a path whose folder does not exist.
+fn resolve(candidate: &str, cwd: &Path, limits: &OfferLimits) -> Option<AbsolutePathBuf> {
     // Apple's `xcrun` shims (git, cc) report a failed write to a throwaway,
     // randomly named cache file before the error that matters; never ask for it.
     if candidate.is_empty() || candidate.starts_with('(') || candidate.contains("/xcrun_db") {
         return None;
     }
-    let path = match candidate.strip_prefix("~/") {
-        Some(rest) => PathBuf::from(std::env::var_os("HOME")?).join(rest),
-        None => cwd.join(candidate),
+    let home = || limits.home.clone();
+    let path = match candidate {
+        "~" | "~/" => home()?,
+        _ => match candidate.strip_prefix("~/") {
+            Some(rest) => home()?.join(rest),
+            None => cwd.join(candidate),
+        },
     };
     let mut normalized = PathBuf::new();
     for component in path.components() {
@@ -278,17 +330,28 @@ fn resolve(candidate: &str, cwd: &Path) -> Option<AbsolutePathBuf> {
             other => normalized.push(other),
         }
     }
-    // The text comes from the command's own output, so a command can print whatever it
-    // likes here. Never offer a folder that holds the user's home or a launch directory:
-    // approving it would open up everything below it. (`/` has no parent and is refused
-    // by the next line.)
-    let too_broad = |inside: &Path| inside.starts_with(&normalized);
-    if std::env::var_os("HOME").is_some_and(|home| too_broad(Path::new(&home))) || too_broad(cwd) {
+    // Where the text really points: a folder named through a symbolic link is the folder
+    // it points at, so no link can carry the offer out of the checks below.
+    let resolved = cwd_confinement::resolve_as_far_as_it_exists(&normalized)?;
+    // One file, never a folder, however the message spelled it.
+    if resolved.is_dir() {
         return None;
     }
-    // This runs in Codex itself, outside the command sandbox.
-    normalized.parent()?.symlink_metadata().ok()?;
-    AbsolutePathBuf::from_absolute_path(normalized).ok()
+    // The limit the answer to a permission request is held to as well: never the root or a
+    // folder directly below it, never the home directory or anything above it, never a
+    // folder above a launch directory. One answer would open everything below.
+    if cwd_confinement::too_broad_write_target_with(&resolved, limits.home.clone(), &limits.roots) {
+        return None;
+    }
+    // The folder it names has to be a folder, so that text which is not a path at all is
+    // not offered. This runs in Codex itself, outside the command sandbox.
+    normalized
+        .parent()?
+        .symlink_metadata()
+        .ok()?
+        .is_dir()
+        .then_some(())?;
+    AbsolutePathBuf::from_absolute_path(resolved).ok()
 }
 
 #[cfg(test)]

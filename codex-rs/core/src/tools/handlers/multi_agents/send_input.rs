@@ -3,9 +3,9 @@ use crate::agent::api::AgentTarget;
 use crate::agent::child_config::build_agent_resume_config;
 use crate::agent::control::render_input_preview;
 use crate::tools::handlers::multi_agents_spec::create_send_input_tool_v1;
+use crate::tools::handlers::selected_executor;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_tools::ToolSpec;
-use codex_user_input::ResolvedUserInput;
 
 pub(crate) struct Handler;
 
@@ -43,6 +43,9 @@ impl Handler {
             turn,
             payload,
             call_id,
+            step_context,
+            environments,
+            cancellation_token,
             ..
         } = invocation;
         let arguments = function_arguments(payload)?;
@@ -50,10 +53,23 @@ impl Handler {
         let receiver_thread_id = parse_agent_id_target(&args.target)?;
         let input_items = parse_collab_input(args.message, args.items)?;
         let prompt = render_input_preview(&input_items);
-        let input_items = input_items
-            .into_iter()
-            .map(ResolvedUserInput::from_client)
-            .collect();
+        let input_items = if collab_input_reads_local_files(&input_items) {
+            let environment = selected_executor(&environments, &step_context.environments)?;
+            resolve_collab_input(
+                &session,
+                &step_context,
+                environment,
+                &call_id,
+                cancellation_token,
+                input_items,
+            )
+            .await
+        } else {
+            input_items
+                .into_iter()
+                .map(codex_user_input::ResolvedUserInput::from_client)
+                .collect()
+        };
         let local_agent_control = session
             .services
             .local_agent_runtime

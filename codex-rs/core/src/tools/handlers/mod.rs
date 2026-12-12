@@ -271,6 +271,23 @@ pub(crate) fn normalize_and_validate_additional_permissions(
                     .to_string(),
             );
         }
+        // boa-codex: this is the other door through which a model names a path (the first
+        // is `request_permissions`). The answer outlives the command, and a write on the
+        // top of the tree is not something a person can answer for: it is every file below
+        // it, which is what the confinement exists to keep out.
+        if !permissions_preapproved
+            && codex_protocol::cwd_confinement::active().is_some()
+            && let Some(target) = request_permissions::broad_write_target(
+                normalized.file_system.as_ref(),
+                codex_protocol::cwd_confinement::too_broad_write_target,
+            )
+        {
+            return Err(format!(
+                "`additional_permissions` cannot ask to write {target}: the whole filesystem, \
+                 the user's home directory and a folder above the working directory each cover \
+                 every file below them. Ask for the one file you need."
+            ));
+        }
         return Ok(Some(normalized));
     }
 

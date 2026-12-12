@@ -29,9 +29,52 @@ use crate::permissions::NetworkSandboxPolicy;
 /// Installed software that commands need to read in order to run at all, in
 /// addition to the sandbox's own platform defaults. No user data lives here.
 #[cfg(target_os = "macos")]
-const TOOLCHAIN_READ_ROOTS: &[&str] = &["/Library/Developer", "/opt/homebrew", "/usr/local"];
+const TOOLCHAIN_READ_ROOTS: &[&str] = &["/Library/Developer"];
 #[cfg(not(target_os = "macos"))]
 const TOOLCHAIN_READ_ROOTS: &[&str] = &[];
+
+/// Prefixes where a package manager installs software, and the only parts of them
+/// that commands may read: the programs and the libraries they load. `var` and `etc`
+/// in the same prefixes hold the data and configuration of the services those packages
+/// install, which is not "installed software", so they stay outside the confinement
+/// until the user approves one.
+#[cfg(target_os = "macos")]
+const TOOLCHAIN_PACKAGE_PREFIXES: &[&str] = &["/opt/homebrew", "/usr/local"];
+#[cfg(target_os = "macos")]
+const TOOLCHAIN_PACKAGE_DIRS: &[&str] = &[
+    "bin",
+    "sbin",
+    "lib",
+    "libexec",
+    "opt",
+    "Cellar",
+    "share",
+    "include",
+    "Frameworks",
+];
+#[cfg(not(target_os = "macos"))]
+const TOOLCHAIN_PACKAGE_PREFIXES: &[&str] = &[];
+#[cfg(not(target_os = "macos"))]
+const TOOLCHAIN_PACKAGE_DIRS: &[&str] = &[];
+
+/// The read roots of [`TOOLCHAIN_READ_ROOTS`] and of every program folder of the
+/// package prefixes, as path strings.
+fn toolchain_read_roots() -> Vec<std::path::PathBuf> {
+    TOOLCHAIN_READ_ROOTS
+        .iter()
+        .map(std::path::PathBuf::from)
+        .chain(
+            TOOLCHAIN_PACKAGE_PREFIXES
+                .iter()
+                .flat_map(|prefix| {
+                    TOOLCHAIN_PACKAGE_DIRS
+                        .iter()
+                        .map(move |dir| format!("{prefix}/{dir}"))
+                })
+                .map(std::path::PathBuf::from),
+        )
+        .collect()
+}
 
 /// Where Linux keeps the resolver configuration that `/etc/resolv.conf` points to. The
 /// sandbox shows `/etc` but not `/run`, so without these a command that is allowed the
@@ -815,6 +858,103 @@ pub fn read_grant(path: AbsolutePathBuf) -> FileSystemSandboxEntry {
     read(path)
 }
 
+/// A write target too wide to put in front of the user: the root itself or a folder
+/// directly below it (`/tmp`, `/usr`), the user's home or anything above it, or a folder
+/// above the directories the session was launched with. Answering one of those opens every
+/// file below it, which is why the "whole folder" answer is limited the same way (see
+/// [`folder_grant`]) and why the offer made after a failed command is limited the same way
+/// (`core/src/tools/outside_access.rs`).
+///
+/// The path is judged where it really is, and without case: `/users/<name>` is `$HOME` on
+/// a file system that ignores case even when `$HOME` is spelled `/Users/<name>`, and a
+/// folder named through a symbolic link is the folder it points at.
+pub fn too_broad_write_target(path: &Path) -> bool {
+    too_broad_write_target_with(
+        path,
+        std::env::var_os("HOME").map(std::path::PathBuf::from),
+        &launch_directories(),
+    )
+}
+
+/// [`too_broad_write_target`] with the home and the launch directories given, for callers
+/// that have them and for tests, which must not read the environment of the test runner.
+pub fn too_broad_write_target_with(
+    path: &Path,
+    home: Option<std::path::PathBuf>,
+    roots: &[std::path::PathBuf],
+) -> bool {
+    // Where the text really points, so that no link and no spelling carries the request
+    // out of the checks below.
+    let Some(path) = resolve_as_far_as_it_exists(path) else {
+        return true;
+    };
+    // `/`, and the folders directly below it, are one answer away from the whole machine.
+    folders_below_root(&path) < 2
+        || home.is_some_and(|home| is_ancestor_or_self(&path, Path::new(&home)))
+        || roots
+            .iter()
+            .any(|root| is_ancestor_or_self(&path, root.as_path()))
+}
+
+/// The directories this process was launched with, as path values. Empty when nothing is
+/// confined.
+fn launch_directories() -> Vec<std::path::PathBuf> {
+    active()
+        .map(|confinement| {
+            confinement
+                .roots
+                .iter()
+                .map(|root| root.as_path().to_path_buf())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `path` with every folder it names resolved to where it really is. The tail of a path
+/// that does not exist yet keeps the name it was given, so the file a command was about to
+/// write is still itself.
+pub fn resolve_as_far_as_it_exists(path: &Path) -> Option<std::path::PathBuf> {
+    let mut missing: Vec<std::ffi::OsString> = Vec::new();
+    let mut current = path.to_path_buf();
+    loop {
+        if let Ok(resolved) = current.canonicalize() {
+            let mut resolved = resolved;
+            for name in missing.iter().rev() {
+                resolved.push(name);
+            }
+            return Some(resolved);
+        }
+        missing.push(current.file_name()?.to_owned());
+        current = current.parent()?.to_path_buf();
+    }
+}
+
+/// Whether `ancestor` is `path` itself or a folder above it, ignoring case: the file
+/// system may be case-insensitive while `$HOME` was spelled by a person, and a comparison
+/// that cared about case would let `/users/<name>` stand for someone's home directory.
+pub fn is_ancestor_or_self(ancestor: &Path, path: &Path) -> bool {
+    let ancestor = folder_names(ancestor);
+    let path = folder_names(path);
+    ancestor.len() <= path.len()
+        && ancestor
+            .iter()
+            .zip(path.iter())
+            .all(|(one, other)| one == other)
+}
+
+fn folder_names(path: &Path) -> Vec<String> {
+    path.components()
+        .map(|component| component.as_os_str().to_string_lossy().to_lowercase())
+        .collect()
+}
+
+/// The folders below the root in `path`.
+pub fn folders_below_root(path: &Path) -> usize {
+    path.components()
+        .filter(|component| matches!(component, std::path::Component::Normal(_)))
+        .count()
+}
+
 /// The startup grants as permissions to merge with a session's own, or `None` when
 /// there are none or nothing is confined.
 pub fn startup_grants() -> Option<AdditionalPermissionProfile> {
@@ -1014,9 +1154,9 @@ impl CwdConfinement {
         } else {
             entries.push(special(FileSystemSpecialPath::Minimal));
             entries.extend(
-                TOOLCHAIN_READ_ROOTS
-                    .iter()
-                    .chain(RESOLVER_READ_ROOTS)
+                toolchain_read_roots()
+                    .into_iter()
+                    .chain(RESOLVER_READ_ROOTS.iter().map(std::path::PathBuf::from))
                     .filter_map(|path| AbsolutePathBuf::from_absolute_path(path).ok())
                     .filter(|path| path.as_path().exists())
                     .chain(existing_in_home(HOME_TOOLCHAIN_READ_ROOTS))

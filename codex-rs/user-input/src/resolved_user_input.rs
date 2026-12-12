@@ -74,6 +74,30 @@ pub enum ResolvedUserInput {
 }
 
 impl ResolvedUserInput {
+    /// A local image whose bytes were read elsewhere: by the host for client input, or by
+    /// the sandboxed file helper after [`crate`] callers checked the confinement. `bytes`
+    /// holds the read error when there is one, so the model sees the path it named.
+    pub fn local_image(
+        path: PathBuf,
+        detail: Option<ImageDetail>,
+        bytes: Result<Vec<u8>, String>,
+    ) -> Self {
+        Self::LocalImage {
+            path,
+            detail,
+            bytes: bytes.map(Arc::from).map_err(|err| err.to_string()),
+        }
+    }
+
+    /// A local audio attachment whose data URL was made elsewhere, with the read or
+    /// format error as `Err` so the model sees the path it named.
+    pub fn local_audio(path: PathBuf, audio_url: Result<String, String>) -> Self {
+        Self::LocalAudio {
+            path,
+            audio_url: audio_url.map(Arc::from).map_err(|err| err.to_string()),
+        }
+    }
+
     /// Reads a client-selected attachment on this host. Executor-owned paths must be resolved there.
     pub fn from_client(input: UserInput) -> Self {
         match input {
@@ -89,31 +113,26 @@ impl ResolvedUserInput {
                 detail,
             },
             UserInput::LocalImage { path, detail } => {
-                let bytes = read_local_image_bytes(&path).map(Arc::from).map_err(|err| {
-                    format!(
-                        "Codex could not read the local image at `{}`: {err}",
-                        path.display()
-                    )
-                });
-                Self::LocalImage {
-                    path,
-                    detail,
-                    bytes,
-                }
+                let name = path.display().to_string();
+                let bytes = read_local_image_bytes(&path)
+                    .map_err(|err| {
+                        format!("Codex could not read the local image at `{name}`: {err}")
+                    });
+                Self::local_image(path, detail, bytes)
             }
             UserInput::Audio { audio } => Self::Audio {
                 audio: Arc::new(audio),
             },
             UserInput::LocalAudio { path } => {
-                let audio_url = read_local_audio_url(&path).map(Arc::from).map_err(|err| {
-                    let name = path.display();
+                let name = path.display().to_string();
+                let audio_url = read_local_audio_url(&path).map_err(|err| {
                     if audio_mime_for_path(&path).is_none() {
                         format!("Codex cannot attach audio at `{name}`: unsupported audio format; use wav, mp3, m4a, webm, or ogg.")
                     } else {
                         format!("Codex could not read the local audio at `{name}`: {err}")
                     }
                 });
-                Self::LocalAudio { path, audio_url }
+                Self::local_audio(path, audio_url)
             }
             UserInput::Skill { name, path } => Self::Skill { name, path },
             UserInput::Mention { name, path } => Self::Mention { name, path },

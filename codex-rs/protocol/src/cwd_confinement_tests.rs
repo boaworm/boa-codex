@@ -1324,3 +1324,126 @@ fn the_memory_folder_stays_hidden_from_a_session_rooted_elsewhere() {
         (true, false)
     );
 }
+
+#[test]
+fn installed_software_read_roots_hold_no_service_data() {
+    let roots = toolchain_read_roots();
+    for prefix in TOOLCHAIN_PACKAGE_PREFIXES {
+        let prefix = std::path::PathBuf::from(prefix);
+        for dir in TOOLCHAIN_PACKAGE_DIRS {
+            assert!(
+                roots.contains(&prefix.join(dir)),
+                "{} holds the programs and libraries a command runs",
+                prefix.join(dir).display()
+            );
+        }
+        // The prefix itself, and the `var` and `etc` beside `bin`, hold the data and
+        // configuration of the services these packages install.
+        for broad in [prefix.clone(), prefix.join("var"), prefix.join("etc")] {
+            assert!(
+                !roots.contains(&broad),
+                "reading {} by default is wider than installed software",
+                broad.display()
+            );
+        }
+    }
+    if cfg!(target_os = "macos") {
+        assert!(
+            roots.contains(&std::path::PathBuf::from("/opt/homebrew/bin"))
+                && roots.contains(&std::path::PathBuf::from("/usr/local/bin")),
+            "the default read set must still hold the installed programs: {roots:?}"
+        );
+    }
+}
+
+#[test]
+fn a_write_grant_never_opens_the_whole_machine() {
+    use std::path::Path;
+    let dirs = tempfile::tempdir().expect("dirs");
+    let base = dirs.path().canonicalize().expect("canonical base");
+    let home = base.join("Home");
+    let work = home.join("src").join("project");
+    std::fs::create_dir_all(home.join(".ssh")).expect("ssh dir");
+    std::fs::create_dir_all(&work).expect("work dir");
+    let home = home.to_path_buf();
+    let roots = vec![work.clone()];
+    let broad = |path: &Path| too_broad_write_target_with(path, Some(home.clone()), &roots);
+
+    // The root itself, and any folder directly below it.
+    assert!(broad(Path::new("/")));
+    assert!(broad(Path::new("/tmp")));
+    assert!(broad(Path::new("/users")));
+    // The home directory, and anything above it.
+    assert!(broad(&home));
+    assert!(broad(&base));
+    // A folder above the directory the session was launched in: approving it would open
+    // every project beside it.
+    assert!(broad(home.join("src").as_path()));
+    // The launch directory itself is already writable; it is no permission to ask for.
+    assert!(broad(&work));
+
+    // The file the command wanted, and the folder it is in: one answer, a few files.
+    assert!(!broad(home.join("src/project/a.rs").as_path()));
+    assert!(!broad(home.join("src/project/sub").as_path()));
+    assert!(!broad(home.join(".ssh/config").as_path()));
+}
+
+#[test]
+fn a_broad_write_target_is_recognized_however_it_is_spelled() {
+    use std::path::Path;
+    // The comparison is made without case, because the file system may ignore case while
+    // `$HOME` was spelled by a person: `/users/someone` is that person's home directory.
+    assert!(too_broad_write_target_with(
+        Path::new("/Users/Someone"),
+        Some(std::path::PathBuf::from("/users/someone")),
+        &[],
+    ));
+    assert!(too_broad_write_target_with(
+        Path::new("/users/someone"),
+        Some(std::path::PathBuf::from("/Users/Someone")),
+        &[],
+    ));
+    // A folder above the home directory, deep enough that only the home rule catches it.
+    assert!(too_broad_write_target_with(
+        Path::new("/data/Users/Someone"),
+        Some(std::path::PathBuf::from("/data/users/someone/src/project")),
+        &[],
+    ));
+    // And a folder that is merely similar: not an ancestor of the home directory.
+    assert!(!too_broad_write_target_with(
+        Path::new("/users/someone_else"),
+        Some(std::path::PathBuf::from("/Users/Someone")),
+        &[],
+    ));
+    // A file in the home directory is the file the command wanted; it is not the home.
+    assert!(!too_broad_write_target_with(
+        Path::new("/users/someone/.ssh/id_ed25519"),
+        Some(std::path::PathBuf::from("/Users/Someone")),
+        &[],
+    ));
+    // `..` written out, and a folder named through a symbolic link, are the same place.
+    let dirs = tempfile::tempdir().expect("dirs");
+    let base = dirs.path().canonicalize().expect("canonical base");
+    let home = base.join("Home");
+    let elsewhere = base.join("elsewhere");
+    std::fs::create_dir_all(home.join("src")).expect("dirs");
+    std::fs::create_dir_all(&elsewhere).expect("dirs");
+    std::os::unix::fs::symlink(&home, base.join("link")).expect("symlink");
+    let home = home.to_path_buf();
+
+    assert!(too_broad_write_target_with(
+        &home.join("src").join(".."),
+        Some(home.clone()),
+        &[],
+    ));
+    assert!(too_broad_write_target_with(
+        &base.join("link"),
+        Some(home.clone()),
+        &[],
+    ));
+    assert!(!too_broad_write_target_with(
+        &base.join("link").join("src").join("a.rs"),
+        Some(home),
+        &[],
+    ));
+}

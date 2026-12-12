@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use codex_protocol::approvals::ExecApprovalKind;
 use codex_protocol::container_runtime;
 use codex_protocol::container_runtime::ContainerRuntime;
+use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::ReviewDecision;
 use codex_protocol::request_permissions::PermissionGrantScope;
 use codex_sandboxing::policy_transforms::effective_permission_profile;
@@ -36,6 +37,21 @@ use crate::tools::registry::ToolExecutor;
 pub const TOOL_NAME: &str = "request_container_access";
 
 pub struct ContainerAccessHandler;
+
+/// Why a session with this approval policy cannot use the tool, if it cannot: the grant is
+/// made only by asking the user, so under a policy where nobody may be asked the tool has
+/// no way to succeed and no way to record an answer. Nothing makes containers available
+/// without that answer.
+pub(crate) fn policy_refusal(approval_policy: AskForApproval) -> Option<String> {
+    crate::exec_policy::prompt_is_rejected_by_policy(approval_policy, /*prompt_is_rule*/ false)
+        .map(|_| {
+            format!(
+                "request_container_access always asks the user, and the approval policy \
+             ({approval_policy:?}) does not allow asking. Containers are not available in \
+             this session; carry on without them and tell the user what to run themselves."
+            )
+        })
+}
 
 #[derive(Deserialize)]
 struct ContainerAccessArgs {
@@ -145,6 +161,14 @@ impl ToolExecutor<ToolInvocation> for ContainerAccessHandler {
                     Some(success),
                 )))
             };
+
+            // Ask before anything else: the tool is a prompt of its own, and a policy
+            // that forbids the prompt forbids the tool.
+            if let Some(refusal) =
+                policy_refusal(invocation.step_context.settings.approval_policy())
+            {
+                return reply(refusal, false);
+            }
 
             let Some(runtime) = container_runtime::detect() else {
                 return reply(
@@ -283,3 +307,7 @@ impl CoreToolRuntime for ContainerAccessHandler {
         None
     }
 }
+
+#[cfg(test)]
+#[path = "container_access_tests.rs"]
+mod tests;

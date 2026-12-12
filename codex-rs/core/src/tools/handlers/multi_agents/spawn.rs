@@ -12,9 +12,9 @@ use crate::agent::types::SpawnAgentForkMode;
 use crate::agent::types::SpawnAgentOptions;
 use crate::tools::handlers::multi_agents_spec::SpawnAgentToolOptions;
 use crate::tools::handlers::multi_agents_spec::create_spawn_agent_tool_v1;
+use crate::tools::handlers::selected_executor;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_tools::ToolSpec;
-use codex_user_input::ResolvedUserInput;
 
 #[derive(Default)]
 pub(crate) struct Handler {
@@ -59,6 +59,8 @@ async fn handle_spawn_agent(
         step_context,
         payload,
         call_id,
+        environments,
+        cancellation_token,
         ..
     } = invocation;
     let turn = &step_context.turn;
@@ -79,10 +81,23 @@ async fn handle_spawn_agent(
             "Agent depth limit reached. Solve the task yourself.".to_string(),
         ));
     }
-    let input_items = input_items
-        .into_iter()
-        .map(ResolvedUserInput::from_client)
-        .collect();
+    let input_items = if collab_input_reads_local_files(&input_items) {
+        let environment = selected_executor(&environments, &step_context.environments)?;
+        resolve_collab_input(
+            &session,
+            &step_context,
+            environment,
+            &call_id,
+            cancellation_token,
+            input_items,
+        )
+        .await
+    } else {
+        input_items
+            .into_iter()
+            .map(codex_user_input::ResolvedUserInput::from_client)
+            .collect()
+    };
     session
         .emit_turn_item_started(
             turn,

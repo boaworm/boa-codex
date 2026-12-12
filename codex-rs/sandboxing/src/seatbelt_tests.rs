@@ -130,6 +130,65 @@ impl ConfigReloader for TestConfigReloader {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn confined_command_cannot_open_a_terminal_by_path() {
+    // The command inherits this process's descriptors, so it can keep writing to the
+    // terminal it was given; what it must not be able to do is open a terminal by name.
+    let tty_name = Command::new("/bin/sh")
+        .args(["-c", "tty"])
+        .output()
+        .expect("ask which terminal this process has")
+        .stdout;
+    let own_terminal = match String::from_utf8(tty_name) {
+        Ok(name) if name.trim().starts_with("/dev/ttys") => PathBuf::from(name.trim()),
+        _ => {
+            eprintln!("skipping terminal open test: this process has no /dev/ttys terminal");
+            return;
+        }
+    };
+    let workspace = TempDir::new().expect("temp workspace");
+    let workspace_root = AbsolutePathBuf::from_absolute_path(workspace.path())
+        .expect("workspace path should be absolute");
+    let file_system_policy = FileSystemSandboxPolicy::restricted(vec![FileSystemSandboxEntry::new(
+        FileSystemPath::Path {
+            path: workspace_root.into(),
+        },
+        FileSystemAccessMode::Read,
+    )]);
+    let run = |command: Vec<String>| {
+        let args = create_seatbelt_command_args(CreateSeatbeltCommandArgsParams {
+            command,
+            file_system_sandbox_policy: &file_system_policy,
+            network_sandbox_policy: NetworkSandboxPolicy::Restricted,
+            sandbox_policy_cwd: workspace.path(),
+            enforce_managed_network: false,
+            managed_network: None,
+            extra_allow_unix_sockets: &[],
+        })
+        .expect("build seatbelt command");
+        Command::new(MACOS_PATH_TO_SEATBELT_EXECUTABLE)
+            .args(args)
+            .current_dir(workspace.path())
+            .output()
+            .expect("run seatbelt command")
+    };
+    let denied = run(vec![
+        "/bin/bash".to_string(),
+        "-c".to_string(),
+        format!("echo x > {}", own_terminal.display()),
+    ]);
+    let stderr = String::from_utf8_lossy(&denied.stderr).to_string();
+    if stderr.contains("sandbox-exec: sandbox_apply: Operation not permitted") {
+        eprintln!("skipping terminal open test: nested Seatbelt is unavailable");
+        return;
+    }
+    assert!(
+        !denied.status.success() && stderr.contains("Operation not permitted"),
+        "opening {own_terminal:?} by path should be denied: {stderr}"
+    );
+}
+
 #[test]
 fn base_policy_allows_node_cpu_sysctls() {
     assert!(

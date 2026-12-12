@@ -33,6 +33,13 @@ pub fn apple_container_granted() -> bool {
     APPLE_CONTAINER_GRANTED.load(Ordering::SeqCst)
 }
 
+/// Takes the grant away again, for the start of a new conversation (`/clear`, `/new`) and
+/// for a test. The answer was about one conversation: a process that goes on to start
+/// another one must not carry it over, because the grant is the whole machine.
+pub fn clear_apple_container_grant() {
+    APPLE_CONTAINER_GRANTED.store(false, Ordering::SeqCst);
+}
+
 /// The runtime a session can ask for on this machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ContainerRuntime {

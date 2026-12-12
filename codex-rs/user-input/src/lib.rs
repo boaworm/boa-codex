@@ -4,6 +4,8 @@ mod local_media;
 mod resolved_user_input;
 
 pub use local_media::audio_mime_for_path;
+pub use local_media::audio_data_url_for_path;
+pub use local_media::image_bytes_for_prompt;
 pub use local_media::snapshot_local_user_input;
 pub use resolved_user_input::LocalImagePreparation;
 pub use resolved_user_input::ResolvedUserInput;

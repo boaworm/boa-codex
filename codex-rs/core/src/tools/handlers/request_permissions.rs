@@ -1,4 +1,10 @@
+use std::path::Path;
+
+use codex_protocol::models::FileSystemPermissions;
+use codex_protocol::permissions::FileSystemAccessMode;
+use codex_protocol::permissions::FileSystemPath;
 use codex_protocol::permissions::FileSystemSandboxPolicyContext;
+use codex_protocol::permissions::FileSystemSpecialPath;
 use codex_protocol::request_permissions::RequestPermissionProfile;
 use codex_protocol::request_permissions::RequestPermissionsArgs;
 use codex_sandboxing::policy_transforms::normalize_additional_permissions_with_context;
@@ -75,6 +81,22 @@ impl PreparedPermissionRequest {
                 "request_permissions requires at least one permission".to_string(),
             ));
         }
+        // boa-codex: the answer to a request lasts for the session, so the request has to
+        // name something a person can judge. A write on `/`, on the home directory or on a
+        // folder above the launch directory is not a permission but the machine: every file
+        // below it, including the ones the confinement exists to keep out.
+        if codex_protocol::cwd_confinement::active().is_some()
+            && let Some(target) = broad_write_target(
+                args.permissions.file_system.as_ref(),
+                codex_protocol::cwd_confinement::too_broad_write_target,
+            )
+        {
+            return Err(FunctionCallError::RespondToModel(format!(
+                "request_permissions cannot ask to write {target}: the whole filesystem, \
+                 the user's home directory and a folder above the working directory each \
+                 cover every file below them. Ask for the one file you need."
+            )));
+        }
         Ok(Self {
             environment_id: turn_environment.selection.environment_id.clone(),
             reason: args.reason,
@@ -91,6 +113,35 @@ impl PreparedPermissionRequest {
             permissions: self.permissions.clone(),
         }
     }
+}
+
+/// The first entry in `file_system` that asks to write more than one can answer for: the
+/// whole filesystem (`:root`), or a path for which `too_broad` holds. `None` when the
+/// request is about files. `too_broad` is a parameter so that a test can say what the
+/// launch directories are without installing a confinement for the whole test binary.
+///
+/// Both doors a model can name a path through are checked with this: `request_permissions`
+/// and `exec_command`'s `additional_permissions`.
+pub(crate) fn broad_write_target(
+    file_system: Option<&FileSystemPermissions>,
+    too_broad: impl Fn(&Path) -> bool,
+) -> Option<String> {
+    file_system
+        .iter()
+        .flat_map(|file_system| &file_system.entries)
+        .filter(|entry| entry.access == FileSystemAccessMode::Write)
+        .find_map(|entry| match &entry.path {
+            FileSystemPath::Special {
+                value: FileSystemSpecialPath::Root,
+            } => Some("the whole filesystem".to_string()),
+            FileSystemPath::Path { path } => path
+                .to_abs_path()
+                .ok()
+                .filter(|path| too_broad(path.as_path()))
+                .map(|path| path.as_path().display().to_string()),
+            FileSystemPath::GlobPattern { .. } => None,
+            FileSystemPath::Special { .. } => None,
+        })
 }
 
 #[derive(Deserialize)]
@@ -196,6 +247,10 @@ impl CoreToolRuntime for RequestPermissionsHandler {
         with_updated_function_input(invocation, updated_input)
     }
 }
+
+#[cfg(test)]
+#[path = "request_permissions_tests.rs"]
+mod tests;
 
 fn resolve_permission_path_strings(
     arguments: &mut Value,

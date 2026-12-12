@@ -407,7 +407,7 @@ async fn start_command_under_sandbox(
     // command's own config, the same source the installed one would have had; nothing a
     // sandboxed command says reaches it. Installing still happens, so that code that only
     // asks whether a confinement is active sees one.
-    let permission_profile = match config.install_cwd_confinement() {
+    let permission_profile = match config.install_cwd_confinement()? {
         Some(confinement) => confinement.apply(&permission_profile, /*workspace_roots*/ None),
         None => permission_profile,
     };

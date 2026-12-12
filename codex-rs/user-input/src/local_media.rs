@@ -49,14 +49,29 @@ pub fn snapshot_local_user_input(input: &mut UserInput) -> io::Result<()> {
 
 /// Reads a bounded client-local audio file into a data URL.
 pub(super) fn read_local_audio_url(path: &Path) -> io::Result<String> {
+    let bytes = read_bounded_local_media(path, MAX_PROMPT_AUDIO_INPUT_BYTES, "audio")?;
+    audio_data_url_for_path(path, &bytes)
+}
+
+/// `bytes` read from `path` as a data URL, with the format check and the size bound
+/// [`read_local_audio_url`] applies. Split out so the bytes can be read through the
+/// sandboxed file helper once the confinement has been checked.
+pub fn audio_data_url_for_path(path: &Path, bytes: &[u8]) -> io::Result<String> {
     let mime = audio_mime_for_path(path)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "unsupported audio format"))?;
-    let bytes = read_bounded_local_media(path, MAX_PROMPT_AUDIO_INPUT_BYTES, "audio")?;
-    Ok(data_url_from_bytes(mime, &bytes))
+    check_bounded(bytes, MAX_PROMPT_AUDIO_INPUT_BYTES, "audio")?;
+    Ok(data_url_from_bytes(mime, bytes))
 }
 
 pub(super) fn read_local_image_bytes(path: &Path) -> io::Result<Vec<u8>> {
     read_bounded_local_media(path, MAX_PROMPT_IMAGE_INPUT_BYTES, "image")
+}
+
+/// `bytes` read from a local image, checked against the same bound
+/// [`read_local_image_bytes`] applies, for a caller that read them elsewhere.
+pub fn image_bytes_for_prompt(bytes: Vec<u8>) -> io::Result<Vec<u8>> {
+    check_bounded(&bytes, MAX_PROMPT_IMAGE_INPUT_BYTES, "image")?;
+    Ok(bytes)
 }
 
 fn read_bounded_local_media(path: &Path, max_bytes: usize, kind: &str) -> io::Result<Vec<u8>> {
@@ -70,13 +85,18 @@ fn read_bounded_local_media(path: &Path, max_bytes: usize, kind: &str) -> io::Re
 
     let mut bytes = Vec::new();
     file.take(max_bytes as u64 + 1).read_to_end(&mut bytes)?;
+    check_bounded(&bytes, max_bytes, kind)?;
+    Ok(bytes)
+}
+
+fn check_bounded(bytes: &[u8], max_bytes: usize, kind: &str) -> io::Result<()> {
     if bytes.len() > max_bytes {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("{kind} input exceeds {max_bytes} bytes"),
         ));
     }
-    Ok(bytes)
+    Ok(())
 }
 
 pub fn audio_mime_for_path(path: &Path) -> Option<&'static str> {

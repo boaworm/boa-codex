@@ -1499,6 +1499,17 @@ impl ThreadManager {
         let (session_source, thread_source) = options.effective_sources(&self.state.session_source);
         options.session_source = Some(session_source);
         options.thread_source = thread_source;
+        // boa-codex: the Apple `container` grant belongs to the conversation the user
+        // answered for, and it is access to the whole machine. A new conversation starts
+        // without it: `/clear`, `/new`, a resume and a fresh `codex exec` all arrive here
+        // as a root thread. A child agent or an internal session is the same conversation
+        // and keeps the grant.
+        if !matches!(
+            options.session_source,
+            Some(SessionSource::SubAgent(_)) | Some(SessionSource::Internal(_))
+        ) {
+            codex_protocol::container_runtime::clear_apple_container_grant();
+        }
         let parent = options.internal_parent.take();
         if parent.is_some()
             && (!matches!(options.session_source, Some(SessionSource::Internal(_)))

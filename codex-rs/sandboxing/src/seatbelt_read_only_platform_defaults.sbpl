@@ -8,10 +8,11 @@
   (subpath "/private/var/db/DarwinDirectory/local/recordStore.data")
   (subpath "/private/var/db/timezone")
   (subpath "/usr/lib")
-  (subpath "/usr/share")
-  (subpath "/Library/Preferences")
-  (subpath "/var/db")
-  (subpath "/private/var/db"))
+  (subpath "/usr/share"))
+
+; No rule here reads /Library/Preferences or /private/var/db as a whole: those hold
+; machine-wide service configuration and account records, not the software a command
+; runs. The entries below name the pieces the loader and the system libraries need.
 
 ; Map system frameworks + dylibs for loader.
 (allow file-map-executable
@@ -158,7 +159,6 @@
 (allow file-read-data (subpath "/usr/libexec"))
 (allow file-read-metadata (subpath "/usr/libexec"))
 
-(allow file-read* (subpath "/Library/Preferences"))
 (allow file-read* (subpath "/opt/homebrew/lib"))
 (allow file-read* (subpath "/usr/local/lib"))
 
@@ -174,9 +174,10 @@
 (allow file-read-metadata (literal "/dev/stderr"))
 (allow file-read-metadata (regex "^/dev/tty[^/]*$"))
 (allow file-read-metadata (regex "^/dev/pty[^/]*$"))
-(allow file-read* file-write* (regex "^/dev/ttys[0-9]+$"))
 (allow file-read* file-write* (literal "/dev/ptmx"))
-(allow file-ioctl (regex "^/dev/ttys[0-9]+$"))
+; No rule here names /dev/ttys*: a command gets a terminal only through the
+; pty sandbox extension in the base policy, so it cannot read or write a
+; terminal it was not given (another tab's input, or the TUI's own prompt).
 
 ; Allow metadata traversal for firmlink parents.
 (allow file-read-metadata (literal "/System/Volumes") (vnode-type DIRECTORY))

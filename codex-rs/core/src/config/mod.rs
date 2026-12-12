@@ -1836,7 +1836,11 @@ impl Config {
     /// That is not necessarily the installed one: installing is process-wide and the
     /// first call wins. A process that starts commands for several launch directories
     /// (the shared sandbox launcher) applies the returned value to each command itself.
-    pub fn install_cwd_confinement(&mut self) -> Option<CwdConfinement> {
+    ///
+    /// The error says the confinement could not be put on the permission profile. Nothing
+    /// must be started then: every command would run with the profile as it came from the
+    /// config, which is exactly what the confinement exists to prevent.
+    pub fn install_cwd_confinement(&mut self) -> ConstraintResult<Option<CwdConfinement>> {
         // Which AWS account a command that names no `--profile` works in: the profile in
         // the environment the commands get. An approval that says "no profile" would else
         // say something other than what runs. Recorded before anything is confined.
@@ -1946,13 +1950,16 @@ impl Config {
                 codex_protocol::cwd_confinement::gate_parent_items();
             }
             if let Err(err) = self.permissions.permission_profile_state.reconfine() {
-                tracing::error!("could not confine the permission profile: {err}");
-                self.startup_warnings
-                    .push(format!("could not confine the permission profile: {err}"));
+                // Fail closed. A warning among the startup messages is not something
+                // anyone reads before the first command runs outside the confinement.
+                tracing::error!(
+                    "could not confine the permission profile; refusing to start: {err}"
+                );
+                return Err(err);
             }
-            return Some(confinement);
+            return Ok(Some(confinement));
         }
-        None
+        Ok(None)
     }
 
     /// boa-codex: parent folders' instruction files and `.codex` folders that

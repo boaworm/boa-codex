@@ -13,6 +13,10 @@ mod terminal_queries;
 mod violation;
 mod windows;
 
+#[cfg(test)]
+#[path = "sbpl_policy_tests.rs"]
+mod sbpl_policy_tests;
+
 #[cfg(target_os = "linux")]
 pub use bwrap::find_executable_in_search_paths;
 #[cfg(target_os = "linux")]

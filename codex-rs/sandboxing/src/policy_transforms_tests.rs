@@ -1555,3 +1555,58 @@ fn unconfined_grant_on_git_dir_is_merged_as_it_was() {
     expected.entries.extend(grants.entries);
     assert_eq!(policy, expected);
 }
+
+/// The one branch of [`should_require_platform_sandbox`] that lets a command run with no
+/// platform sandbox is "the network is enabled and every path is writable". The review
+/// believed that is out of reach while the confinement is installed and did not prove it.
+/// These are the profiles the confinement can be handed, and it leaves none of them in
+/// that state: the writes stay inside the launch directories and the network is taken
+/// away, so every command a confined session starts is sandboxed.
+#[test]
+fn a_confined_profile_always_needs_the_platform_sandbox() {
+    use codex_protocol::cwd_confinement::CwdConfinement;
+    use codex_protocol::models::PermissionProfile as Profile;
+
+    let abs = |path: &str| AbsolutePathBuf::from_absolute_path(path).expect("absolute path");
+    let profiles = [
+        Profile::Disabled,
+        Profile::workspace_write(),
+        Profile::read_only(),
+        Profile::from_runtime_permissions(
+            &FileSystemSandboxPolicy::unrestricted(),
+            NetworkSandboxPolicy::Enabled,
+        ),
+        Profile::External {
+            network: NetworkSandboxPolicy::Enabled,
+        },
+    ];
+    for allow_outside_reads in [false, true] {
+        for profile in &profiles {
+            let confinement = CwdConfinement::new(
+                vec![abs("/work/project")],
+                Vec::new(),
+                allow_outside_reads,
+                /*allow_outside_writes*/ false,
+            )
+            .expect("confined");
+            let (policy, network) = confinement.apply(profile, None).to_runtime_permissions();
+
+            assert!(
+                !policy.has_full_disk_write_access(),
+                "a confined profile must not be able to write everything: {profile:?}"
+            );
+            assert!(
+                !network.is_enabled(),
+                "a confined profile has no network of its own: {profile:?}"
+            );
+            assert!(
+                should_require_platform_sandbox(
+                    &policy,
+                    network,
+                    /*has_managed_network_requirements*/ false
+                ),
+                "a confined command always runs in a platform sandbox: {profile:?}"
+            );
+        }
+    }
+}

@@ -1513,7 +1513,11 @@ async fn run_ratatui_app(
             embedded_network_policy.bind_config(&mut config);
         }
     }
-    config.install_cwd_confinement();
+    // Without the confinement on the profile every command this session starts would run
+    // with the plain config profile, so the failure is fatal rather than a warning.
+    config
+        .install_cwd_confinement()
+        .map_err(|err| color_eyre::eyre::eyre!("Codex cannot start unconfined: {err}"))?;
     // boa-codex: a git directory above the launch directory is asked about once. The
     // answer is a session grant, read by every command; no reload is needed.
     git_dir_question::ask(&mut tui, &config).await?;

@@ -606,7 +606,9 @@ pub async fn run_main_with_transport_options(
                 ))
             }
         };
-    config.install_cwd_confinement();
+    // A profile that is not confined would let every session this server starts run
+    // outside the launch directory, so the server does not start at all.
+    config.install_cwd_confinement()?;
     // Executor credentials belong to the selected environment, not the current account.
     // Each request and connection still acquires a revocable application-policy permit.
     let environment_http_client_factory = config
