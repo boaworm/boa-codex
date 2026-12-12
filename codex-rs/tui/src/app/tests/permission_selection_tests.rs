@@ -18,6 +18,9 @@ async fn builtin_permission_selection_adopts_server_settings() -> Result<()> {
         r#"default_permissions = "proxied"
 [features]
 network_proxy = true
+# boa-codex: only an unconfined session runs the loopback proxy, and this test needs a
+# profile-specific proxy spec to hand to the permission UI.
+allow_outside_writes = true
 [permissions.proxied]
 extends = ":workspace"
 [permissions.proxied.network]

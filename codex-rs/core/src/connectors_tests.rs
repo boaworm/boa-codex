@@ -64,6 +64,10 @@ approvals_reviewer = "{app}"
 approvals_reviewer = "{app}"
 
 [apps.empty_links.links]
+
+# boa-codex: only an unconfined session can select the automatic reviewer.
+[features]
+allow_outside_writes = true
 "#
             ),
         )
@@ -182,6 +186,10 @@ approvals_reviewer = "auto_review"
 
 [apps._default]
 approvals_reviewer = "user"
+
+# boa-codex: only an unconfined session can select the automatic reviewer.
+[features]
+allow_outside_writes = true
 "#,
     )
     .expect("write config");
@@ -226,6 +234,10 @@ approvals_reviewer = "user"
 
 [apps.calendar.tools."events/create"]
 approvals_reviewer = "user"
+
+# boa-codex: only an unconfined session can select the automatic reviewer.
+[features]
+allow_outside_writes = true
 "#,
     )
     .expect("write config");
@@ -255,4 +267,3 @@ approvals_reviewer = "user"
         );
     }
 }
-

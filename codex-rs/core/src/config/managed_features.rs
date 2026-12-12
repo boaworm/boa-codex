@@ -183,6 +183,15 @@ impl ManagedFeatures {
     pub fn disable(&mut self, feature: Feature) -> ConstraintResult<()> {
         self.set_enabled(feature, /*enabled*/ false)
     }
+
+    /// Turns a feature off for good, dropping a requirements pin that holds it on. Only for
+    /// rules that outrank managed configuration, such as the cwd confinement in
+    /// [`crate::config`]: `disable` alone would be refused and the pin would restore the
+    /// feature on the next `set`.
+    pub(crate) fn force_disable(&mut self, feature: Feature) -> ConstraintResult<()> {
+        self.pinned_features.remove(&feature);
+        self.set_enabled(feature, /*enabled*/ false)
+    }
 }
 
 /// Only available for tests to ensure `ManagedFeatures` is constructed with

@@ -266,6 +266,7 @@ async fn profile_only_allowlist_projection_matches_native_proxy_denial(
         r#"
 default_permissions = "profile"
 features.network_proxy = true
+features.allow_outside_writes = true
 permissions.profile.filesystem.":root" = "read"
 [permissions.profile.network]
 enabled = true

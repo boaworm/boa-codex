@@ -662,11 +662,16 @@ impl Session {
         &self,
         settings: &ResolvedStepSettings,
     ) -> ApprovalsReviewer {
+        let config = self.get_config().await;
+        // boa-codex: while the cwd confinement is active the user answers every approval, so
+        // neither an override carried by a settings update nor the reviewer a caller asked for
+        // can put a model in front of an MCP approval prompt.
+        if config.cwd_confinement_is_active() {
+            return ApprovalsReviewer::User;
+        }
         match settings.mcp_approvals_reviewer_override {
             Some(reviewer) => reviewer,
-            None => self
-                .get_config()
-                .await
+            None => config
                 .requested_approvals_reviewer
                 .unwrap_or_else(|| settings.approvals_reviewer()),
         }

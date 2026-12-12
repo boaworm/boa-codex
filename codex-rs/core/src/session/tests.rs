@@ -1279,6 +1279,7 @@ async fn switching_profiles_updates_live_transparent_tcp() -> anyhow::Result<()>
         r#"
 default_permissions = "explicit"
 features.network_proxy = true
+features.allow_outside_writes = true
 [permissions.explicit]
 extends = ":workspace"
 network.enabled = true
@@ -4605,6 +4606,31 @@ async fn build_test_config(codex_home: &Path) -> Config {
         .expect("load default test config")
 }
 
+/// boa-codex: turns an already loaded test config into one the cwd confinement does not
+/// restrict, which is the only kind of session that may select the automatic reviewer or run
+/// the loopback network proxy (`crate::config`). A user who sets
+/// `features.allow_outside_writes = true` gets exactly this while loading; turning the feature
+/// on afterwards has to lift the reviewer pin the loader applied with it, which is what
+/// reloading the same config would have produced.
+pub(crate) fn unconfined_config(config: &mut Config) {
+    if config.features.enable(Feature::AllowOutsideWrites).is_err() {
+        return;
+    }
+    let mut requirements = config.config_layer_stack.requirements().clone();
+    requirements.approvals_reviewer = codex_config::ConstrainedWithSource::new(
+        codex_config::Constrained::allow_any(ApprovalsReviewer::User),
+        requirements.approvals_reviewer.source,
+    );
+    let layers = config
+        .config_layer_stack
+        .all_layers_low_to_high()
+        .cloned()
+        .collect();
+    let requirements_toml = config.config_layer_stack.requirements_toml().clone();
+    config.config_layer_stack = ConfigLayerStack::new(layers, requirements, requirements_toml)
+        .expect("lift the reviewer pin with the confinement");
+}
+
 fn session_telemetry(
     conversation_id: ThreadId,
     config: &Config,
@@ -5260,9 +5286,9 @@ async fn active_profile_update_rebuilds_network_proxy_config(
     let base_config = ConfigToml {
         features: Some(
             toml::from_str(if credential_broker {
-                "network_proxy = { enabled = true, credential_broker = true }"
+                "network_proxy = { enabled = true, credential_broker = true }\nallow_outside_writes = true"
             } else {
-                "network_proxy = true"
+                "network_proxy = true\nallow_outside_writes = true"
             })
             .expect("valid features"),
         ),
@@ -8900,6 +8926,27 @@ where
     (session, turn_context, rx_event)
 }
 
+/// Like make_session_and_context_with_rx, but lets the test change the config first, which is
+/// how a test asks for a session the cwd confinement does not restrict (see
+/// `unconfined_config`).
+pub(crate) async fn make_session_and_context_with_config_and_rx<F>(
+    configure_config: F,
+) -> (
+    Arc<Session>,
+    Arc<TurnContext>,
+    async_channel::Receiver<Event>,
+)
+where
+    F: FnOnce(&mut Config),
+{
+    make_session_and_context_with_auth_and_config_and_rx(
+        CodexAuth::from_api_key("Test API Key"),
+        Vec::new(),
+        configure_config,
+    )
+    .await
+}
+
 pub(crate) async fn make_session_and_context_with_dynamic_tools_and_rx(
     dynamic_tools: Vec<DynamicToolSpec>,
 ) -> (
@@ -9137,11 +9184,103 @@ async fn refresh_mcp_servers_uses_latest_state_for_existing_turns() {
     );
 }
 
+/// boa-codex: while the cwd confinement is active, no model answers an approval for the user.
+/// The settings update that would install one is refused and MCP approvals still go to the
+/// user; lifting the confinement with `features.allow_outside_writes` brings the reviewer back.
+#[tokio::test]
+async fn confined_session_refuses_to_hand_its_approvals_to_a_model() {
+    let (session, turn_context, _rx) = make_session_and_context_with_rx().await;
+    let step = session
+        .capture_step_context(Arc::clone(&turn_context), &CancellationToken::new())
+        .await
+        .expect("capture the initial sampling step");
+    assert_eq!(
+        session.mcp_requested_reviewer(&step.settings).await,
+        ApprovalsReviewer::User,
+        "an MCP approval is answered by the user"
+    );
+
+    let err = session
+        .update_settings(SessionSettingsUpdate {
+            step_settings: StepSettingsUpdate {
+                approvals_reviewer: Some(ApprovalsReviewer::AutoReview),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .await
+        .err()
+        .expect("a confined session must refuse the automatic reviewer");
+    assert!(
+        matches!(
+            &err,
+            crate::config::ConstraintError::InvalidValue { candidate, .. }
+                if candidate == "AutoReview"
+        ),
+        "{err:?}"
+    );
+    {
+        let state = session.state.lock().await;
+        assert_eq!(
+            state.session_configuration.step_settings.approvals_reviewer,
+            ApprovalsReviewer::User,
+            "the refused update must leave the reviewer alone"
+        );
+    }
+
+    // A caller that only records the reviewer it wants must not leave a model in front of an
+    // approval either: that value is what MCP approvals and clients read back.
+    session
+        .update_settings(SessionSettingsUpdate {
+            requested_approvals_reviewer: Some(ApprovalsReviewer::AutoReview),
+            ..Default::default()
+        })
+        .await
+        .expect("recording a requested reviewer is not refused");
+    assert_ne!(
+        session.get_config().await.requested_approvals_reviewer,
+        Some(ApprovalsReviewer::AutoReview),
+        "no automatic reviewer may be recorded as the requested one"
+    );
+    let step = session
+        .capture_step_context(Arc::clone(&turn_context), &CancellationToken::new())
+        .await
+        .expect("capture a step after the recorded reviewer");
+    assert_eq!(
+        session.mcp_requested_reviewer(&step.settings).await,
+        ApprovalsReviewer::User,
+        "an MCP approval still goes to the user"
+    );
+
+    let (unconfined, unconfined_turn, _rx) =
+        make_session_and_context_with_config_and_rx(unconfined_config).await;
+    unconfined
+        .update_settings(SessionSettingsUpdate {
+            step_settings: StepSettingsUpdate {
+                approvals_reviewer: Some(ApprovalsReviewer::AutoReview),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .await
+        .expect("an unconfined session may still select the reviewer");
+    let step = unconfined
+        .capture_step_context(Arc::clone(&unconfined_turn), &CancellationToken::new())
+        .await
+        .expect("capture a step after the reviewer change");
+    assert_eq!(
+        unconfined.mcp_requested_reviewer(&step.settings).await,
+        ApprovalsReviewer::AutoReview,
+        "the reviewer is available again once the confinement is lifted"
+    );
+}
+
 #[tokio::test]
 async fn refreshed_mcp_binding_captures_current_approval_authority() {
-    let (session, old_turn) = make_session_and_context().await;
-    let session = Arc::new(session);
-    let old_turn = Arc::new(old_turn);
+    // boa-codex: only a session whose cwd confinement is lifted may hand its approvals to the
+    // automatic reviewer, so this test runs unconfined to exercise the authority change.
+    let (session, old_turn, _rx) =
+        make_session_and_context_with_config_and_rx(unconfined_config).await;
     let previous_policy = old_turn.approval_policy();
     assert_ne!(previous_policy, AskForApproval::Never);
     assert_eq!(
@@ -9232,6 +9371,8 @@ async fn mcp_elicitation_reviewer_uses_active_reviewer_and_latest_runtime_policy
         CodexAuth::from_api_key("Test API Key"),
         Vec::new(),
         |config| {
+            // boa-codex: only an unconfined session may hand MCP approvals to the reviewer.
+            unconfined_config(config);
             config.model_provider.base_url = Some(format!("{}/v1", guardian_server.uri()));
             config
                 .mcp_servers
@@ -12931,7 +13072,10 @@ fn a_folder_answer_is_compared_by_paths() {
     );
     // Order and repeats do not matter.
     let reordered = FileSystemPermissions::from_read_write_roots(
-        Some(vec![abs("/home/me/.aws/sso/cache"), abs("/home/me/.aws/sso/cache")]),
+        Some(vec![
+            abs("/home/me/.aws/sso/cache"),
+            abs("/home/me/.aws/sso/cache"),
+        ]),
         Some(vec![abs("/home/me/.aws/cli/cache")]),
     );
     assert!(super::same_plain_paths(&cache, &reordered));
@@ -12947,7 +13091,10 @@ fn a_folder_answer_is_compared_by_paths() {
         ),
         FileSystemPermissions::from_read_write_roots(
             /*read*/ None,
-            Some(vec![abs("/home/me/.aws/sso/cache"), abs("/home/me/.aws/cli/cache")]),
+            Some(vec![
+                abs("/home/me/.aws/sso/cache"),
+                abs("/home/me/.aws/cli/cache"),
+            ]),
         ),
     ] {
         assert!(!super::same_plain_paths(&cache, &other), "{other:?}");

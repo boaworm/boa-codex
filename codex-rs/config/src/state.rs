@@ -537,6 +537,23 @@ impl ConfigLayerStack {
         &self.requirements
     }
 
+    /// boa-codex: while the cwd confinement is active, no model answers an approval prompt
+    /// for the user, so nothing may select the automatic reviewer. Pin the constraint the
+    /// session checks, not just the value resolved now: a later `/permissions` change or a
+    /// per-app MCP override goes through this constraint, and a config reload rebuilds the
+    /// stack and applies the cap again. Requirements that make automatic review mandatory for
+    /// a model are dropped with it: a person answering the prompt is the stricter choice, and
+    /// keeping the requirement would only make those models fail to start.
+    pub fn cap_approvals_reviewer_to_user(&mut self) {
+        self.requirements.approvals_reviewer = crate::config_requirements::ConstrainedWithSource::new(
+            crate::constraint::Constrained::allow_only(
+                codex_protocol::config_types::ApprovalsReviewer::User,
+            ),
+            self.requirements.approvals_reviewer.source.clone(),
+        );
+        self.requirements.auto_review_required_models = None;
+    }
+
     pub fn requirements_toml(&self) -> &ConfigRequirementsToml {
         &self.requirements_toml
     }

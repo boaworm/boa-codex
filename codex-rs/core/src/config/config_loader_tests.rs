@@ -1918,6 +1918,7 @@ default_permissions = "managed-standard"
 
 [features]
 network_proxy = true
+allow_outside_writes = true
 "#,
     )
     .await?;
@@ -2019,7 +2020,12 @@ async fn network_requirements_start_proxy_for_legacy_and_permission_configs() ->
                 "[{table}]\nenabled = true\n[{table}.domains]\n'api.example.com' = 'allow'\n"
             );
             let codex_home = tempdir()?;
-            tokio::fs::write(codex_home.path().join(CONFIG_TOML_FILE), config_toml).await?;
+            // boa-codex: only an unconfined session can run the loopback proxy.
+            tokio::fs::write(
+                codex_home.path().join(CONFIG_TOML_FILE),
+                format!("{config_toml}\n[features]\nallow_outside_writes = true\n"),
+            )
+            .await?;
             let config = ConfigBuilder::without_managed_config_for_tests()
                 .codex_home(codex_home.path().to_path_buf())
                 .fallback_cwd(Some(codex_home.path().to_path_buf()))
@@ -2104,8 +2110,10 @@ auth = ["bearer"]"#,
         ),
     ] {
         let home = tempdir()?;
-        let source =
-            format!("openai_base_url = 'https://api.example.test/v1'\n[features]\n{features}\n");
+        // boa-codex: the proxy and its credential broker need an unconfined session.
+        let source = format!(
+            "openai_base_url = 'https://api.example.test/v1'\n[features]\nallow_outside_writes = true\n{features}\n"
+        );
         let configured: ConfigToml = toml::from_str(&source).expect("valid config");
         tokio::fs::write(home.path().join(CONFIG_TOML_FILE), source).await?;
         let config = ConfigBuilder::without_managed_config_for_tests()
@@ -2199,6 +2207,7 @@ async fn credential_broker_ambiguity_guard_survives_permission_profile_selection
                 r#"
 default_permissions = "first"
 [features]
+allow_outside_writes = true
 credential_masking = {credential_masking}
 [features.network_proxy]
 enabled = true

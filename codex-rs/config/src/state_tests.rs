@@ -1,4 +1,9 @@
 use super::*;
+use crate::Constrained;
+use crate::ConstrainedWithSource;
+use crate::RequirementSource;
+use crate::Sourced;
+use codex_protocol::config_types::ApprovalsReviewer;
 use pretty_assertions::assert_eq;
 use tempfile::TempDir;
 
@@ -422,5 +427,72 @@ fn with_user_config_updates_matching_user_layer_without_replacing_active_profile
             .get("approval_policy")
             .and_then(toml::Value::as_str),
         Some("on-request")
+    );
+}
+
+/// boa-codex: while the cwd confinement is active, no model answers an approval prompt for the
+/// user. The cap therefore has to constrain what a later `/permissions` change or MCP override
+/// may select, not only the value resolved now, and it has to drop the requirement that makes
+/// automatic review mandatory: a person answering the prompt is the stricter choice, and
+/// keeping the mandate would only make the protected models fail to start.
+#[test]
+fn cap_approvals_reviewer_to_user_pins_the_constraint_and_drops_the_mandate() {
+    let temp_dir = TempDir::new().expect("tempdir");
+    let layer = ConfigLayerEntry::new(
+        ConfigLayerSource::User {
+            file: test_user_config_path(&temp_dir, "config.toml"),
+            profile: None,
+        },
+        toml::from_str(r#"approvals_reviewer = "auto_review""#).expect("config TOML should parse"),
+    );
+    let mut stack = ConfigLayerStack::new(
+        vec![layer],
+        ConfigRequirements {
+            approvals_reviewer: ConstrainedWithSource::new(
+                Constrained::allow_any(ApprovalsReviewer::AutoReview),
+                Some(RequirementSource::SystemRequirementsToml {
+                    file: test_user_config_path(&temp_dir, "requirements.toml"),
+                }),
+            ),
+            auto_review_required_models: Some(Sourced::new(
+                std::collections::BTreeSet::from(["protected-model".to_string()]),
+                RequirementSource::Unknown,
+            )),
+            ..Default::default()
+        },
+        ConfigRequirementsToml::default(),
+    )
+    .expect("single layer stack should be valid");
+    assert!(
+        stack
+            .requirements()
+            .approvals_reviewer
+            .can_set(&ApprovalsReviewer::AutoReview)
+            .is_ok(),
+        "the uncapped stack must accept the reviewer"
+    );
+
+    stack.cap_approvals_reviewer_to_user();
+
+    let capped = stack.requirements();
+    assert_eq!(*capped.approvals_reviewer.get(), ApprovalsReviewer::User);
+    assert!(
+        capped
+            .approvals_reviewer
+            .can_set(&ApprovalsReviewer::AutoReview)
+            .is_err(),
+        "the confinement must keep an automatic reviewer out of reach"
+    );
+    assert_eq!(
+        capped
+            .approvals_reviewer
+            .can_set(&ApprovalsReviewer::User)
+            .err(),
+        None,
+        "the user still answers their own prompts"
+    );
+    assert!(
+        !capped.auto_review_required_for_model("protected-model"),
+        "the mandate for automatic review goes with the reviewer"
     );
 }

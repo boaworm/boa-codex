@@ -1859,9 +1859,11 @@ async fn network_proxy_feature_matrix_preserves_sandbox_network_semantics() -> s
         let codex_home = TempDir::new()?;
         let cwd = TempDir::new()?;
         std::fs::write(cwd.path().join(".git"), "gitdir: nowhere")?;
-        let features = case
-            .proxy_enabled
-            .then(|| toml::from_str("network_proxy = true").expect("valid features"));
+        // boa-codex: only an unconfined session can run the loopback proxy.
+        let features = case.proxy_enabled.then(|| {
+            toml::from_str("network_proxy = true\nallow_outside_writes = true")
+                .expect("valid features")
+        });
         let base_config = match case.surface {
             Surface::PermissionProfile => ConfigToml {
                 default_permissions: Some("dev".to_string()),
@@ -1943,6 +1945,9 @@ sandbox_mode = "workspace-write"
 [sandbox_workspace_write]
 network_access = true
 
+[features]
+allow_outside_writes = true
+
 [windows]
 sandbox = "elevated"
 "#,
@@ -1977,6 +1982,231 @@ sandbox = "elevated"
         .expect("network_proxy should start the managed network proxy");
     assert_eq!(network.proxy_host_and_port(), "127.0.0.1:3128");
     assert!(!network.socks_enabled());
+    Ok(())
+}
+
+#[tokio::test]
+async fn confinement_ignores_an_auto_review_selection() -> std::io::Result<()> {
+    for (label, configured) in [
+        ("auto_review", r#"approvals_reviewer = "auto_review""#),
+        (
+            "guardian_subagent",
+            r#"approvals_reviewer = "guardian_subagent""#,
+        ),
+    ] {
+        let codex_home = TempDir::new()?;
+        std::fs::write(
+            codex_home.path().join(CONFIG_TOML_FILE),
+            format!("{configured}\n"),
+        )?;
+
+        let config = ConfigBuilder::without_managed_config_for_tests()
+            .codex_home(codex_home.path().to_path_buf())
+            .fallback_cwd(Some(codex_home.path().to_path_buf()))
+            .build()
+            .await?;
+
+        assert_eq!(
+            config.approvals_reviewer,
+            ApprovalsReviewer::User,
+            "{label}"
+        );
+        assert_eq!(
+            config.requested_approvals_reviewer, None,
+            "{label}: no caller may leave an automatic reviewer recorded"
+        );
+        // A later `/permissions` change or MCP override is checked against this constraint.
+        assert!(
+            config
+                .config_layer_stack
+                .requirements()
+                .approvals_reviewer
+                .can_set(&ApprovalsReviewer::AutoReview)
+                .is_err(),
+            "{label}: the reviewer constraint must stay pinned to the user"
+        );
+        assert!(
+            config
+                .startup_warnings
+                .iter()
+                .any(|warning| warning.contains("approvals_reviewer")),
+            "{label}: {:?}",
+            config.startup_warnings
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn confinement_ignores_an_auto_review_override() -> std::io::Result<()> {
+    let codex_home = TempDir::new()?;
+    let cwd = TempDir::new()?;
+
+    let config = Config::load_from_base_config_with_overrides(
+        ConfigToml::default(),
+        ConfigOverrides {
+            cwd: Some(cwd.path().to_path_buf()),
+            approvals_reviewer: Some(ApprovalsReviewer::AutoReview),
+            ..Default::default()
+        },
+        codex_home.abs(),
+    )
+    .await?;
+
+    assert_eq!(config.approvals_reviewer, ApprovalsReviewer::User);
+    assert_eq!(config.requested_approvals_reviewer, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn lifted_confinement_keeps_the_selected_reviewer() -> std::io::Result<()> {
+    let codex_home = TempDir::new()?;
+    std::fs::write(
+        codex_home.path().join(CONFIG_TOML_FILE),
+        r#"approvals_reviewer = "auto_review"
+
+[features]
+allow_outside_writes = true
+"#,
+    )?;
+
+    let config = ConfigBuilder::without_managed_config_for_tests()
+        .codex_home(codex_home.path().to_path_buf())
+        .fallback_cwd(Some(codex_home.path().to_path_buf()))
+        .build()
+        .await?;
+
+    assert!(!config.cwd_confinement_is_active());
+    assert_eq!(config.approvals_reviewer, ApprovalsReviewer::AutoReview);
+    assert!(
+        config
+            .startup_warnings
+            .iter()
+            .all(|warning| !warning.contains("approvals_reviewer")),
+        "{:?}",
+        config.startup_warnings
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn confinement_does_not_start_the_network_proxy() -> std::io::Result<()> {
+    let codex_home = TempDir::new()?;
+    std::fs::write(
+        codex_home.path().join(CONFIG_TOML_FILE),
+        r#"sandbox_mode = "workspace-write"
+
+[sandbox_workspace_write]
+network_access = true
+
+[features]
+network_proxy = true
+guardianv2 = true
+"#,
+    )?;
+
+    let config = ConfigBuilder::without_managed_config_for_tests()
+        .codex_home(codex_home.path().to_path_buf())
+        .fallback_cwd(Some(codex_home.path().to_path_buf()))
+        .build()
+        .await?;
+
+    assert_eq!(
+        config.permissions.network_sandbox_policy(),
+        NetworkSandboxPolicy::Enabled,
+        "the profile still has the network; only the proxy is refused"
+    );
+    assert!(!config.features.enabled(Feature::NetworkProxy));
+    assert!(!config.features.enabled(Feature::GuardianV2));
+    assert!(
+        config
+            .permissions
+            .network
+            .as_ref()
+            .is_none_or(|spec| !spec.enabled()),
+        "{:?}",
+        config
+            .permissions
+            .network
+            .map(|spec| spec.proxy_host_and_port())
+    );
+    assert!(
+        config
+            .startup_warnings
+            .iter()
+            .any(|warning| warning.contains("features.network_proxy")),
+        "{:?}",
+        config.startup_warnings
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn lifted_confinement_starts_the_network_proxy() -> std::io::Result<()> {
+    let codex_home = TempDir::new()?;
+    std::fs::write(
+        codex_home.path().join(CONFIG_TOML_FILE),
+        r#"sandbox_mode = "workspace-write"
+
+[sandbox_workspace_write]
+network_access = true
+
+[features]
+network_proxy = true
+allow_outside_writes = true
+"#,
+    )?;
+
+    let config = ConfigBuilder::without_managed_config_for_tests()
+        .codex_home(codex_home.path().to_path_buf())
+        .fallback_cwd(Some(codex_home.path().to_path_buf()))
+        .build()
+        .await?;
+
+    assert!(config.features.enabled(Feature::NetworkProxy));
+    let network = config
+        .permissions
+        .network
+        .as_ref()
+        .expect("an unconfined session keeps the configured proxy");
+    assert!(network.enabled());
+    Ok(())
+}
+
+#[tokio::test]
+async fn confinement_does_not_start_the_proxy_from_requirements() -> std::io::Result<()> {
+    let codex_home = TempDir::new()?;
+    let config = ConfigBuilder::without_managed_config_for_tests()
+        .codex_home(codex_home.path().to_path_buf())
+        .fallback_cwd(Some(codex_home.path().to_path_buf()))
+        .loader_overrides(loader_overrides_with_system_requirements(
+            codex_home.path(),
+            r#"
+[experimental_network]
+enabled = true
+
+[experimental_network.domains]
+'api.example.com' = 'allow'
+"#,
+        ))
+        .build()
+        .await?;
+
+    // The requirement stays visible to the administrator-facing APIs, but it cannot make a
+    // confined session carry traffic the per-command network gate did not approve.
+    assert!(config.managed_network_requirements_enabled());
+    assert!(
+        config
+            .permissions
+            .network
+            .as_ref()
+            .is_none_or(|spec| !spec.enabled()),
+        "{:?}",
+        config
+            .permissions
+            .network
+            .map(|spec| spec.proxy_host_and_port())
+    );
     Ok(())
 }
 
@@ -2133,10 +2363,21 @@ async fn system_proxy_fallback_config_matches_bootstrap() -> std::io::Result<()>
             expected_policy,
             "{features}"
         );
-        assert_eq!(config.http_client_factory(), factory, "{features}");
+        // boa-codex (task 16): the model provider's factory also routes a local endpoint
+        // directly; the bootstrap factory is not a provider's and keeps the transport's
+        // proxy settings.
+        assert_eq!(
+            config.http_client_factory(),
+            factory.clone().with_provider_proxy_routing(
+                codex_http_client::ProviderProxyRouting::DirectForLocalEndpoints
+            ),
+            "{features}"
+        );
         assert_eq!(
             config.auth_route_config().http_client_factory(),
-            &factory,
+            &factory.clone().with_provider_proxy_routing(
+                codex_http_client::ProviderProxyRouting::DirectForLocalEndpoints
+            ),
             "{features}"
         );
     }
@@ -2175,7 +2416,12 @@ async fn system_proxy_fallback_honors_feature_requirements() -> std::io::Result<
             ))
             .build()
             .await?;
-        assert_eq!(config.http_client_factory(), bootstrap);
+        assert_eq!(
+            config.http_client_factory(),
+            bootstrap.with_provider_proxy_routing(
+                codex_http_client::ProviderProxyRouting::DirectForLocalEndpoints
+            )
+        );
     }
     Ok(())
 }
@@ -2207,6 +2453,13 @@ respect_system_proxy = false
 #[tokio::test]
 async fn experimental_network_requirements_enable_proxy_without_feature() -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
+    // boa-codex: a confined session never starts the proxy, not even for a managed
+    // requirement (see `confinement_does_not_start_the_proxy_from_requirements`); this test
+    // covers the requirement path itself, which needs an unconfined session.
+    std::fs::write(
+        codex_home.path().join(CONFIG_TOML_FILE),
+        "[features]\nallow_outside_writes = true\n",
+    )?;
     let config = ConfigBuilder::without_managed_config_for_tests()
         .codex_home(codex_home.path().to_path_buf())
         .fallback_cwd(Some(codex_home.path().to_path_buf()))
@@ -2288,6 +2541,9 @@ proxy_url = "http://127.0.0.1:43129"
                 r#"
 [projects.{workspace_key}]
 trust_level = "trusted"
+
+[features]
+allow_outside_writes = true
 {user_features}
 "#
             ),
@@ -2351,7 +2607,11 @@ async fn network_proxy_feature_uses_profile_network_proxy_settings() -> std::io:
     let cwd = TempDir::new()?;
     let config = Config::load_from_base_config_with_overrides(
         ConfigToml {
-            features: Some(toml::from_str("network_proxy = true").expect("valid features")),
+            // boa-codex: the proxy needs an unconfined session.
+            features: Some(
+                toml::from_str("network_proxy = true\nallow_outside_writes = true")
+                    .expect("valid features"),
+            ),
             default_permissions: Some("dev".to_string()),
             permissions: Some(PermissionsToml {
                 entries: BTreeMap::from([(
@@ -6327,14 +6587,12 @@ async fn add_dir_override_extends_workspace_writable_roots() -> std::io::Result<
         cwd: Some(frontend),
         // Preserve Windows coverage of the default read-only fallback.
         sandbox_mode: false.then_some(SandboxMode::WorkspaceWrite),
-        permission_profile: (!false).then_some(
-            PermissionProfile::workspace_write_with(
-                &[],
-                NetworkSandboxPolicy::Restricted,
-                /*exclude_tmpdir_env_var*/ true,
-                /*exclude_slash_tmp*/ true,
-            ),
-        ),
+        permission_profile: (!false).then_some(PermissionProfile::workspace_write_with(
+            &[],
+            NetworkSandboxPolicy::Restricted,
+            /*exclude_tmpdir_env_var*/ true,
+            /*exclude_slash_tmp*/ true,
+        )),
         additional_writable_roots: vec![PathBuf::from("../backend"), backend.clone()],
         ..Default::default()
     };
@@ -11900,7 +12158,7 @@ async fn permission_profile_override_falls_back_when_disallowed_by_requirements(
     let codex_home = TempDir::new()?;
     std::fs::write(
         codex_home.path().join(CONFIG_TOML_FILE),
-        "[features.network_proxy]\nenabled = true\nproxy_url = 'http://127.0.0.1:43128'\n",
+        "[features]\nallow_outside_writes = true\n[features.network_proxy]\nenabled = true\nproxy_url = 'http://127.0.0.1:43128'\n",
     )?;
     let config = ConfigBuilder::without_managed_config_for_tests()
         .codex_home(codex_home.path().to_path_buf())
@@ -12529,6 +12787,12 @@ async fn approvals_reviewer_can_be_set_in_config_without_guardian_approval() -> 
 async fn requirements_disallowing_default_approvals_reviewer_falls_back_to_required_default()
 -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
+    // boa-codex: while the cwd confinement is active the reviewer is always the user, so the
+    // requirements fallback needs an unconfined session to be visible.
+    std::fs::write(
+        codex_home.path().join(CONFIG_TOML_FILE),
+        "[features]\nallow_outside_writes = true\n",
+    )?;
 
     let config = ConfigBuilder::without_managed_config_for_tests()
         .codex_home(codex_home.path().to_path_buf())
@@ -12550,6 +12814,9 @@ async fn root_approvals_reviewer_falls_back_when_disallowed_by_requirements() ->
     std::fs::write(
         codex_home.path().join(CONFIG_TOML_FILE),
         r#"approvals_reviewer = "user"
+
+[features]
+allow_outside_writes = true
 "#,
     )?;
 
@@ -12583,6 +12850,9 @@ async fn profile_approvals_reviewer_falls_back_when_disallowed_by_requirements()
     std::fs::write(
         &selected_config,
         r#"approvals_reviewer = "user"
+
+[features]
+allow_outside_writes = true
 "#,
     )?;
 
@@ -12611,6 +12881,9 @@ async fn approvals_reviewer_preserves_valid_user_choice_when_allowed_by_requirem
     std::fs::write(
         codex_home.path().join(CONFIG_TOML_FILE),
         r#"approvals_reviewer = "guardian_subagent"
+
+[features]
+allow_outside_writes = true
 "#,
     )?;
 

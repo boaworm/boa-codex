@@ -79,11 +79,15 @@ pub struct NetworkConfigInputs<'a> {
     pub features: Option<&'a FeaturesToml>,
     pub candidate_permission_profile: &'a PermissionProfile,
     pub credential_broker_base_url: Option<&'a str>,
+    /// boa-codex: the cwd confinement is in force, so the loopback proxy must not run: it is
+    /// a session-wide path that the per-command network gate does not control.
+    pub confinement_active: bool,
 }
 
 /// The configured proxy before managed network requirements are applied.
 pub struct PreparedNetworkConfig {
     pub(super) configured_proxy: NetworkProxyConfig,
+    pub(super) confinement_active: bool,
 }
 
 impl PreparedNetworkConfig {
@@ -94,8 +98,10 @@ impl PreparedNetworkConfig {
             features,
             candidate_permission_profile,
             credential_broker_base_url,
+            confinement_active,
         } = inputs;
-        if feature_enabled
+        if !confinement_active
+            && feature_enabled
             && candidate_permission_profile
                 .network_sandbox_policy()
                 .is_enabled()
@@ -107,8 +113,16 @@ impl PreparedNetworkConfig {
             }
             configured_proxy.enabled = true;
         }
+        // A permission profile can ask for the proxy itself; under the confinement that
+        // request is dropped too, and so is a managed requirement that enables it.
+        if confinement_active {
+            configured_proxy.enabled = false;
+        }
         configured_proxy.set_credential_broker_openai_base_url(credential_broker_base_url);
-        Self { configured_proxy }
+        Self {
+            configured_proxy,
+            confinement_active,
+        }
     }
 
     /// Applies managed network requirements after permission fallback has run.
@@ -147,12 +161,21 @@ impl PreparedNetworkConfig {
         requirements: Option<Sourced<NetworkConstraints>>,
         effective_permission_profile: &PermissionProfile,
     ) -> std::io::Result<NetworkProxySpec> {
-        let (requirements, source) = match requirements {
+        let (mut requirements, source) = match requirements {
             Some(Sourced { value, source }) => (Some(value), Some(source)),
             None => (None, None),
         };
+        let mut configured_proxy = self.configured_proxy;
+        if self.confinement_active {
+            // Neither the profile's own request nor a managed requirement may turn the
+            // proxy on while confined; the spec stays available as a disabled policy.
+            configured_proxy.enabled = false;
+            if let Some(requirements) = requirements.as_mut() {
+                requirements.enabled = None;
+            }
+        }
         let network = NetworkProxySpec::from_config_and_constraints(
-            self.configured_proxy,
+            configured_proxy,
             requirements,
             effective_permission_profile,
         )

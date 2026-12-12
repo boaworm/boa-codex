@@ -4,6 +4,7 @@ use crate::config::test_config;
 use crate::session::session::SessionConfiguration;
 use crate::session::session::SessionSettingsUpdate;
 use crate::session::tests::make_session_configuration_for_tests;
+use crate::session::tests::unconfined_config;
 use codex_config::ConfigLayerStack;
 use codex_config::RequirementSource;
 use codex_config::Sourced;
@@ -158,6 +159,10 @@ async fn model_review_requirement_uses_the_proposed_permission_profile() {
         .features
         .enable(Feature::GuardianApproval)
         .unwrap();
+    // boa-codex: while the cwd confinement is active the loader drops this requirement and
+    // pins the reviewer to the user, so forcing an automatic reviewer needs an unconfined
+    // session (see `config::config_tests::confinement_ignores_an_auto_review_selection`).
+    unconfined_config(Arc::make_mut(&mut configuration.original_config_do_not_use));
     let mut requirements = configuration
         .original_config_do_not_use
         .config_layer_stack

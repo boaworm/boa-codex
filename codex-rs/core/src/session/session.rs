@@ -518,6 +518,15 @@ impl SessionConfiguration {
         if let Some(reviewer) = updates
             .requested_approvals_reviewer
             .or(updates.step_settings.approvals_reviewer)
+            // boa-codex: while the cwd confinement is active the user answers every approval, so
+            // no caller may leave an automatic reviewer recorded as the one it asked for; that
+            // value is what MCP approvals and clients read back (`mcp_requested_reviewer`).
+            .filter(|reviewer| {
+                !next_configuration
+                    .original_config_do_not_use
+                    .cwd_confinement_is_active()
+                    || *reviewer == ApprovalsReviewer::User
+            })
             && next_configuration
                 .original_config_do_not_use
                 .requested_approvals_reviewer
@@ -1629,6 +1638,20 @@ impl Session {
                 .network
                 .as_ref()
                 .filter(|spec| spec.enabled())
+                // boa-codex: the loopback proxy carries traffic for every command in the
+                // session, which the per-command network gate never approved, so a confined
+                // session never starts one. Config loading already refuses it
+                // (`config::network_config`); this also catches a spec built from a managed
+                // requirements layer, and any `Config` that did not come from the loader.
+                .filter(|_| {
+                    let confined = codex_protocol::cwd_confinement::active().is_some();
+                    if confined {
+                        tracing::warn!(
+                            "not starting the managed network proxy: the cwd confinement is active"
+                        );
+                    }
+                    !confined
+                })
             {
                 let current_exec_policy = exec_policy.current();
                 let (network_proxy, session_network_proxy) = Self::start_managed_network_proxy(

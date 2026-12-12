@@ -866,7 +866,10 @@ async fn network_approval_uses_published_task_authority_within_same_turn(
 
 #[tokio::test]
 async fn delayed_exec_command_uses_its_captured_authority_after_next_turn_starts() {
-    let (mut session, mut action_turn, events) = make_session_and_context_with_rx().await;
+    // boa-codex: the next turn takes the automatic reviewer, which a confined session refuses,
+    // so the captured-authority pair runs with the cwd confinement lifted.
+    let (mut session, mut action_turn, events) =
+        make_session_and_context_with_config_and_rx(unconfined_config).await;
     // Windows can allow safe echo commands without prompting when its sandbox is disabled.
     let mut exec_policy = Policy::empty();
     exec_policy
@@ -1002,7 +1005,10 @@ async fn sandbox_denied_retry_uses_the_action_policy_and_reviewer() {
         }
     }
 
-    let (session, mut action_turn, events) = make_session_and_context_with_rx().await;
+    // boa-codex: the retry turn hands approvals to the automatic reviewer, which only an
+    // unconfined session may do; the captured action turn keeps the user as its reviewer.
+    let (session, mut action_turn, events) =
+        make_session_and_context_with_config_and_rx(unconfined_config).await;
     let step_context = captured_step_with_user_reviewer(
         &mut action_turn,
         AskForApproval::OnRequest,

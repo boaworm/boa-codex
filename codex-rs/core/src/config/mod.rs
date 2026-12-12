@@ -624,6 +624,7 @@ fn build_network_proxy_spec(
     configured_network_proxy_config.configure_credential_broker_environment(environment_overrides);
     PreparedNetworkConfig {
         configured_proxy: configured_network_proxy_config,
+        confinement_active: !features.enabled(Feature::AllowOutsideWrites),
     }
     .build(network_requirements, permission_profile)
 }
@@ -664,7 +665,6 @@ pub struct Config {
 
     /// Optional override of model selection.
     pub model: Option<String>,
-
 
     /// Effective service tier request id preference for new turns.
     /// `default` means the user explicitly selected standard routing.
@@ -1817,6 +1817,16 @@ impl Config {
         }
     }
 
+    /// boa-codex: whether the cwd confinement is in force for this configuration.
+    /// `CwdConfinement::new` declines only when outside writes are allowed, so this is the
+    /// same test [`Config::install_cwd_confinement`] makes and it works before the confinement
+    /// object exists, which is the case while a `Config` is being loaded. A project cannot set
+    /// `features.allow_outside_writes` (`sanitize_project_config`), so nothing a repository
+    /// contains can lift it.
+    pub fn cwd_confinement_is_active(&self) -> bool {
+        !self.features.enabled(Feature::AllowOutsideWrites)
+    }
+
     /// Combine runtime and profile roots without interpreting them on the current host.
     /// boa-codex: confines model-driven filesystem access to the launch
     /// directory, asking before anything else, unless `allow_outside_reads` /
@@ -1851,6 +1861,11 @@ impl Config {
             self.features.enabled(Feature::AllowOutsideReads),
             self.features.enabled(Feature::AllowOutsideWrites),
         ) {
+            // boa-codex: belt and braces for a `Config` that did not come through
+            // `load_config_with_layer_stack`: while confined, the user answers approvals.
+            self.approvals_reviewer = ApprovalsReviewer::User;
+            self.requested_approvals_reviewer = None;
+
             // Git's own configuration is readable, unless a file holds a secret. Scanned
             // once, here; with outside reads allowed there is nothing to add.
             static GIT_CONFIG: std::sync::OnceLock<
@@ -3582,7 +3597,7 @@ impl Config {
         mut cfg: ConfigToml,
         overrides: ConfigOverrides,
         codex_home: AbsolutePathBuf,
-        config_layer_stack: ConfigLayerStack,
+        mut config_layer_stack: ConfigLayerStack,
     ) -> std::io::Result<Self> {
         config_layer_stack.validate_project_mitm_profiles()?;
         // Keep the large config-construction future off small test thread stacks.
@@ -3797,11 +3812,42 @@ impl Config {
         let runtime_auth_mode = managed_features::resolve_runtime_auth_mode(
             &cfg, feature_requirements.as_ref(),
         )?;
-        let features = ManagedFeatures::from_configured_with_warnings(
+        let mut features = ManagedFeatures::from_configured_with_warnings(
             configured_features,
             feature_requirements,
             &mut startup_warnings,
         )?;
+        // boa-codex: the cwd confinement is installed at startup unless
+        // `features.allow_outside_writes` lifted it, and a project cannot set that feature
+        // (`sanitize_project_config`). Two capabilities cannot survive it: a model answering
+        // an approval prompt for the user, and a loopback proxy that carries traffic the
+        // per-command network gate never approved. Both are forced off here, where every layer
+        // and every override has already been merged, so a reload or a settings update cannot
+        // put either back.
+        let confinement_is_active = !features.enabled(Feature::AllowOutsideWrites);
+        if confinement_is_active {
+            // Pin the constraint the session rechecks for a later `/permissions` change or
+            // MCP override, not only the value resolved now.
+            config_layer_stack.cap_approvals_reviewer_to_user();
+            // The requirement constraint was read out of the stack before it was capped.
+            constrained_approvals_reviewer =
+                config_layer_stack.requirements().approvals_reviewer.clone();
+            if features.enabled(Feature::GuardianV2) {
+                features
+                    .force_disable(Feature::GuardianV2)
+                    .map_err(std::io::Error::from)?;
+            }
+            if features.enabled(Feature::NetworkProxy) {
+                features
+                    .force_disable(Feature::NetworkProxy)
+                    .map_err(std::io::Error::from)?;
+                let warning = "features.network_proxy is off: while the cwd confinement is active Codex does not start the loopback network proxy, because that path is outside the per-command network gate. Set features.allow_outside_writes = true to lift the confinement.";
+                // Log it as well, so a host that does not show startup warnings (exec, the
+                // app-server) still says why the proxy is missing.
+                tracing::warn!("{warning}");
+                startup_warnings.push(warning.to_owned());
+            }
+        }
         if let Some(FeatureToml::Config(guardian)) = cfg
             .features
             .as_ref()
@@ -4244,6 +4290,7 @@ impl Config {
             features: cfg.features.as_ref(),
             candidate_permission_profile: &permission_profile,
             credential_broker_base_url: cfg.openai_base_url.as_deref(),
+            confinement_active: confinement_is_active,
         });
         if cfg.approval_policy == Some(AskForApproval::UnlessTrusted) {
             return Err(std::io::Error::new(
@@ -4279,6 +4326,17 @@ impl Config {
             .or(cfg.approvals_reviewer)
             .unwrap_or(ApprovalsReviewer::User);
         let requested_approvals_reviewer = approvals_reviewer;
+        if confinement_is_active && approvals_reviewer != ApprovalsReviewer::User {
+            // Say it here rather than through the generic "disallowed by requirements"
+            // fallback below: the confinement, not an administrator, is what refuses this.
+            let warning = format!(
+                "approvals_reviewer = \"{}\" is ignored: while the cwd confinement is active, a model never answers an approval prompt for you, so every prompt reaches you. Set features.allow_outside_writes = true to lift the confinement.",
+                approvals_reviewer
+            );
+            tracing::warn!("{warning}");
+            startup_warnings.push(warning);
+            approvals_reviewer = ApprovalsReviewer::User;
+        }
         if !approvals_reviewer_was_explicit
             && let Err(err) = constrained_approvals_reviewer.can_set(&approvals_reviewer)
         {
@@ -4916,8 +4974,11 @@ impl Config {
             explicit_permission_profile_mode,
             custom_permission_profiles,
             approvals_reviewer: constrained_approvals_reviewer.value(),
-            requested_approvals_reviewer: (requested_approvals_reviewer
-                != constrained_approvals_reviewer.value())
+            // boa-codex: the reviewer a caller asked for is remembered so clients can show it,
+            // and MCP approvals use it (Session::mcp_requested_reviewer). Under the
+            // confinement no caller can leave an automatic reviewer recorded.
+            requested_approvals_reviewer: (!confinement_is_active
+                && requested_approvals_reviewer != constrained_approvals_reviewer.value())
             .then_some(requested_approvals_reviewer),
             enforce_residency: enforce_residency.value,
             notify: cfg.notify,
@@ -5313,6 +5374,7 @@ impl Config {
             features: cfg.features.as_ref(),
             candidate_permission_profile: permission_profile,
             credential_broker_base_url: cfg.openai_base_url.as_deref(),
+            confinement_active: self.cwd_confinement_is_active(),
         });
         build_network_proxy_spec(
             prepared_network.configured_proxy,

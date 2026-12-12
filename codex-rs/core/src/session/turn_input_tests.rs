@@ -2,7 +2,9 @@ use super::*;
 use crate::config::Constrained;
 use crate::session::step_settings::StepSettingsUpdate;
 use crate::session::tests::make_session_and_context;
+use crate::session::tests::make_session_and_context_with_config_and_rx;
 use crate::session::tests::make_session_and_context_with_rx;
+use crate::session::tests::unconfined_config;
 use crate::session::turn_context::TurnContext;
 use crate::state::TaskKind;
 use crate::tasks::SessionTask;
@@ -116,7 +118,10 @@ async fn submit_steer_only(
 
 #[tokio::test]
 async fn accepted_input_applies_thread_settings() {
-    let (session, turn_context, _rx) = make_session_and_context_with_rx().await;
+    // boa-codex: a confined session cannot ask a model to answer its approvals, so the
+    // reviewer in these thread settings needs an unconfined session.
+    let (session, turn_context, _rx) =
+        make_session_and_context_with_config_and_rx(unconfined_config).await;
     let config = session.get_config().await;
     handle(
         &session,
@@ -509,7 +514,10 @@ async fn automatic_admission_rechecks_plan_mode_without_committing_sparse_settin
         }
     }
 
-    let (mut session, _turn_context, rx) = make_session_and_context_with_rx().await;
+    // boa-codex: the sparse patch below carries `approvals_reviewer = auto_review`, which a
+    // confined session refuses; this test is about the admission recheck, so it runs unconfined.
+    let (mut session, _turn_context, rx) =
+        make_session_and_context_with_config_and_rx(unconfined_config).await;
     let records = Arc::new(std::sync::Mutex::new(Vec::new()));
     let mut extensions =
         codex_extension_api::ExtensionRegistryBuilder::<crate::config::Config>::new();

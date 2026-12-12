@@ -28,6 +28,8 @@ fn environment_policy_presence_keeps_selected_and_managed_denials() {
     ] {
         let actual = PreparedNetworkConfig {
             configured_proxy: configured_proxy.clone(),
+            // The confinement is covered by its own test below.
+            confinement_active: false,
         }
         .build_environment_policy(
             requirements.map(|value| Sourced::new(value, RequirementSource::Unknown)),
@@ -156,7 +158,8 @@ action = ['redact']
         let configured_proxy = projected.to_network_proxy_config();
         assert!(
             PreparedNetworkConfig {
-                configured_proxy: configured_proxy.clone()
+                configured_proxy: configured_proxy.clone(),
+                confinement_active: false,
             }
             .build(/*requirements*/ None, &PermissionProfile::read_only())
             .expect("a disabled unmanaged profile can load unused selectors")
@@ -177,22 +180,25 @@ action = ['redact']
         );
 
         // Managed requirements replace the invalid Allow entries before validation.
-        let policy = PreparedNetworkConfig { configured_proxy }
-            .build_environment_policy(
-                Some(Sourced::new(
-                    NetworkConstraints {
-                        enabled: Some(true),
-                        managed_allowed_domains_only: Some(true),
-                        unix_sockets: Some(Default::default()),
-                        ..Default::default()
-                    },
-                    RequirementSource::Unknown,
-                )),
-                &PermissionProfile::read_only(),
-                /*has_selected_policy*/ true,
-            )
-            .unwrap()
-            .unwrap();
+        let policy = PreparedNetworkConfig {
+            configured_proxy,
+            confinement_active: false,
+        }
+        .build_environment_policy(
+            Some(Sourced::new(
+                NetworkConstraints {
+                    enabled: Some(true),
+                    managed_allowed_domains_only: Some(true),
+                    unix_sockets: Some(Default::default()),
+                    ..Default::default()
+                },
+                RequirementSource::Unknown,
+            )),
+            &PermissionProfile::read_only(),
+            /*has_selected_policy*/ true,
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(
             policy,
             EnvironmentNetworkPolicy::from_config(
@@ -213,5 +219,67 @@ action = ['redact']
             Ok(()),
             "{raw}"
         );
+    }
+}
+
+/// The loopback proxy is a session-wide network path that the per-command network gate does
+/// not control, so while the cwd confinement is active neither the configured proxy nor a
+/// managed requirement may switch it on.
+#[test]
+fn confinement_drops_every_proxy_switch() {
+    for configured_enabled in [false, true] {
+        for requirements in [None, Some(true)] {
+            let configured_proxy = NetworkProxyConfig {
+                enabled: configured_enabled,
+                ..Default::default()
+            };
+            let profile = &PermissionProfile::workspace_write();
+            let unconfined = PreparedNetworkConfig {
+                configured_proxy: configured_proxy.clone(),
+                confinement_active: false,
+            }
+            .build(
+                requirements.map(|enabled| {
+                    Sourced::new(
+                        NetworkConstraints {
+                            enabled: Some(enabled),
+                            ..Default::default()
+                        },
+                        RequirementSource::Unknown,
+                    )
+                }),
+                profile,
+            )
+            .unwrap();
+            let confined = PreparedNetworkConfig {
+                configured_proxy,
+                confinement_active: true,
+            }
+            .build(
+                requirements.map(|enabled| {
+                    Sourced::new(
+                        NetworkConstraints {
+                            enabled: Some(enabled),
+                            ..Default::default()
+                        },
+                        RequirementSource::Unknown,
+                    )
+                }),
+                profile,
+            )
+            .unwrap();
+            // Without requirements the spec is only present while it is enabled, so compare
+            // the switch itself rather than the option.
+            let enabled = |spec: Option<NetworkProxySpec>| spec.is_some_and(|spec| spec.enabled());
+            assert_eq!(
+                enabled(unconfined),
+                configured_enabled || requirements == Some(true),
+                "control: configured {configured_enabled}, requirements {requirements:?}"
+            );
+            assert!(
+                !enabled(confined),
+                "configured {configured_enabled}, requirements {requirements:?}"
+            );
+        }
     }
 }
