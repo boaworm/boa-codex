@@ -20,7 +20,7 @@ fn shell(script: &str) -> Vec<String> {
 }
 
 fn label(script: &str) -> Option<String> {
-    session_tool_scopes(&shell(script)).map(|scopes| tool_scopes_label(&scopes))
+    session_tool_scopes(&shell(script), /*network*/ false).map(|scopes| tool_scopes_label(&scopes))
 }
 
 fn words(text: &str) -> Vec<String> {
@@ -28,7 +28,7 @@ fn words(text: &str) -> Vec<String> {
 }
 
 fn tool_use(script: &str) -> ToolUse {
-    session_tool_uses(&shell(script))
+    session_tool_uses(&shell(script), /*network*/ false)
         .unwrap_or_else(|| panic!("expected one tool use for {script}"))
         .remove(0)
 }
@@ -98,7 +98,7 @@ fn a_computed_program_or_function_body_stays_exact() {
         "f() { cat /etc/shadow; }; f",
         "true && rm -rf build",
     ] {
-        assert_eq!(session_tool_scopes(&shell(script)), None, "{script}");
+        assert_eq!(session_tool_scopes(&shell(script), /*network*/ false), None, "{script}");
     }
 }
 
@@ -141,7 +141,7 @@ fn aws_options_that_cannot_be_placed_keep_the_command_exact() {
         "aws ssm start-session --profile",
         "aws --profile dev --profile prod ssm start-session",
     ] {
-        assert_eq!(session_tool_scopes(&shell(script)), None, "{script}");
+        assert_eq!(session_tool_scopes(&shell(script), /*network*/ false), None, "{script}");
     }
 }
 
@@ -153,7 +153,7 @@ fn aws_options_that_cannot_be_placed_keep_the_command_exact() {
 #[test]
 fn an_abbreviated_account_option_is_not_read_as_the_account() {
     assert_eq!(
-        session_tool_scopes(&shell("aws --prof dev ssm start-session")),
+        session_tool_scopes(&shell("aws --prof dev ssm start-session"), /*network*/ false),
         None
     );
 
@@ -161,7 +161,7 @@ fn an_abbreviated_account_option_is_not_read_as_the_account() {
     // service read as the default profile, so a default-profile approval covered it) is closed
     // by cleanup 07: such a command is remembered word for word.
     assert!(
-        session_tool_uses(&shell("aws ssm start-session --prof dev --target i-1")).is_none(),
+        session_tool_uses(&shell("aws ssm start-session --prof dev --target i-1"), /*network*/ false).is_none(),
         "an abbreviated account option keeps the command exact"
     );
 }

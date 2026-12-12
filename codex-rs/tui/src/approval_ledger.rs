@@ -84,11 +84,12 @@ pub(crate) fn command_entry(
     command: &[String],
     cwd: &str,
     verdict: Verdict,
+    network: bool,
 ) -> Entry {
     Entry {
         thread_id,
         subject: Subject::Command {
-            scope: scope_of(command),
+            scope: scope_of(command, network),
             cwd: cwd.to_string(),
         },
         verdict,
@@ -105,6 +106,7 @@ pub(crate) fn approved_entries(
     command: &[String],
     cwd: &str,
     prefixes: Option<&[Vec<String>]>,
+    network: bool,
 ) -> Vec<Entry> {
     use codex_shell_command::session_scope::session_tool_uses;
 
@@ -116,7 +118,7 @@ pub(crate) fn approved_entries(
         },
         verdict: Verdict::Approved,
     };
-    match (session_tool_uses(command), prefixes) {
+    match (session_tool_uses(command, network), prefixes) {
         (Some(uses), None) => uses
             .iter()
             .map(|tool_use| entry(tool_use.default_scope().join(" ")))
@@ -144,8 +146,9 @@ pub(crate) fn tools_to_approve(
     thread_id: ThreadId,
     command: &[String],
     cwd: &str,
+    network: bool,
 ) -> Option<Vec<codex_shell_command::session_scope::ToolUse>> {
-    let uses = codex_shell_command::session_scope::session_tool_uses(command)?;
+    let uses = codex_shell_command::session_scope::session_tool_uses(command, network)?;
     let ledger = ledger();
     let covered = |tool_use: &codex_shell_command::session_scope::ToolUse| {
         (tool_use.min_len..=tool_use.words.len()).any(|length| {
@@ -210,9 +213,10 @@ pub(crate) fn lookup_command(
     thread_id: ThreadId,
     command: &[String],
     cwd: &str,
+    network: bool,
 ) -> Option<Verdict> {
     let subject = Subject::Command {
-        scope: scope_of(command),
+        scope: scope_of(command, network),
         cwd: cwd.to_string(),
     };
     ledger()
@@ -271,11 +275,11 @@ pub(crate) fn path_grants(permissions: &RequestPermissionProfile) -> Vec<String>
 /// How a prompt names what "don't ask again" covers: `[cargo build]`, `[aws ssm, python3]`
 /// for a script that runs both, `[rm -fR tmp]`, or a description when that is too long to
 /// show.
-pub(crate) fn scope_label(command: &[String]) -> String {
-    let scope = scope_of(command);
+pub(crate) fn scope_label(command: &[String], network: bool) -> String {
+    let scope = scope_of(command, network);
     if scope.chars().count() <= 60 && !scope.contains('\n') {
         format!("[{scope}]")
-    } else if session_scope_label(command).is_some() {
+    } else if session_scope_label(command, network).is_some() {
         "the tools in this command".to_string()
     } else {
         "this exact command".to_string()
@@ -285,19 +289,23 @@ pub(crate) fn scope_label(command: &[String]) -> String {
 /// What "don't ask again in this session" covers for `command`: the tools it runs
 /// (`cargo build`, or `aws ssm, python3` for a script), or the whole command line when it
 /// has to be remembered exactly.
-pub(crate) fn scope_of(command: &[String]) -> String {
-    session_scope_label(command).unwrap_or_else(|| strip_bash_lc_and_escape(command))
+///
+/// `network` says that the command runs with the network, which is what makes a
+/// `NAME=value` in front of it part of what is remembered: the ledger then names the whole
+/// command line, as the core does.
+pub(crate) fn scope_of(command: &[String], network: bool) -> String {
+    session_scope_label(command, network).unwrap_or_else(|| strip_bash_lc_and_escape(command))
 }
 
 /// `Some("cargo build")` when the tools are remembered, `None` when the exact command line
 /// is (a command such as `rm -r tmp` that must not cover `rm -r src`, or a script that
 /// cannot be read for certain). Shares `session_tool_scopes` with codex-core, which decides
 /// what is actually remembered.
-pub(crate) fn session_scope_label(command: &[String]) -> Option<String> {
+pub(crate) fn session_scope_label(command: &[String], network: bool) -> Option<String> {
     use codex_shell_command::session_scope::session_tool_scopes;
     use codex_shell_command::session_scope::tool_scopes_label;
 
-    session_tool_scopes(command).map(|scopes| tool_scopes_label(&scopes))
+    session_tool_scopes(command, network).map(|scopes| tool_scopes_label(&scopes))
 }
 
 #[cfg(test)]

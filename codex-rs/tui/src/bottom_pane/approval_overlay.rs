@@ -411,6 +411,7 @@ impl ApprovalOverlay {
                                     &request.command,
                                     cwd,
                                     /*prefixes*/ None,
+                                    wants_network(request.additional_permissions.as_ref()),
                                 ) {
                                     approval_ledger::remember(entry);
                                 }
@@ -421,6 +422,7 @@ impl ApprovalOverlay {
                                     &request.command,
                                     cwd,
                                     *verdict,
+                                    wants_network(request.additional_permissions.as_ref()),
                                 ));
                             }
                         }
@@ -434,6 +436,7 @@ impl ApprovalOverlay {
                             &request.command,
                             cwd,
                             Some(prefixes),
+                            wants_network(request.additional_permissions.as_ref()),
                         ) {
                             approval_ledger::remember(entry);
                         }
@@ -835,12 +838,23 @@ fn network_approval_command_target(command: &[String]) -> Option<&str> {
     }
 }
 
+/// boa-codex: whether this request runs with the network, which is part of what a "don't ask
+/// again" answer remembers.
+fn wants_network(permissions: Option<&AdditionalPermissionProfile>) -> bool {
+    permissions.is_some_and(|permissions| permissions.network.is_some())
+}
+
 /// boa-codex: one `New:` line per tool of `command` that is not approved yet, as program
 /// and subcommands. The words an approval in this directory already has are dimmed,
 /// wherever they stand, and the others are green: with `aws ec2` approved, `aws sts`
 /// shows a dim `aws` and a green `sts`. Nothing for harmless words.
-fn new_tool_lines(thread_id: ThreadId, command: &[String], cwd: &str) -> Vec<Line<'static>> {
-    let Some(uses) = approval_ledger::tools_to_approve(thread_id, command, cwd) else {
+fn new_tool_lines(
+    thread_id: ThreadId,
+    command: &[String],
+    cwd: &str,
+    network: bool,
+) -> Vec<Line<'static>> {
+    let Some(uses) = approval_ledger::tools_to_approve(thread_id, command, cwd, network) else {
         return new_exact_command_line(thread_id, command, cwd)
             .into_iter()
             .collect();
@@ -949,7 +963,12 @@ fn build_header(request: &ApprovalRequest) -> Box<dyn Renderable> {
                 && request.network_approval_context.is_none()
                 && let Some(cwd) = request.cwd.as_deref()
             {
-                let lines = new_tool_lines(request.thread_id, &request.command, cwd);
+                let lines = new_tool_lines(
+                    request.thread_id,
+                    &request.command,
+                    cwd,
+                    wants_network(request.additional_permissions.as_ref()),
+                );
                 if !lines.is_empty() {
                     header.extend(lines);
                     header.push(Line::from(""));
@@ -1115,8 +1134,10 @@ fn prefix_options(
     use codex_shell_command::session_scope::tool_scopes_label;
 
     let uses = match remembered {
-        Some((thread_id, cwd)) => approval_ledger::tools_to_approve(thread_id, command, cwd),
-        None => session_tool_uses(command),
+        Some((thread_id, cwd)) => {
+            approval_ledger::tools_to_approve(thread_id, command, cwd, network)
+        }
+        None => session_tool_uses(command, network),
     }?;
     // Nothing to choose for builtins and filters: the prompt is about a path then.
     if uses.iter().all(|tool_use| tool_use.harmless) {
@@ -1221,7 +1242,15 @@ fn exec_options_for(
             .collect()
         }))
         .collect();
-    add_refusal_options(&mut options, command, network_approval_context, keymap);
+    // A refusal is kept under the same name an approval would remember, so that the ledger
+    // says the same thing about the command as the answer does.
+    add_refusal_options(
+        &mut options,
+        command,
+        network_approval_context,
+        keymap,
+        wants_network,
+    );
     options
 }
 
@@ -1263,7 +1292,8 @@ fn single_exec_option(
                 })
             }
             CommandExecutionApprovalDecision::AcceptForSession => {
-                let scope = approval_ledger::scope_label(command);
+                let scope =
+                    approval_ledger::scope_label(command, wants_network(additional_permissions));
                 let label = if network_approval_context.is_some() {
                     "Yes, and allow this host for this conversation".to_string()
                 } else if additional_permissions
@@ -1335,11 +1365,12 @@ fn add_refusal_options(
     command: &[String],
     network_approval_context: Option<&NetworkApprovalContext>,
     keymap: &ApprovalKeymap,
+    network: bool,
 ) {
     // boa-codex: a refusal can be kept for the session too. The answer sent is a plain
     // refusal; the TUI keeps the "always" and answers the same request itself next time.
     if network_approval_context.is_none() {
-        let scope = approval_ledger::scope_label(command);
+        let scope = approval_ledger::scope_label(command, network);
         let has_decline = options.iter().any(|option| {
             matches!(
                 option.decision,
@@ -2560,7 +2591,7 @@ mod tests {
         let thread_id = ThreadId::new();
         let shell = |script: &str| vec!["bash".to_string(), "-lc".to_string(), script.to_string()];
         let rendered = |script: &str| -> Vec<Vec<(String, bool, bool)>> {
-            new_tool_lines(thread_id, &shell(script), "/w")
+            new_tool_lines(thread_id, &shell(script), "/w", /*network*/ false)
                 .into_iter()
                 .map(|line| {
                     line.spans
@@ -2590,6 +2621,7 @@ mod tests {
             &shell("aws ec2 describe-instances --profile dev"),
             "/w",
             /*prefixes*/ None,
+            /*network*/ false,
         ) {
             approval_ledger::remember(entry);
         }
@@ -2629,6 +2661,7 @@ mod tests {
             &shell(first),
             "/w",
             /*prefixes*/ None,
+            /*network*/ false,
         ) {
             approval_ledger::remember(entry);
         }

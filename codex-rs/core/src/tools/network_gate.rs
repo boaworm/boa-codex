@@ -23,10 +23,15 @@ pub(crate) struct NetworkGate {
     pub(crate) label: String,
     /// The program as the command writes it: `git`, or `/usr/bin/git`. Only the prompt
     /// text uses it; every match is on [`Self::label`].
-    program: String,
+    written: String,
     /// True for commands that change a remote or pull its changes in: the user
     /// is asked every time and cannot answer "yes, always".
     pub(crate) every_time: bool,
+    /// The program this gate was raised for, without its directory: `git` for `git fetch`,
+    /// `python3` for `python3 -m pip install`. A network approval that is remembered for the
+    /// session goes with this program alone, not with every tool of the command line
+    /// (`git fetch origin && python3 scripts/gen.py`). `None` when it cannot be told.
+    pub(crate) program: Option<String>,
 }
 
 impl NetworkGate {
@@ -34,8 +39,8 @@ impl NetworkGate {
     /// command spells it, so a program named by a path is not shown as a bare name.
     pub(crate) fn shown(&self) -> String {
         match self.label.split_once(' ') {
-            Some((_, rest)) => format!("{} {rest}", self.program),
-            None => self.program.clone(),
+            Some((_, rest)) => format!("{} {rest}", self.written),
+            None => self.written.clone(),
         }
     }
 
@@ -146,11 +151,10 @@ pub(crate) fn network_permission(gate: &NetworkGate) -> AdditionalPermissionProf
     }
 }
 
-/// Programs that use the network whatever they are asked to do.
-const ALWAYS_ONLINE: &[&str] = &[
-    "curl", "wget", "ssh", "scp", "sftp", "rsync", "nc", "ncat", "telnet", "ftp", "ping", "dig",
-    "nslookup", "host", "gh", "npx", "bunx", "pnpx", "pipx", "uvx",
-];
+/// Programs that use the network whatever they are asked to do. The list is shared with the
+/// approval memory (`codex_shell_command::exact_scope`), which reads a command to tell
+/// whether it reaches out; the two must not drift apart.
+const ALWAYS_ONLINE: &[&str] = codex_shell_command::exact_scope::NETWORK_PROGRAMS;
 
 /// Programs that only use the network for some subcommands.
 const ONLINE_SUBCOMMANDS: &[(&str, &[&str])] = &[
@@ -227,12 +231,47 @@ pub(crate) fn classify(command: &[String]) -> Option<NetworkGate> {
         let Some(gate) = gate_for(&simple, 0) else {
             continue;
         };
+        // The program whose subcommand raised the gate: the only tool a remembered network
+        // approval may go with.
+        let gate = NetworkGate {
+            program: program_of(&simple).map(str::to_string),
+            ..gate
+        };
         if gate.every_time {
             return Some(gate);
         }
         found.get_or_insert(gate);
     }
     found
+}
+
+/// The program `words` runs: the first word that is neither a `NAME=value` nor an option of
+/// a wrapper, without its directory.
+fn program_of(words: &[String]) -> Option<&str> {
+    Some(program_name(effective(words)?.first()?))
+}
+
+/// The words that say what runs: leading `NAME=value` words and the options of wrapper
+/// programs left off.
+fn effective(mut words: &[String]) -> Option<&[String]> {
+    loop {
+        let (first, rest) = words.split_first()?;
+        if is_assignment(first) {
+            words = rest;
+        } else if WRAPPERS.contains(&program_name(first)) {
+            words = rest;
+            while let Some((word, rest)) = words.split_first() {
+                if word.starts_with('-') || is_assignment(word) {
+                    words = rest;
+                } else {
+                    break;
+                }
+            }
+        } else {
+            break;
+        }
+    }
+    Some(words)
 }
 
 fn simple_commands(command: &[String]) -> Vec<Vec<String>> {
@@ -269,25 +308,8 @@ fn is_assignment(word: &str) -> bool {
 }
 
 fn gate_for(words: &[String], depth: usize) -> Option<NetworkGate> {
-    let mut words = words;
     // Leading `VAR=value` words and wrapper programs (and their options).
-    loop {
-        let (first, rest) = words.split_first()?;
-        if is_assignment(first) {
-            words = rest;
-        } else if WRAPPERS.contains(&program_name(first)) {
-            words = rest;
-            while let Some((word, rest)) = words.split_first() {
-                if word.starts_with('-') || is_assignment(word) {
-                    words = rest;
-                } else {
-                    break;
-                }
-            }
-        } else {
-            break;
-        }
-    }
+    let words = effective(words)?;
     // `written` is the program the way the command writes it, which is what the prompt
     // has to say; `program` is the same without its directory, which is what is matched.
     let (written, args) = words.split_first()?;
@@ -359,8 +381,9 @@ fn git_gate(args: &[String], depth: usize, written: &str) -> Option<NetworkGate>
     }
     let every_time = |label: String| NetworkGate {
         label,
-        program: written.to_string(),
+        written: written.to_string(),
         every_time: true,
+        program: None,
     };
     if GIT_EVERY_TIME.contains(&name) {
         Some(every_time(format!("git {name}")))
@@ -408,8 +431,10 @@ fn git_gate(args: &[String], depth: usize, written: &str) -> Option<NetworkGate>
 fn standard(label: &str, program: &str) -> NetworkGate {
     NetworkGate {
         label: label.to_string(),
-        program: program.to_string(),
+        written: program.to_string(),
         every_time: false,
+        // `classify` fills this in with the program the words name.
+        program: None,
     }
 }
 

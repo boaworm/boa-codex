@@ -98,6 +98,26 @@ fn wrappers_and_environment_do_not_hide_the_program() {
 }
 
 #[test]
+fn the_gate_names_the_program_that_needs_the_network() {
+    // A network answer remembered for the session goes with this program alone: for
+    // `git fetch origin && python3 scripts/gen.py`, `python3` does not inherit it.
+    let program = |script: &str| classify(&shell(script)).map(|gate| gate.program);
+    assert_eq!(program("git fetch origin"), Some(Some("git".into())));
+    assert_eq!(program("/usr/bin/git fetch origin"), Some(Some("git".into())));
+    assert_eq!(program("FOO=1 git fetch origin"), Some(Some("git".into())));
+    assert_eq!(program("python3 -m pip install x"), Some(Some("python3".into())));
+    assert_eq!(program("curl -s https://example.com"), Some(Some("curl".into())));
+    assert_eq!(program("npm install left-pad"), Some(Some("npm".into())));
+    assert_eq!(
+        program("git fetch origin && python3 scripts/gen.py"),
+        Some(Some("git".into())),
+        "the program the gate recognised, not the other tool of the line"
+    );
+    // A command with no gate names no program: the network was asked for the command line.
+    assert_eq!(program("make test"), None);
+}
+
+#[test]
 fn the_strictest_command_in_a_script_wins() {
     assert_eq!(
         label("curl https://example.com && git push"),

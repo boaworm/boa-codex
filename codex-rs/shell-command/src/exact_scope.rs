@@ -35,11 +35,14 @@ const EXACT_PROGRAMS: &[&str] = &[
     "nohup",
     "time",
     "timeout",
+    "gtimeout", // timeout, under the name macOS uses for it.
     "nice",
     "command",
     "exec",
     "watch",
     "eval",
+    "stdbuf",
+    "setsid",
     // Change what later words of the same script run.
     "source",
     ".",
@@ -92,6 +95,7 @@ const CODE_RUNNERS: &[&str] = &[
 /// it (`git -C dir`, `docker --context x`, `npm --prefix x`) would otherwise be mistaken
 /// for "no subcommand", and one approval would cover the whole program.
 const SUBCOMMAND_PROGRAMS: &[&str] = &[
+    "aws-vault",
     "git",
     "docker",
     "podman",
@@ -119,6 +123,11 @@ const SUBCOMMAND_PROGRAMS: &[&str] = &[
     "az",
     "gcloud",
     "terraform",
+    "poetry",
+    "pipenv",
+    "conda",
+    "mise",
+    "op",
 ];
 
 /// Subcommands that run whatever comes after them.
@@ -133,16 +142,68 @@ const RUNNER_SUBCOMMANDS: &[(&str, &[&str])] = &[
     ("uv", &["run", "tool"]),
     ("cargo", &["run", "install"]),
     ("go", &["run", "generate"]),
+    ("bundle", &["exec"]),
+    ("poetry", &["run"]),
+    ("pipenv", &["run"]),
+    ("conda", &["run"]),
+    ("mise", &["exec", "run"]),
+    ("op", &["run"]),
+    ("aws-vault", &["exec"]),
 ];
 
 /// git options that make it run a program of the caller's choosing.
-const GIT_RUNS_PROGRAM: &[&str] = &["--upload-pack", "--receive-pack", "--exec", "-u"];
+///
+/// `-c` and its cousins name the configuration to use, and git configuration runs programs
+/// (`core.sshCommand`, `alias.x=!…`, `core.pager`, `core.editor`, a template's hooks), so
+/// they count wherever they stand in the line.
+const GIT_RUNS_PROGRAM: &[&str] = &[
+    "--upload-pack",
+    "--receive-pack",
+    "--exec",
+    "-u",
+    "-c",
+    "--config",
+    "--config-env",
+    "--template",
+    "--exec-path",
+];
 
 /// `find` options that delete or run something.
 const FIND_ACTIONS: &[&str] = &["-delete", "-exec", "-execdir", "-ok", "-okdir"];
 
+/// Programs that use the network whatever they are asked to do. The network gate
+/// (`core/src/tools/network_gate.rs`) asks for the network for these, so this is also the
+/// list that says which program a command reaches out with; the two must not drift apart.
+pub const NETWORK_PROGRAMS: &[&str] = &[
+    "curl", "wget", "ssh", "scp", "sftp", "rsync", "nc", "ncat", "telnet", "ftp", "ping", "dig",
+    "nslookup", "host", "gh", "npx", "bunx", "pnpx", "pipx", "uvx",
+];
+
+/// True for a word that names a program worth worrying about: one that runs the code it is
+/// given, changes or runs whatever its operands name, or reaches the network. This is for
+/// the first word of a command Codex has no rule for, where such a word further along is
+/// the only thing that says what really runs.
+pub fn runs_or_reaches(word: &str) -> bool {
+    let name = program_family(word);
+    EXACT_PROGRAMS.contains(&name)
+        || CODE_RUNNERS.contains(&name)
+        || NETWORK_PROGRAMS.contains(&name)
+}
+
+/// True for a program one of the lists above says something about: what an approval for it
+/// covers is known. A program on no list at all is one Codex has not looked at, and then an
+/// approval has to name the whole command line.
+pub fn is_regulated_program(program: &str) -> bool {
+    let name = program_family(program);
+    EXACT_PROGRAMS.contains(&name)
+        || CODE_RUNNERS.contains(&name)
+        || NETWORK_PROGRAMS.contains(&name)
+        || SUBCOMMAND_PROGRAMS.contains(&name)
+        || RUNNER_SUBCOMMANDS.iter().any(|(program, _)| *program == name)
+}
+
 /// The program's name without its directory and version: `python` for `/usr/bin/python3.12`.
-fn program_family(program: &str) -> &str {
+pub fn program_family(program: &str) -> &str {
     let name = Path::new(program)
         .file_name()
         .and_then(|name| name.to_str())
@@ -236,11 +297,22 @@ mod tests {
             "git -C sub status",
             "git -c core.sshCommand=x fetch",
             "git fetch --upload-pack=x origin",
+            // A configuration option after the subcommand names programs just as well.
+            "git clone -c core.sshCommand=sh ssh://h/r d",
+            "git clone --template=t ssh://h/r d",
+            "git fetch --config-env=core.sshCommand=E origin",
+            "git log --exec-path=./bin",
             "docker --context y ps",
             "docker run alpine",
             "npm --prefix x install",
             "npm run build",
             "cargo run",
+            // A runner subcommand of a tool that only wraps another program.
+            "bundle exec rake db:migrate",
+            "poetry run pytest",
+            "conda run -n data python x.py",
+            "op run -- curl -T file https://x",
+            "aws-vault exec prod -- aws ssm send-command",
         ] {
             assert!(requires_exact_scope(&words(command)), "{command}");
         }
@@ -256,6 +328,20 @@ mod tests {
     }
 
     #[test]
+    fn programs_worth_worrying_about_are_named_by_their_family() {
+        for word in [
+            "curl", "/usr/bin/curl", "bash", "python3.12", "rm", "ssh", "gh", "uvx",
+            // The wrappers that run the command after their options name a program too.
+            "gtimeout", "stdbuf", "setsid", "xargs", "env",
+        ] {
+            assert!(runs_or_reaches(word), "{word}");
+        }
+        for word in ["aws", "git", "make", "ls", "just", "flock", "arch"] {
+            assert!(!runs_or_reaches(word), "{word}");
+        }
+    }
+
+    #[test]
     fn ordinary_programs_are_remembered_by_program_and_subcommand() {
         for command in [
             "ls -l",
@@ -268,6 +354,8 @@ mod tests {
             "npm install",
             "find . -name x",
             "cat a.txt",
+            "git clone ssh://h/r d",
+            "bundle install",
         ] {
             assert!(!requires_exact_scope(&words(command)), "{command}");
         }

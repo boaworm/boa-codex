@@ -2,6 +2,7 @@
 //! Managed human checkpoints cannot be satisfied by hooks, automated review, or reusable approvals.
 
 use crate::command_canonicalization::exact_approval_scope;
+use crate::command_canonicalization::is_exact_scope;
 use crate::command_canonicalization::session_approval_scopes;
 use crate::exec_policy::prompt_is_rejected_by_policy;
 use crate::guardian::GuardianNetworkAccessTrigger;
@@ -16,6 +17,7 @@ use crate::sandboxing::SandboxPermissions;
 use crate::session::NetworkApprovalTurn;
 use crate::session::session::Session;
 use crate::tools::hook_names::HookToolName;
+use crate::tools::network_gate;
 use crate::tools::runtimes::apply_patch::ApplyPatchApprovalKey;
 use crate::tools::runtimes::unified_exec::UnifiedExecApprovalKey;
 use crate::tools::sandboxing::ApprovalRequestReasons;
@@ -43,6 +45,7 @@ use codex_protocol::protocol::FileChange;
 use codex_protocol::protocol::NetworkPolicyRuleAction;
 use codex_protocol::protocol::ReviewDecision;
 use codex_protocol::request_permissions::RequestPermissionProfile;
+use codex_shell_command::exact_scope::program_family;
 use codex_tools::ToolName;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_path_uri::PathConvention;
@@ -230,6 +233,33 @@ pub(crate) fn allow_rule_covers_requested_permissions(
             proposed_execpolicy_amendment: None,
         },
     }
+}
+/// True for an approval of `scope` that keeps the network this command runs with.
+///
+/// A gate that recognised one program in the command line hands the network to that program
+/// alone: an approval for `git fetch origin && python3 scripts/gen.py` covers `git fetch`
+/// with the network and `python3` without it, so a later `python3` that wants the network is
+/// asked about again. A scope that stands for the whole command line keeps the answer as it
+/// was given, and so does every tool when no gate named a program - there the network was
+/// asked for the command line, and the prompt said so.
+fn scope_keeps_network(scope: &[String], gated: Option<&str>, network: bool) -> bool {
+    if !network {
+        return false;
+    }
+    match gated {
+        None => true,
+        Some(program) => {
+            is_exact_scope(scope)
+                || scope
+                    .first()
+                    .is_some_and(|word| program_family(word) == program)
+        }
+    }
+}
+
+/// The program the network for `command` was recognised in, when a gate named one.
+fn gated_program(command: &[String]) -> Option<String> {
+    network_gate::classify(command).and_then(|gate| gate.program)
 }
 
 impl ApprovalContext {
@@ -506,7 +536,7 @@ impl ApprovalAction {
             return self.cache_keys();
         }
         let network = wants_network(additional_permissions.as_ref());
-        let uses = codex_shell_command::session_scope::session_tool_uses(command);
+        let uses = codex_shell_command::session_scope::session_tool_uses(command, network);
         let scopes: Vec<Vec<String>> = match uses {
             Some(uses) if !prefixes.is_empty() => uses
                 .iter()
@@ -521,10 +551,42 @@ impl ApprovalAction {
                 .collect(),
             _ => vec![exact_approval_scope(command)],
         };
-        scopes
+        let gated = network.then(|| gated_program(command)).flatten();
+        // An answer that named its own depths remembers those and nothing more: the command
+        // line as a whole would carry the network for the other tools of the line too.
+        self.session_keys(scopes, command, gated.as_deref(), network, /*remember_line*/ false)
+    }
+
+    /// The keys an answer for the session remembers for `scopes`.
+    ///
+    /// Each scope keeps the network only where a gate recognised the program that needs it
+    /// ([`scope_keeps_network`]). Where the network went to one program alone, the command
+    /// line as a whole is remembered with it as well (`remember_line`, which a plain
+    /// "don't ask again" answers with): the same line asked again is the same answer, while
+    /// another script that runs one of the other tools with the network is a new question.
+    fn session_keys(
+        &self,
+        scopes: Vec<Vec<String>>,
+        command: &[String],
+        gated: Option<&str>,
+        network: bool,
+        remember_line: bool,
+    ) -> Vec<ApprovalCacheKey> {
+        let mut keys: Vec<ApprovalCacheKey> = scopes
             .into_iter()
-            .filter_map(|scope| self.exec_cache_key(scope, network))
-            .collect()
+            .filter_map(|scope| {
+                let keeps = scope_keeps_network(&scope, gated, network);
+                self.exec_cache_key(scope, keeps)
+            })
+            .collect();
+        if network && remember_line && gated.is_some() {
+            if let Some(exact) = self.exec_cache_key(exact_approval_scope(command), true)
+                && !keys.contains(&exact)
+            {
+                keys.push(exact);
+            }
+        }
+        keys
     }
 
     pub(crate) fn cache_keys(&self) -> Vec<ApprovalCacheKey> {
@@ -539,10 +601,14 @@ impl ApprovalAction {
                 // subcommand), not the exact argv.
                 let escalated = sandbox_permissions.requires_escalated_permissions();
                 let network = !escalated && wants_network(additional_permissions.as_ref());
-                session_approval_scopes(command, escalated)
-                    .into_iter()
-                    .filter_map(|scope| self.exec_cache_key(scope, network))
-                    .collect()
+                let gated = network.then(|| gated_program(command)).flatten();
+                self.session_keys(
+                    session_approval_scopes(command, escalated, network),
+                    command,
+                    gated.as_deref(),
+                    network,
+                    /*remember_line*/ true,
+                )
             }
             Self::McpToolCall { .. }
             | Self::NetworkAccess { .. }
@@ -615,7 +681,9 @@ impl ApprovalAction {
                         .collect()
                 };
                 let uses = (!escalated)
-                    .then(|| codex_shell_command::session_scope::session_tool_uses(command))
+                    .then(|| {
+                        codex_shell_command::session_scope::session_tool_uses(command, network)
+                    })
                     .flatten();
                 match uses {
                     // Harmless words need no approval of their own: a command made of
@@ -638,7 +706,7 @@ impl ApprovalAction {
                             with_alternatives(scopes)
                         })
                         .collect(),
-                    None => session_approval_scopes(command, escalated)
+                    None => session_approval_scopes(command, escalated, network)
                         .into_iter()
                         .map(|scope| with_alternatives(vec![scope]))
                         .collect(),
@@ -1295,13 +1363,13 @@ impl Session {
                     let why = if sandbox_permissions.requires_escalated_permissions() {
                         None
                     } else {
-                        why_asked(
-                            &unapproved,
-                            codex_shell_command::session_scope::session_tool_scopes(command)
-                                .is_none(),
-                            wants_network(additional_permissions.as_ref()),
-                            new_paths,
+                        let network = wants_network(additional_permissions.as_ref());
+                        let exact = codex_shell_command::session_scope::session_tool_scopes(
+                            command,
+                            network,
                         )
+                        .is_none();
+                        why_asked(&unapproved, exact, network, new_paths)
                     };
                     match (why, reason) {
                         (Some(why), Some(reason)) => Some(format!("{why} {reason}")),

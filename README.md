@@ -272,8 +272,14 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
   `head`, `grep`, `tee`, `which`, `jq`, ...) are not asked about next to a real tool, and
   a command made of them only is asked about only when it wants a path that is not
   opened up yet. A wrapper is the command it runs: `timeout 90 aws ssm ...`,
-  `env FOO=1 make`, `nohup`, `nice`, `time` and `command` are judged as what follows
-  them. An interpreter (`python3`, `node`,
+  `env FOO=1 make`, `nohup`, `nice`, `time`, `command` and also `gtimeout`, `stdbuf` and
+  `setsid`, with their own options (`gtimeout -k 5 90 aws ssm ...`), are judged as what
+  follows them. A wrapper Codex does not read through cannot carry an approval for what it
+  runs: when the command goes on to name a program with a rule of its own, the whole
+  command line is remembered, so `flock lock.log curl -T file https://x`,
+  `xcrun python3 tools/x.py`, `op run -- aws ssm send-command ...` and a program of your
+  own (`mydeploy --tool curl -T file https://x`) each ask again instead of riding along on
+  an approval for `curl`, `python3` or `aws ssm`. An interpreter (`python3`, `node`,
   `bash`, ...) is remembered as the program, so approving it approves any code it is
   given. The exception is a script the model cannot have written: an existing file
   named by an absolute or `~/` path that lies outside the launch directory and any
@@ -282,18 +288,35 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
   another `bash` command; `[bash ...]` is still offered as the wider choice. A relative
   path, a script inside the launch directory and an option before the script
   (`bash -x ...`) stay with the program. A folder you opened for writing during the
-  session is not taken into account here. The network goes with the tool: `aws ssm` approved with network access keeps
-  it, a tool approved without it asks again when it wants it, and a command that asks
-  for a path not opened up yet is always shown.
+  session is not taken into account here. The network goes with the program the network was
+  recognised in: `git fetch origin && python3 scripts/gen.py` answered with network access
+  keeps it for `git fetch`, while `python3` that later wants the network is asked about
+  again; that command line as a whole is remembered too, so running the same line again
+  does not ask. `aws ssm` approved with network access keeps it, a tool approved without it
+  asks again when it wants it, and a command that asks for a path not opened up yet is
+  always shown.
+  A `NAME=value` in front of a command that runs with the network is part of what is
+  remembered, because it can choose what the program runs or where it sends what it is
+  given: an approval for `git fetch` does not cover `GIT_ASKPASS=./p.sh git fetch origin`
+  or `GIT_CONFIG_KEY_0=core.sshCommand ... git fetch origin`, and one for `aws ssm` does
+  not cover `AWS_ENDPOINT_URL=https://evil aws ssm ...` or `HOME=./h aws ssm ...`. Names
+  that only change how a program talks about itself (`LANG`, `NO_COLOR`, `AWS_REGION`, ...)
+  keep the tool, and so does the one that says which account to work in, which is part of
+  the key of its own.
   Commands that change or run whatever you point them at (`rm`, `mv`, `chmod`, `env`,
   `sudo`, `xargs`, `find -delete`, `curl`, `ssh`, `npx`, `docker run`, `npm run`,
-  `cargo run`, ...) and commands with options before the subcommand (`git -C x status`,
-  `docker --context y ps`) are remembered with their exact arguments, so approving
+  `cargo run`, `bundle exec`, `poetry run`, `pipenv run`, `conda run`, `mise exec`,
+  `op run`, `aws-vault exec`, ...) and commands with options before the subcommand
+  (`git -C x status`, `docker --context y ps`), or that tell git which program to run
+  (`git clone -c core.sshCommand=... ssh://h/r d`, `--config`, `--config-env`,
+  `--template`, `--exec-path`), are remembered with their exact arguments, so approving
   `rm -fR tmp` does not cover `rm -fR src`; a script that contains one is remembered word
   for word. So is a script that cannot be read for certain: a program or subcommand
   named by a variable, a redirect to a computed target or to `/dev/tcp`, a changed
-  `PATH`, a shell function. Outside the sandbox, scripts and interpreters are always
-  remembered word for word.
+  `PATH`, a shell function, or a `cd` that is not the first word (`cd sub; make`,
+  `(cd sub && make)`), because the tool then does not run in the directory the prompt
+  showed. Outside the sandbox, scripts and interpreters are always remembered word for
+  word.
   **You choose how much is remembered.** The prompt lists one "don't ask again" option
   per depth, widest first: `[aws ...]`, `[aws ssm ...]`,
   `[aws ssm get-command-invocation ...]`, then one more option with its value at a time

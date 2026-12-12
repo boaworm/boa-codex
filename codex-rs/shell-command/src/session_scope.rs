@@ -14,6 +14,11 @@
 //! only means `/usr/bin/cat` while `PATH` still says so, a script that names `PATH` at
 //! all is unreadable too, whatever construct it uses to write it.
 //!
+//! Three more things fall back to the exact command line, because what they cover would be
+//! wider than what the prompt showed: a program Codex has no rule for that goes on to name
+//! one that matters (`gtimeout 90 curl -T file https://x`), a `NAME=value` in front of a
+//! command that carries the network, and a `cd` that is not the first word of the script.
+//!
 //! The core (what is remembered) and the TUI (what the prompt says is remembered) both
 //! call [`session_tool_scopes`], so they cannot drift apart.
 
@@ -23,6 +28,9 @@ use crate::bash::extract_bash_command;
 use crate::bash::parse_literal_shell_word;
 use crate::bash::try_parse_shell;
 use crate::exact_scope::has_subcommands;
+use crate::exact_scope::is_regulated_program;
+use crate::exact_scope::program_family;
+use crate::exact_scope::runs_or_reaches;
 use crate::exact_scope::requires_exact_scope;
 use crate::exact_scope::runs_given_code;
 use crate::is_dangerous_command::dangerous_command_match;
@@ -72,6 +80,27 @@ const EXEC_VARIABLES: &[&str] = &[
     "GIT_SSH",
     "GIT_SSH_COMMAND",
     "GIT_EXEC_PATH",
+    // git runs what its configuration names (`core.pager`, `core.editor`, `alias.*=!…`),
+    // and these choose the configuration, the repository, or the program git runs next.
+    "GIT_ASKPASS",
+    "SSH_ASKPASS",
+    "GIT_PAGER",
+    "PAGER",
+    "GIT_EXTERNAL_DIFF",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    // Where the AWS CLI sends the request, what it trusts, and what it runs to page.
+    "AWS_PAGER",
+    "AWS_CA_BUNDLE",
+    // Which compiler and which toolchain files a build reads and runs.
+    "RUSTC",
+    "RUSTC_WRAPPER",
+    "CARGO_HOME",
+    // Which cluster or daemon the command talks to instead of the default one.
+    "KUBECONFIG",
+    "DOCKER_HOST",
+    // Which configuration and credentials a program reads: git's, the AWS CLI's, ssh's.
+    "HOME",
     // Which AWS account a command works in, other than by profile name.
     "AWS_CONFIG_FILE",
     "AWS_SHARED_CREDENTIALS_FILE",
@@ -130,11 +159,113 @@ const EXEC_VARIABLE_MENTIONS: &[&str] = &[
     "ZDOTDIR",
 ];
 
+/// Whole families of variables that do the same.
+const EXEC_VARIABLE_PREFIXES: &[&str] = &[
+    // macOS: what gets loaded.
+    "DYLD_",
+    // `GIT_CONFIG_GLOBAL`, `_SYSTEM`, `_COUNT` and the `_KEY_n`/`_VALUE_n` triple that
+    // sets any configuration entry, `core.sshCommand` among them.
+    "GIT_CONFIG_",
+    // `AWS_ENDPOINT_URL` and one per service: where the request goes.
+    "AWS_ENDPOINT_URL",
+    // npm reads options out of the environment: the registry, and lifecycle scripts.
+    "NPM_CONFIG_",
+    "npm_config_",
+];
+
+/// True for a variable that changes what a command runs, what it loads, where it sends what
+/// it is given, or which account it works in. An approval never covers over one of these.
+fn is_exec_variable(name: &str) -> bool {
+    EXEC_VARIABLES.contains(&name)
+        || EXEC_VARIABLE_PREFIXES
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+}
+
+/// Variables that only change how a program talks about itself, and so cannot make a
+/// command that carries the network do something other than what the prompt showed. Any
+/// name that is not on this list is unknown, and unknown on a command with the network
+/// keeps the exact command line.
+const BENIGN_ASSIGNMENTS: &[&str] = &[
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "LC_MESSAGES",
+    "LC_COLLATE",
+    "LC_TIME",
+    "LC_NUMERIC",
+    "TERM",
+    "TERM_PROGRAM",
+    "NO_COLOR",
+    "FORCE_COLOR",
+    "CLICOLOR",
+    "CLICOLOR_FORCE",
+    "COLUMNS",
+    "LINES",
+    "TZ",
+    "CI",
+    "DEBIAN_FRONTEND",
+    "PYTHONUNBUFFERED",
+    "PYTHONWARNINGS",
+    "PYTHONDONTWRITEBYTECODE",
+    "NODE_ENV",
+    "PIP_NO_INPUT",
+    "PIP_QUIET",
+    "PIP_PROGRESS_BAR",
+    "PIP_DISABLE_PIP_VERSION_CHECK",
+    "AWS_REGION",
+    "AWS_DEFAULT_REGION",
+    "AWS_EC2_METADATA_DISABLED",
+    "AWS_MAX_ATTEMPTS",
+    "AWS_RETRY_MODE",
+    "AWS_CLI_AUTO_PROMPT",
+    "GIT_TERMINAL_PROMPT",
+    "GIT_OPTIONAL_LOCKS",
+    "GIT_LFS_SKIP_SMUDGE",
+];
+
+/// True for a `NAME=value` in front of a command that cannot change what runs or where it
+/// goes. A value that is only known at run time is never benign: computing it can run a
+/// program of its own. A variable that names the account is not benign either, but it is
+/// part of the key of its own, so it does not push the command to word for word.
+fn is_benign_assignment(assignment: &(String, Option<String>)) -> bool {
+    let (name, value) = assignment;
+    value.is_some()
+        && (BENIGN_ASSIGNMENTS.contains(&name.as_str()) || names_account_variable(name))
+}
+
 /// Programs that work in one of several accounts, the option that names the account and
 /// the variables that do the same. The account is part of what an approval covers:
 /// `aws ssm` approved with `--profile dev` does not cover `--profile prod`.
 const ACCOUNT_OPTIONS: &[(&str, &str, &[&str])] =
     &[("aws", "--profile", &["AWS_PROFILE", "AWS_DEFAULT_PROFILE"])];
+
+/// True for a program Codex has a rule for: a builtin or read-only filter, a wrapper that
+/// is read through, an account program, or a program [`crate::exact_scope`] says something
+/// about. A name on none of those lists could stand for anything, so it is judged by what
+/// the command goes on to name.
+fn is_known_program(program: &str) -> bool {
+    HARMLESS.contains(&program)
+        || WRAPPERS.contains(&program)
+        || names_account_program(program)
+        || is_regulated_program(program)
+}
+
+/// True for a word that names a program one works in an account of, like `aws`.
+fn names_account_program(word: &str) -> bool {
+    let family = program_family(word);
+    ACCOUNT_OPTIONS
+        .iter()
+        .any(|(program, _, _)| *program == family)
+}
+
+/// True for a variable that names the account a command works in. The account is part of
+/// the key of its own, so such a variable does not push a command to word for word.
+fn names_account_variable(name: &str) -> bool {
+    ACCOUNT_OPTIONS
+        .iter()
+        .any(|(_, _, variables)| variables.contains(&name))
+}
 
 /// One tool a command runs, as far as its words are written out in the script.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -246,12 +377,25 @@ fn account_option_word<'a>(word: &'a str, option: &str) -> AccountWord<'a> {
 ///
 /// Harmless words (`cd`, `echo`, `head`, ...) are left out next to a real tool; for a
 /// command made of them only they are what is returned, marked as harmless.
-pub fn session_tool_uses(command: &[String]) -> Option<Vec<ToolUse>> {
+///
+/// `network` says that the command runs with the network: an approval that carries it says
+/// what the command sends out as well as what it runs, so a `NAME=value` in front of the
+/// command is part of the answer unless the name is on [`BENIGN_ASSIGNMENTS`].
+pub fn session_tool_uses(command: &[String], network: bool) -> Option<Vec<ToolUse>> {
     if dangerous_command_match(command).is_some() {
         return None;
     }
     let invocations = match extract_bash_command(command) {
-        Some((_, script)) => script_invocations(script)?,
+        Some((_, script)) => {
+            let script = script_invocations(script)?;
+            // A `cd` that is not the `cd <dir> &&` in front of the script runs the tools
+            // after it in another directory than the one the approval is keyed on, and that
+            // directory is not something the approval can name.
+            if !script.directories_are_named {
+                return None;
+            }
+            script.invocations
+        }
         None if extract_powershell_command(command).is_some() => return None,
         None => {
             let (name, args) = command.split_first()?;
@@ -269,7 +413,7 @@ pub fn session_tool_uses(command: &[String]) -> Option<Vec<ToolUse>> {
         let invocation = unwrapped.as_ref().unwrap_or(invocation);
         // The account goes right after the program, wherever it was given.
         let (invocation, account) = invocation.account()?;
-        let scope = invocation.scope()?;
+        let scope = invocation.scope(network)?;
         let is_harmless = HARMLESS.contains(&scope[0].as_str());
         let fixed_len = 1 + account.len();
         let tool_use = ToolUse {
@@ -308,9 +452,9 @@ pub fn session_tool_uses(command: &[String]) -> Option<Vec<ToolUse>> {
 /// The tools a plain "don't ask again" answer for `command` remembers, each as `[program]`
 /// or `[program, subcommand]`, in the order they appear. `None` when the answer has to
 /// cover the exact command line instead.
-pub fn session_tool_scopes(command: &[String]) -> Option<Vec<Vec<String>>> {
+pub fn session_tool_scopes(command: &[String], network: bool) -> Option<Vec<Vec<String>>> {
     let mut scopes: Vec<Vec<String>> = Vec::new();
-    for tool_use in session_tool_uses(command)? {
+    for tool_use in session_tool_uses(command, network)? {
         let scope = tool_use.default_scope();
         if !scopes.contains(&scope) {
             scopes.push(scope);
@@ -655,7 +799,23 @@ struct Invocation {
 
 /// Programs that run the command given after their own options, unchanged. What counts
 /// for an approval is that command: `timeout 90 aws ssm ...` is `aws ssm ...`.
-const WRAPPERS: &[&str] = &["timeout", "time", "nice", "nohup", "env", "command"];
+///
+/// Only programs whose options come before the command and say nothing about what runs.
+/// Anything else (`flock <lockfile> <cmd>`, `script <file> <cmd>`, `busybox <applet>`,
+/// `xcrun <cmd>`, `arch <cmd>`, …) is not read through: it stays the program it is, and
+/// [`Invocation::scope_with`] then keeps the whole command line if a program that matters
+/// is named further along.
+const WRAPPERS: &[&str] = &[
+    "timeout",
+    "gtimeout",
+    "time",
+    "nice",
+    "nohup",
+    "env",
+    "command",
+    "stdbuf",
+    "setsid",
+];
 
 impl Invocation {
     /// The command a wrapper runs, when the wrapper's own words can all be read. `None`
@@ -679,7 +839,7 @@ impl Invocation {
                 first.clone()
             };
             match name.as_str() {
-                "timeout" => {
+                "timeout" | "gtimeout" => {
                     // Options, then the duration.
                     loop {
                         let option = rest.first()?.as_deref()?;
@@ -693,6 +853,42 @@ impl Invocation {
                         }
                     }
                     word(&mut rest)?;
+                }
+                "stdbuf" => {
+                    // Options, each with its buffering mode, then the program. `--filter`
+                    // names what to run instead of the words after it, so nothing here is
+                    // what runs.
+                    while let Some(option) = rest
+                        .first()
+                        .and_then(Clone::clone)
+                        .filter(|option| option.starts_with('-'))
+                    {
+                        if option.starts_with("--filter") {
+                            return None;
+                        }
+                        let takes_value = matches!(
+                            option.as_str(),
+                            "-o" | "-i" | "-e" | "-W" | "--output" | "--input" | "--error"
+                        );
+                        word(&mut rest)?;
+                        if takes_value {
+                            word(&mut rest)?;
+                        }
+                    }
+                }
+                "setsid" => {
+                    // Options, then the program; only `--keep-fds` takes a value.
+                    while let Some(option) = rest
+                        .first()
+                        .and_then(Clone::clone)
+                        .filter(|option| option.starts_with('-'))
+                    {
+                        let takes_value = matches!(option.as_str(), "-o" | "--keep-fds");
+                        word(&mut rest)?;
+                        if takes_value {
+                            word(&mut rest)?;
+                        }
+                    }
                 }
                 "nice" => {
                     if let Some(option) = rest.first()?.as_deref().filter(|w| w.starts_with('-')) {
@@ -712,7 +908,7 @@ impl Invocation {
                     // Plain `NAME=value` words only; an option changes what env does.
                     while let Some(assignment) = rest.first()?.as_deref().filter(|w| w.contains('=')) {
                         let (name, value) = assignment.split_once('=')?;
-                        if EXEC_VARIABLES.contains(&name) || name.starts_with("DYLD_") {
+                        if is_exec_variable(name) {
                             return None;
                         }
                         assignments.push((name.to_string(), Some(value.to_string())));
@@ -831,12 +1027,15 @@ impl Invocation {
         Some(inherited.map(str::to_string))
     }
 
-    fn scope(&self) -> Option<Vec<String>> {
-        self.scope_with(&is_vetted_script)
+    fn scope(&self, network: bool) -> Option<Vec<String>> {
+        self.scope_with(&is_vetted_script, network)
     }
 
     /// `vetted` says whether a script file is one the model cannot have written.
-    fn scope_with(&self, vetted: &dyn Fn(&str) -> bool) -> Option<Vec<String>> {
+    ///
+    /// `network` says that this runs with the network, which an approval for the session
+    /// keeps along with the tool.
+    fn scope_with(&self, vetted: &dyn Fn(&str) -> bool, network: bool) -> Option<Vec<String>> {
         let literal: Vec<String> = std::iter::once(self.name.clone())
             .chain(self.args.iter().flatten().cloned())
             .collect();
@@ -848,6 +1047,23 @@ impl Invocation {
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or(&self.name);
+        // An approval that carries the network says what the command sends out as well as
+        // what it runs, so a variable in front of it is part of the answer unless the name
+        // is known to change neither.
+        if network && !self.assignments.iter().all(is_benign_assignment) {
+            return None;
+        }
+        // A program Codex has no rule for can still be a wrapper: `gtimeout 90 curl -T file
+        // https://x` runs `curl`, which nothing in `[gtimeout, 90]` says. Where such a
+        // program is followed by one that runs code, changes what its operands name, works
+        // in an account or reaches the network, the whole command line is remembered.
+        if !is_known_program(family)
+            && literal[1..]
+                .iter()
+                .any(|word| runs_or_reaches(word) || names_account_program(word))
+        {
+            return None;
+        }
         // What these two do depends on options anywhere among the arguments
         // (`find -delete`, `git --upload-pack=...`), so all of them must be readable.
         if dynamic && matches!(family, "find" | "git") {
@@ -1087,9 +1303,13 @@ fn sets_an_aws_variable(text: &str) -> bool {
 }
 
 /// Every program `script` runs, or `None` when that cannot be told for certain.
-fn script_invocations(script: &str) -> Option<Vec<Invocation>> {
+///
+/// The result says whether every `cd` in it is a leading `cd <dir> &&`: those move the
+/// directory the command runs in, which is part of what an approval covers. Any other `cd`
+/// runs the words after it in a directory no approval names.
+fn script_invocations(script: &str) -> Option<Script> {
     // A script that knows the name of a variable that says what runs is not read through:
-    // any of its words could mean something else by the time it runs.
+    // any of its words could mean something else by the time it runs (cleanup 08).
     if names_an_exec_variable(script) {
         return None;
     }
@@ -1107,7 +1327,12 @@ fn script_invocations(script: &str) -> Option<Vec<Invocation>> {
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
         match node.kind() {
-            "command" => invocations.push((node.start_byte(), invocation(node, script)?)),
+            "command" => {
+                let invocation = invocation(node, script)?;
+                // A `cd` and friends are only interesting for the directory they move.
+                let mover = changes_the_directory(&invocation.name).then_some(node);
+                invocations.push((node.start_byte(), invocation, mover));
+            }
             // A function gives a name a new meaning for the rest of the script.
             "function_definition" => return None,
             "file_redirect" => {
@@ -1119,7 +1344,7 @@ fn script_invocations(script: &str) -> Option<Vec<Invocation>> {
                 let name = node
                     .child_by_field_name("name")
                     .and_then(|name| name.utf8_text(script.as_bytes()).ok())?;
-                if EXEC_VARIABLES.contains(&name) || name.starts_with("DYLD_") {
+                if is_exec_variable(name) {
                     return None;
                 }
                 // `export AWS_PROFILE=prod; aws ...` changes the account of what follows.
@@ -1139,13 +1364,65 @@ fn script_invocations(script: &str) -> Option<Vec<Invocation>> {
             stack.push(child);
         }
     }
-    invocations.sort_by_key(|(start, _)| *start);
-    Some(
+    invocations.sort_by_key(|(start, _, _)| *start);
+    // Only a `cd <dir> &&` in front of the whole script moves the directory the approval is
+    // for; every other one runs the words after it in a directory no approval names.
+    let directories_are_named =
         invocations
+            .iter()
+            .enumerate()
+            .all(|(index, (_, _, mover))| match (index, mover) {
+                (0, Some(node)) => front_of_script(*node) && joined_by_and(*node),
+                (_, Some(_)) => false,
+                (_, None) => true,
+            });
+    Some(Script {
+        invocations: invocations
             .into_iter()
-            .map(|(_, invocation)| invocation)
+            .map(|(_, invocation, _)| invocation)
             .collect(),
-    )
+        directories_are_named,
+    })
+}
+
+/// The programs `script` runs, and whether the directories they run in can be told.
+struct Script {
+    invocations: Vec<Invocation>,
+    /// False when a `cd` is not the `cd <dir> &&` in front of the script: the tools after it
+    /// run in a directory that no approval names.
+    directories_are_named: bool,
+}
+
+/// True for a word that moves the directory the words after it run in.
+fn changes_the_directory(name: &str) -> bool {
+    matches!(name, "cd" | "pushd" | "popd")
+}
+
+/// True for a command at the front of the whole script: only the `&&` chain it belongs to, a
+/// redirect or a pipe that covers that chain, and the script itself stand above it. A `|`
+/// binds tighter than `&&`, so a `cd` in front of a pipeline still runs in the shell that
+/// reads the script and moves the tools after it. A `cd` inside a subshell moves that
+/// subshell's directory alone, and one inside a loop or a function moves a shell that is not
+/// the one those tools run in; either way they run somewhere the approval does not name.
+fn front_of_script(node: Node<'_>) -> bool {
+    let mut current = node;
+    while let Some(parent) = current.parent() {
+        if !matches!(
+            parent.kind(),
+            "list" | "program" | "redirected_statement" | "pipeline"
+        ) {
+            return false;
+        }
+        current = parent;
+    }
+    true
+}
+
+/// True when `&&` joins this command to the one after it, which is what makes its directory
+/// the one the rest runs in. A `;` or a newline runs the rest in the directory the command
+/// started in, whatever this one did.
+fn joined_by_and(node: Node<'_>) -> bool {
+    node.next_sibling().is_some_and(|token| token.kind() == "&&")
 }
 
 fn invocation(command: Node<'_>, script: &str) -> Option<Invocation> {

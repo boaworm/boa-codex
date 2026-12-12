@@ -49,6 +49,11 @@ pub(crate) fn exact_approval_scope(command: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// True for a scope that stands for one exact command line rather than for a tool.
+pub(crate) fn is_exact_scope(scope: &[String]) -> bool {
+    scope.first().is_some_and(|word| word == EXACT_SCOPE_MARKER)
+}
+
 /// Local patch (M1.7): the scopes a plain "don't ask again for this session" answer covers,
 /// one per tool the command runs.
 ///
@@ -61,9 +66,16 @@ pub(crate) fn exact_approval_scope(command: &[String]) -> Vec<String> {
 ///
 /// `escalated` is a command that runs outside the sandbox. Nothing confines it, so there a
 /// script and an interpreter (`python3`, `bash`) stay exact as well.
-pub(crate) fn session_approval_scopes(command: &[String], escalated: bool) -> Vec<Vec<String>> {
+///
+/// `network` says that the command runs with the network; see
+/// `codex_shell_command::session_scope::session_tool_uses`.
+pub(crate) fn session_approval_scopes(
+    command: &[String],
+    escalated: bool,
+    network: bool,
+) -> Vec<Vec<String>> {
     if !escalated {
-        return codex_shell_command::session_scope::session_tool_scopes(command)
+        return codex_shell_command::session_scope::session_tool_scopes(command, network)
             .unwrap_or_else(|| vec![exact_approval_scope(command)]);
     }
     let canonical = canonicalize_command_for_approval(command);

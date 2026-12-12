@@ -293,6 +293,9 @@ impl ChatWidget {
                 thread_id,
                 &ev.command,
                 &ev.cwd.as_path().display().to_string(),
+                ev.additional_permissions
+                    .as_ref()
+                    .is_some_and(|permissions| permissions.network.is_some()),
             ) == Some(crate::approval_ledger::Verdict::Rejected)
         {
             self.app_event_tx.exec_approval(
