@@ -2737,3 +2737,224 @@ async fn a_forbidding_rule_does_not_reach_other_subcommands() {
         "{requirement:?}"
     );
 }
+
+/// boa-codex: the wrappers and quote spellings that used to walk past a forbidding rule.
+#[tokio::test]
+async fn a_forbidding_rule_reaches_the_words_that_hide_it() {
+    const RULE: &str = r#"
+prefix_rule(
+    pattern=["aws", "ssm", "send-command"],
+    decision="forbidden",
+    justification="use ssh",
+)
+"#;
+    for script in [
+        "exec aws ssm send-command --instance-ids i-1",
+        "builtin command aws ssm send-command --instance-ids i-1",
+        "env -i aws ssm send-command --instance-ids i-1",
+        "xargs aws ssm send-command --instance-ids i-1",
+        "find . -exec aws ssm send-command {} \\;",
+        "a\\ws ss\\m send-command --instance-ids i-1",
+        "$'aws' ssm send-command --instance-ids i-1",
+        "bash -c 'aws ssm send-command --instance-ids i-1'",
+        // The AWS CLI takes its global options after the service name.
+        "aws --profile dev ssm --region us-west-2 send-command --instance-ids i-1",
+    ] {
+        let command = vec!["bash".to_string(), "-lc".to_string(), script.to_string()];
+        assert_exec_approval_requirement_for_command(
+            ExecApprovalRequirementScenario {
+                policy_src: Some(RULE.to_string()),
+                command: command.clone(),
+                approval_policy: AskForApproval::OnRequest,
+                permission_profile: PermissionProfile::Disabled,
+                sandbox_permissions: SandboxPermissions::UseDefault,
+                prefix_rule: None,
+            },
+            ExecApprovalRequirement::Forbidden {
+                reason: format!("`{}` rejected: use ssh", render_shlex_command(&command)),
+            },
+        )
+        .await;
+    }
+}
+
+/// A command whose words do not say what it runs is asked about, with the rule it may be
+/// breaking named, instead of running because nothing matched.
+#[tokio::test]
+async fn a_command_a_forbidding_rule_cannot_check_is_asked_about() {
+    const RULE: &str =
+        r#"prefix_rule(pattern=["aws", "ssm", "send-command"], decision="forbidden")"#;
+    for script in [
+        "eval \"$CMD\"",
+        "bash -c \"$SCRIPT\"",
+        "timeout $T aws ssm send-command --instance-ids i-1",
+        "$TOOL ssm send-command",
+    ] {
+        let requirement = exec_approval_requirement_for_command(ExecApprovalRequirementScenario {
+            policy_src: Some(RULE.to_string()),
+            command: vec!["bash".to_string(), "-lc".to_string(), script.to_string()],
+            approval_policy: AskForApproval::OnRequest,
+            permission_profile: PermissionProfile::Disabled,
+            sandbox_permissions: SandboxPermissions::UseDefault,
+            prefix_rule: None,
+        })
+        .await;
+        match requirement {
+            ExecApprovalRequirement::NeedsHumanApproval { reason } => {
+                let reason = reason.expect("the rule that could not be checked is named");
+                assert!(reason.contains("aws ssm send-command"), "{reason}");
+                assert!(
+                    reason.contains("cannot be checked against the rules"),
+                    "{reason}"
+                );
+            }
+            other => panic!("expected a prompt for {script:?}, got {other:?}"),
+        }
+    }
+}
+
+/// The same commands with nothing forbidden run as they did: the ask belongs to the rules.
+#[tokio::test]
+async fn an_unreadable_command_without_a_forbidding_rule_is_not_asked_about() {
+    for script in ["eval \"$CMD\"", "bash -c \"$SCRIPT\"", "$TOOL ssm send-command"] {
+        let requirement = exec_approval_requirement_for_command(ExecApprovalRequirementScenario {
+            policy_src: None,
+            command: vec!["bash".to_string(), "-lc".to_string(), script.to_string()],
+            approval_policy: AskForApproval::OnRequest,
+            permission_profile: PermissionProfile::Disabled,
+            sandbox_permissions: SandboxPermissions::UseDefault,
+            prefix_rule: None,
+        })
+        .await;
+        assert!(
+            !matches!(
+                requirement,
+                ExecApprovalRequirement::NeedsHumanApproval { .. }
+            ),
+            "{script}: {requirement:?}"
+        );
+    }
+}
+
+/// A forbidding rule is not a licence to ask about everything: a script whose words say
+/// what they run still runs on the strength of those words.
+#[tokio::test]
+async fn an_ordinary_script_is_not_asked_about_while_a_rule_forbids_something() {
+    const RULE: &str =
+        r#"prefix_rule(pattern=["aws", "ssm", "send-command"], decision="forbidden")"#;
+    for script in [
+        "git status && ls",
+        "cargo test --release -p codex-core",
+        "cat README.md | head -5",
+        "grep -rn foo . | tee tmp/out.txt",
+        "ls *.txt",
+        "echo $HOME && pwd",
+        "find . -name '*.rs' | xargs wc -l",
+        "python3 -c \"print(1)\"",
+        "sed -i s/a/b/ file.txt",
+        "for f in *.rs; do echo $f; done",
+        "bash -c 'ls -la'",
+        "env FOO=1 ls",
+        "docker ps -a",
+        "tar -xzf $T/x.tar.gz",
+        "awk '{print $1}' names.txt",
+        "sort uniq.txt | uniq > out.txt",
+    ] {
+        let requirement = exec_approval_requirement_for_command(ExecApprovalRequirementScenario {
+            policy_src: Some(RULE.to_string()),
+            command: vec!["bash".to_string(), "-lc".to_string(), script.to_string()],
+            approval_policy: AskForApproval::OnRequest,
+            permission_profile: PermissionProfile::Disabled,
+            sandbox_permissions: SandboxPermissions::UseDefault,
+            prefix_rule: None,
+        })
+        .await;
+        assert!(
+            !matches!(
+                requirement,
+                ExecApprovalRequirement::NeedsHumanApproval { .. }
+            ),
+            "{script}: {requirement:?}"
+        );
+    }
+}
+
+/// A rules file that does not parse is dropped and reported by name; the rules from the
+/// other files stay in force.
+#[tokio::test]
+async fn a_broken_rules_file_leaves_the_other_rules_in_force() -> anyhow::Result<()> {
+    let temp_dir = tempdir()?;
+    let policy_dir = temp_dir.path().join(RULES_DIR_NAME);
+    fs::create_dir_all(&policy_dir)?;
+    fs::write(
+        policy_dir.join("deny.rules"),
+        r#"prefix_rule(pattern=["rm"], decision="forbidden")"#,
+    )?;
+    fs::write(policy_dir.join("broken.rules"), "prefix_rule(")?;
+
+    let (policy, warning) =
+        load_exec_policy_with_warning(&config_stack_for_dot_codex_folder(temp_dir.path())).await?;
+    let rendered = format_exec_policy_error_with_source(&warning.expect("the broken file is named"));
+    assert!(rendered.contains("broken.rules"), "{rendered}");
+    assert_eq!(
+        policy
+            .check_multiple([vec!["rm".to_string()]].iter(), &|_| Decision::Allow)
+            .decision,
+        Decision::Forbidden,
+    );
+    Ok(())
+}
+
+/// A file that fails is not half applied either: what it reached before the error goes
+/// with it, so no rule from a broken file is in force.
+#[tokio::test]
+async fn a_broken_rules_file_contributes_no_rules() -> anyhow::Result<()> {
+    let temp_dir = tempdir()?;
+    let policy_dir = temp_dir.path().join(RULES_DIR_NAME);
+    fs::create_dir_all(&policy_dir)?;
+    fs::write(
+        policy_dir.join("broken.rules"),
+        "prefix_rule(pattern=[\"ls\"], decision=\"allow\")\nprefix_rule(\n",
+    )?;
+
+    let (policy, warning) =
+        load_exec_policy_with_warning(&config_stack_for_dot_codex_folder(temp_dir.path())).await?;
+    assert!(warning.is_some(), "the broken file is reported");
+    assert_eq!(
+        policy
+            .check_multiple([vec!["ls".to_string()]].iter(), &|_| Decision::Prompt)
+            .decision,
+        Decision::Prompt,
+    );
+    Ok(())
+}
+
+/// A file that fails while asking to forbid something leaves a rule nothing can check. The
+/// session does not start on that, whatever the other files say.
+#[tokio::test]
+async fn a_broken_rules_file_that_forbids_something_refuses_to_start() -> anyhow::Result<()> {
+    let temp_dir = tempdir()?;
+    let policy_dir = temp_dir.path().join(RULES_DIR_NAME);
+    fs::create_dir_all(&policy_dir)?;
+    fs::write(
+        policy_dir.join("deny.rules"),
+        r#"prefix_rule(pattern=["rm"], decision="forbidden")"#,
+    )?;
+    fs::write(
+        policy_dir.join("broken.rules"),
+        "prefix_rule(pattern=[\"git\", \"push\"], decision=\"forbidden\"\n",
+    )?;
+
+    let err = load_exec_policy_with_warning(&config_stack_for_dot_codex_folder(temp_dir.path()))
+        .await
+        .expect_err("a forbidden rule that cannot be checked stops the session");
+    assert!(
+        matches!(err, ExecPolicyError::ParsePolicy { .. }),
+        "{err:?}"
+    );
+    assert!(
+        format_exec_policy_error_with_source(&err).contains("broken.rules"),
+        "the message names the file: {err}"
+    );
+    Ok(())
+}

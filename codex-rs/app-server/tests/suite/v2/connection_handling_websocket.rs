@@ -150,7 +150,7 @@ async fn thread_start_routes_project_exec_policy_warning_to_requester() -> Resul
     .await?;
 
     let target_id = RequestId::Integer(3);
-    let warning_summary = "Error parsing rules; custom rules not applied.";
+    let warning_summary = "Error parsing a rules file; that file was not applied.";
     let is_exec_policy_warning = |notification: &JSONRPCNotification| {
         notification.method == "configWarning"
             && notification

@@ -138,10 +138,25 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
   `decision = "forbidden"` in `~/.codex/rules/*.rules` is matched against every command
   a script runs, not only against plain command lines: with `NAME=value` in front, with
   redirects and pipes, inside loops and `$(...)`, and behind `timeout`, `env`, `nohup`,
-  `nice`, `time` or `command`. The rule's `justification` is what the model is told, so
-  put the alternative there. This only ever refuses: an `allow` rule is still matched
-  the upstream way. A script that hides the command (a Python file calling an API, a
-  program named by a variable) is not caught.
+  `nice`, `time` or `command`. Options come out first, so `aws --profile dev ssm --region
+  us-west-2 send-command` is the `aws ssm send-command` the rule names, and the words a
+  wrapper hands on are read on their own: what follows `exec`, `builtin`, `xargs`,
+  `find -exec` or `env -i`, or any program that is not a plain filter. Quote removal
+  happens before matching, so `a\ws` and `$'aws'` are `aws`, and a script handed to
+  `bash -c` is read like the script in front of it. The rule's `justification` is what
+  the model is told, so put the alternative there. This only ever refuses: an `allow`
+  rule is still matched the upstream way. What cannot be read at all is not run on the
+  strength of a miss: `eval`, `bash -c "$x"`, a program named by a variable, and a
+  wrapper that is handed its program at run time are put to you instead, with the rule
+  they may be breaking named. A command hidden in another language (a Python file
+  calling an API) is still not caught.
+- **A rules file that does not parse is dropped on its own.** Every `*.rules` file is read
+  by itself, so a syntax error in one does not remove the rules from the others, and the
+  warning says which file failed. A file that fails while asking to forbid something
+  leaves a rule nothing can check, and there the session does not start: `codex exec`
+  exits and the TUI says so instead of running with your forbidding rules gone. `codex
+  exec` stops for any rules file it cannot read, as it did; the TUI carries on with the
+  files that did read and names the one that did not.
 - **The AWS profile file is readable, the rest of `~/.aws` is not.** Commands can read
   `$AWS_CONFIG_FILE` if set, else `~/.aws/config`: the profile names, account ids, roles
   and regions. Without it the AWS CLI answers "The config profile (x) could not be

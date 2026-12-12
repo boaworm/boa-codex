@@ -270,7 +270,8 @@ fn lookups_and_filters_are_not_asked_about_next_to_a_tool() {
 #[test]
 fn every_command_of_a_script_is_found_for_forbidding_rules() {
     let found = |script: &str| -> Vec<String> {
-        commands_in_script(&shell(script))
+        script_words(&shell(script), /*depth*/ 0)
+            .words
             .iter()
             .map(|words| words.join(" "))
             .collect()
@@ -296,7 +297,7 @@ fn every_command_of_a_script_is_found_for_forbidding_rules() {
         ]
     );
     assert_eq!(
-        commands_in_script(&["aws".to_string(), "ssm".to_string()]),
+        script_words(&["aws".to_string(), "ssm".to_string()], /*depth*/ 0).words,
         vec![vec!["aws".to_string(), "ssm".to_string()]]
     );
 }
@@ -527,4 +528,107 @@ fn a_script_outside_the_launch_directory_is_remembered_with_its_interpreter() {
 fn a_path_under_the_home_directory_is_read_as_written() {
     let uses = session_tool_uses(&shell("make -f ~/proj/Makefile test")).expect("tools");
     assert_eq!(uses[0].words.join(" "), "make -f ~/proj/Makefile test");
+}
+
+/// The words a `forbidden` rule for `aws ssm send-command` must be matched against.
+const FORBIDDEN: &[&str] = &["aws", "ssm", "send-command"];
+
+fn covers_forbidden_rule(script: &str) -> bool {
+    let forbidden: Vec<String> = FORBIDDEN.iter().map(|word| (*word).to_string()).collect();
+    forbidden_rule_checks(&shell(script))
+        .candidates
+        .iter()
+        .any(|words| words.starts_with(&forbidden))
+}
+
+#[test]
+fn a_forbidding_rule_sees_the_words_a_wrapper_hands_on() {
+    for script in [
+        "exec aws ssm send-command --instance-ids i-1",
+        "builtin command aws ssm send-command --instance-ids i-1",
+        "env -i aws ssm send-command --instance-ids i-1",
+        "xargs aws ssm send-command --instance-ids i-1",
+        "find . -exec aws ssm send-command {} \\;",
+        // Quote removal happens before the shell looks the program up.
+        "a\\ws ss\\m send-command --instance-ids i-1",
+        "$'aws' ssm send-command --instance-ids i-1",
+        // A script handed to another shell is read like the script in front of it.
+        "bash -c 'aws ssm send-command --instance-ids i-1'",
+        "for i in a b; do timeout 90 env -i aws ssm send-command --target $i; done",
+    ] {
+        assert!(covers_forbidden_rule(script), "{script}");
+    }
+}
+
+#[test]
+fn a_forbidding_rule_sees_past_options() {
+    // The AWS CLI takes its global options after the service name.
+    assert!(covers_forbidden_rule(
+        "aws --profile dev ssm --region us-west-2 send-command --instance-ids i-1"
+    ));
+    // Words after `--` are operands, not options.
+    assert!(covers_forbidden_rule("aws ssm -- send-command --instance-ids i-1"));
+    // A flag that takes no value must not swallow the subcommand after it: whether the next
+    // word is an option's value cannot be told from the words, so both readings count.
+    for script in [
+        "aws --debug ssm send-command --instance-ids i-1",
+        "aws --no-paginate --profile dev ssm send-command",
+        "aws --profile dev --no-verify-ssl ssm --debug send-command",
+    ] {
+        assert!(covers_forbidden_rule(script), "{script}");
+    }
+    // Too many options to try both ways: the rules cannot be checked, which is said.
+    let crowded = "aws -a 1 -b 2 -c 3 -d 4 -e 5 -f 6 -g 7 ssm send-command";
+    assert!(
+        forbidden_rule_checks(&shell(crowded))
+            .unnamed
+            .iter()
+            .any(|unnamed| unnamed.contains("too many options")),
+        "{crowded}"
+    );
+
+    // A plain command line is read the same way as a script.
+    let command = [
+        "aws", "--profile", "dev", "ssm", "--region", "us-west-2", "send-command",
+        "--instance-ids", "i-1",
+    ]
+    .iter()
+    .map(|word| (*word).to_string())
+    .collect::<Vec<String>>();
+    let forbidden: Vec<String> = FORBIDDEN.iter().map(|word| (*word).to_string()).collect();
+    assert!(forbidden_rule_checks(&command)
+        .candidates
+        .iter()
+        .any(|words| words.starts_with(&forbidden)));
+}
+
+#[test]
+fn a_filter_does_not_put_its_words_on_a_forbidding_rule() {
+    // `echo` and friends only print what they are given, so their words are not a program.
+    for script in [
+        "echo aws ssm send-command --instance-ids i-1",
+        "printf '%s\\n' aws ssm send-command",
+        "cat aws ssm send-command",
+    ] {
+        assert!(!covers_forbidden_rule(script), "{script}");
+    }
+}
+
+#[test]
+fn what_a_forbidding_rule_cannot_check_is_named() {
+    let unnamed = |script: &str| forbidden_rule_checks(&shell(script)).unnamed;
+    assert_eq!(unnamed("eval \"$CMD\""), vec!["`eval`".to_string()]);
+    assert_eq!(
+        unnamed("bash -c \"$SCRIPT\""),
+        vec!["the script `bash -c` runs".to_string()]
+    );
+    // The program `timeout` runs sits behind a word only known at run time.
+    assert_eq!(
+        unnamed("timeout $T aws ssm send-command"),
+        vec!["what `timeout` runs".to_string()]
+    );
+    // A computed argument after a program that is already named leaves nothing unread.
+    assert!(unnamed("aws ssm send-command --instance-ids $ID").is_empty());
+    assert!(unnamed("find . -name '*.rs' -exec grep x {} \\;").is_empty());
+    assert!(unnamed("echo \"built at `date`\"").is_empty());
 }

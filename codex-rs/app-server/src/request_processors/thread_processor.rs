@@ -1588,10 +1588,14 @@ impl ThreadRequestProcessor {
                 range: None,
             })
             .collect::<Vec<_>>();
-        if let Ok(Some(err)) =
-            codex_core::check_execpolicy_for_warnings(&config.config_layer_stack).await
-        {
-            config_warnings.push(crate::exec_policy_config_warning(&err));
+        match codex_core::check_execpolicy_for_warnings(&config.config_layer_stack).await {
+            Ok(None) => {}
+            Ok(Some(err)) => config_warnings.push(crate::exec_policy_config_warning(&err)),
+            // A rules file that fails while asking to forbid a command leaves a rule
+            // nothing can check, so this thread does not start.
+            Err(err) => {
+                return Err(invalid_request(format!("failed to load rules: {err}")));
+            }
         }
         for notification in config_warnings {
             if !initial_config_warnings.contains(&notification) {

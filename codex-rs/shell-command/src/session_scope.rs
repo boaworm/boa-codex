@@ -319,52 +319,318 @@ pub fn session_tool_scopes(command: &[String]) -> Option<Vec<Vec<String>>> {
     Some(scopes)
 }
 
+/// What a `forbidden` rule must be matched against, and the parts of a command no rule can
+/// see.
+#[derive(Default)]
+pub struct ForbiddenChecks {
+    /// Word lists to check the rules against, in the order they appear in the command.
+    pub candidates: Vec<Vec<String>>,
+    /// What the command runs that its words do not name, named for the prompt. A
+    /// `forbidden` rule reaches these only by asking about them.
+    pub unnamed: Vec<String>,
+}
+
+/// Everything `command` may run that a `forbidden` rule covers, and what it runs that the
+/// words hide.
+///
+/// This widens what the rules are matched against and never narrows it: like the plain
+/// words from [`script_words`], it must never be used to decide that a command is allowed.
+pub fn forbidden_rule_checks(command: &[String]) -> ForbiddenChecks {
+    let mut scan = script_words(command, /*depth*/ 0);
+    let mut candidates = Vec::new();
+    for words in scan.words.into_iter().chain(scan.nested) {
+        // `exec aws ssm ...` runs `aws ssm ...`. The words after a first word that is not
+        // a plain filter can name a program, so they are also read on their own.
+        let first = words.first().map(String::as_str).unwrap_or_default();
+        let forms = if HARMLESS.contains(&program_name(first)) {
+            vec![words.clone()]
+        } else {
+            std::iter::once(words.clone())
+                .chain(program_suffixes(&words).map(<[String]>::to_vec))
+                .collect()
+        };
+        for form in forms {
+            add_candidate(&mut candidates, form.clone());
+            match without_options(&form) {
+                Some(variants) => {
+                    for variant in variants {
+                        add_candidate(&mut candidates, variant);
+                    }
+                }
+                None => scan
+                    .unnamed
+                    .push(format!("`{}` with too many options to check", form[0])),
+            }
+        }
+    }
+    ForbiddenChecks {
+        candidates,
+        unnamed: scan.unnamed,
+    }
+}
+
+fn add_candidate(candidates: &mut Vec<Vec<String>>, words: Vec<String>) {
+    if !words.is_empty() && !candidates.contains(&words) {
+        candidates.push(words);
+    }
+}
+
+/// The runs of words that could name a program on their own: what `exec`, `builtin`,
+/// `xargs`, `find -exec` or `env -i` was given, and what any other program was given
+/// after its own name.
+fn program_suffixes(words: &[String]) -> impl Iterator<Item = &[String]> {
+    words
+        .iter()
+        .enumerate()
+        .skip(1)
+        .filter(|(_, word)| looks_like_program(word))
+        .map(|(index, _)| &words[index..])
+}
+
+/// A word that could be the name of a program: not an option, not an assignment, and with
+/// nothing left in it that the shell would still expand.
+fn looks_like_program(word: &str) -> bool {
+    !word.is_empty()
+        && !word.starts_with('-')
+        && !word.contains('=')
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | '+' | ':'))
+}
+
+/// How many options whose value may or may not be the next word [`without_options`] tries
+/// both ways; past this the command is reported as one the rules cannot be checked against.
+const MAX_AMBIGUOUS_OPTIONS: usize = 6;
+
+/// The words with their options taken out, every way they can be read: `aws --profile dev
+/// ssm --region us-west-2 send-command` is `aws ssm send-command` to a rule. Whether a word
+/// after an option is that option's value (`--profile dev`) or the next word of the command
+/// (`--debug ssm`) cannot be told from the words, so each such option is tried both ways;
+/// reading only the first way, `aws --debug ssm send-command` became `aws send-command` and
+/// slipped past a rule on `aws ssm send-command`. `None` when there are too many such
+/// options to try them all.
+fn without_options(words: &[String]) -> Option<Vec<Vec<String>>> {
+    // Each option, and whether the word after it may be its value.
+    let mut options: Vec<(usize, bool)> = Vec::new();
+    let mut end_of_options = words.len();
+    for (index, word) in words.iter().enumerate() {
+        if word == "--" {
+            end_of_options = index;
+            break;
+        }
+        if word.starts_with('-') {
+            let may_take_value = !word.contains('=')
+                && words
+                    .get(index + 1)
+                    .is_some_and(|next| next != "--" && !next.starts_with('-'));
+            options.push((index, may_take_value));
+        }
+    }
+    let ambiguous: Vec<usize> = options
+        .iter()
+        .filter(|(_, may_take_value)| *may_take_value)
+        .map(|(index, _)| *index)
+        .collect();
+    if ambiguous.len() > MAX_AMBIGUOUS_OPTIONS {
+        return None;
+    }
+    let mut variants = Vec::new();
+    for choice in 0..(1usize << ambiguous.len()) {
+        let mut dropped = vec![false; words.len()];
+        dropped[end_of_options..].fill(false);
+        if end_of_options < words.len() {
+            dropped[end_of_options] = true;
+        }
+        for (index, _) in &options {
+            dropped[*index] = true;
+        }
+        for (bit, index) in ambiguous.iter().enumerate() {
+            if choice & (1 << bit) != 0 {
+                dropped[index + 1] = true;
+            }
+        }
+        let kept: Vec<String> = words
+            .iter()
+            .zip(&dropped)
+            .filter(|(_, dropped)| !**dropped)
+            .map(|(word, _)| word.clone())
+            .collect();
+        if !variants.contains(&kept) {
+            variants.push(kept);
+        }
+    }
+    Some(variants)
+}
+
+/// The commands a script runs, and the programs its words do not name.
+struct ScriptWords {
+    /// The commands as written, in the order they appear.
+    words: Vec<Vec<String>>,
+    /// What runs here that the words do not say: `eval`, a program named by a variable,
+    /// the script a shell is handed by `-c` at run time.
+    unnamed: Vec<String>,
+    /// Commands read out of a script handed to `-c`, which follow the words naming them.
+    nested: Vec<Vec<String>>,
+}
+
+/// How far [`forbidden_rule_checks`] reads into a script another script hands to `-c`.
+const MAX_NESTED_SHELLS: usize = 3;
+
+/// What an unreadable script is called in a prompt.
+const UNREADABLE_SCRIPT: &str = "the script";
+
+/// Interpreters that run the script given to `-c`.
+const SHELL_INTERPRETERS: &[&str] = &["sh", "bash", "zsh", "ksh", "dash"];
+
 /// Every command `command` runs, as far as its words are written out: the program and the
 /// arguments up to the first computed one, with leading `NAME=value` words left off, and
 /// both `timeout 90 aws ssm ...` and the `aws ssm ...` it runs. Also inside pipes, loops
-/// and substitutions.
+/// and substitutions, plus what the script runs that its words do not name.
 ///
-/// This is for rules that forbid a command. It reads what it can and skips the rest: it
+/// This is for rules that forbid a command. It reads what it can and reports the rest: it
 /// must never be used to decide that a command is allowed.
-pub fn commands_in_script(command: &[String]) -> Vec<Vec<String>> {
+fn script_words(command: &[String], depth: usize) -> ScriptWords {
     let Some((_, script)) = extract_bash_command(command) else {
-        return vec![command.to_vec()];
+        return ScriptWords {
+            words: vec![command.to_vec()],
+            unnamed: Vec::new(),
+            nested: Vec::new(),
+        };
     };
+    script_words_in(script, depth)
+}
+
+fn script_words_in(script: &str, depth: usize) -> ScriptWords {
     let Some(tree) = try_parse_shell(script) else {
-        return Vec::new();
+        return ScriptWords {
+            words: Vec::new(),
+            unnamed: vec![UNREADABLE_SCRIPT.to_string()],
+            nested: Vec::new(),
+        };
     };
-    let mut commands = Vec::new();
+    let mut found: Vec<(usize, Vec<String>)> = Vec::new();
+    let mut unnamed: Vec<String> = Vec::new();
+    let mut nested: Vec<Vec<String>> = Vec::new();
     let mut stack = vec![tree.root_node()];
     while let Some(node) = stack.pop() {
-        if node.kind() == "command"
-            && let Some(invocation) = invocation(node, script)
-        {
-            let words = |invocation: &Invocation| -> Vec<String> {
-                std::iter::once(invocation.name.clone())
-                    .chain(invocation.args.iter().map_while(Clone::clone))
-                    .collect()
-            };
-            let unwrapped = invocation.unwrapped();
-            // `aws --profile dev ssm send-command` is `aws ssm send-command` to a rule.
-            for form in [unwrapped.as_ref(), Some(&invocation)].into_iter().flatten() {
-                if let Some((plain, account)) = form.account()
-                    && !account.is_empty()
-                {
-                    commands.push((node.start_byte(), words(&plain)));
+        if node.kind() == "command" {
+            match invocation(node, script) {
+                Some(invocation) => {
+                    let words = |invocation: &Invocation| -> Vec<String> {
+                        std::iter::once(invocation.name.clone())
+                            .chain(invocation.args.iter().map_while(Clone::clone))
+                            .collect()
+                    };
+                    let unwrapped = invocation.unwrapped();
+                    // `aws --profile dev ssm send-command` is `aws ssm send-command` to a rule.
+                    for form in [unwrapped.as_ref(), Some(&invocation)].into_iter().flatten() {
+                        if let Some((plain, account)) = form.account()
+                            && !account.is_empty()
+                        {
+                            found.push((node.start_byte(), words(&plain)));
+                        }
+                    }
+                    if let Some(unwrapped) = &unwrapped {
+                        found.push((node.start_byte(), words(unwrapped)));
+                    }
+                    found.push((node.start_byte(), words(&invocation)));
+                    unnamed.extend(unnamed_uses(&invocation, depth, &mut nested));
                 }
+                // The words do not give the program, so what runs is whatever the shell
+                // makes of them: `$TOOL`, a quoting that still holds an expansion.
+                None => unnamed.extend(program_as_written(node, script)),
             }
-            if let Some(unwrapped) = &unwrapped {
-                commands.push((node.start_byte(), words(unwrapped)));
-            }
-            commands.push((node.start_byte(), words(&invocation)));
         }
         let mut cursor = node.walk();
         for child in node.named_children(&mut cursor) {
             stack.push(child);
         }
     }
-    commands.sort_by_key(|(start, _)| *start);
-    commands.into_iter().map(|(_, words)| words).collect()
+    found.sort_by_key(|(start, _)| *start);
+    ScriptWords {
+        words: found.into_iter().map(|(_, words)| words).collect(),
+        unnamed,
+        nested,
+    }
+}
+
+/// What `invocation` runs that its own words do not say. Anything it can read is pushed
+/// onto `nested` instead.
+fn unnamed_uses(
+    invocation: &Invocation,
+    depth: usize,
+    nested: &mut Vec<Vec<String>>,
+) -> Vec<String> {
+    let program = program_name(&invocation.name);
+    if program == "eval" {
+        return vec!["`eval`".to_string()];
+    }
+    if SHELL_INTERPRETERS.contains(&program)
+        && let Some(flag) = invocation
+            .args
+            .iter()
+            .position(|arg| matches!(arg.as_deref(), Some("-c" | "-lc" | "-ic" | "-sc")))
+        && let script = invocation.args.get(flag + 1).and_then(Option::as_deref)
+    {
+        return match script {
+            Some(script) if depth < MAX_NESTED_SHELLS => {
+                let mut read = script_words_in(script, depth + 1);
+                nested.append(&mut read.words);
+                nested.append(&mut read.nested);
+                read.unnamed
+            }
+            Some(_) => vec![format!("what `{program}` runs in a nested shell")],
+            // `bash -c "$X"`: the script is only known when it runs.
+            None => vec![format!("the script `{program} -c` runs")],
+        };
+    }
+    if runs_words_after_it(program) && words_are_hidden(&invocation.args) {
+        return vec![format!("what `{program}` runs")];
+    }
+    Vec::new()
+}
+
+/// Programs that run a program out of their own words, so those words can name anything a
+/// rule forbids.
+fn runs_words_after_it(program: &str) -> bool {
+    WRAPPERS.contains(&program)
+        || matches!(
+            program,
+            "exec" | "builtin" | "xargs" | "find" | "eval"
+        ) || SHELL_INTERPRETERS.contains(&program)
+}
+
+/// True when a computed argument hides the literal words after it: `timeout $T aws ssm ...`
+/// runs `aws ssm ...`, and the words only reach as far as `timeout`.
+fn words_are_hidden(args: &[Option<String>]) -> bool {
+    args.iter()
+        .skip_while(|arg| arg.is_some())
+        .skip_while(|arg| arg.is_none())
+        .any(|arg| arg.as_deref().is_some_and(looks_like_program))
+}
+
+/// The name of a program without its directory: `/bin/bash` is `bash` to a rule.
+fn program_name(program: &str) -> &str {
+    std::path::Path::new(program)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(program)
+}
+
+/// A command's program as it is written, to name it when the words do not say what it runs.
+/// `None` for a command with no program in it at all, which is a hole in the parse rather
+/// than a program that cannot be read.
+fn program_as_written(command: Node<'_>, script: &str) -> Option<String> {
+    let mut cursor = command.walk();
+    let written = command
+        .named_children(&mut cursor)
+        .find(|child| child.kind() == "command_name")
+        .and_then(|name| name.utf8_text(script.as_bytes()).ok())?;
+    let written = match written.char_indices().nth(32) {
+        Some((index, _)) => written[..index].to_string(),
+        None => written.to_string(),
+    };
+    Some(format!("`{written}`"))
 }
 
 /// How a prompt names the tools: `aws ssm, python3`. Programs are shown without their
@@ -913,9 +1179,11 @@ fn invocation(command: Node<'_>, script: &str) -> Option<Invocation> {
             "file_redirect" | "heredoc_redirect" | "herestring_redirect" => {}
             // A path under the home directory counts as written out, as for the program.
             _ if name.is_some() => args.push(
-                parse_literal_shell_word(child, script).or_else(|| {
-                    program_word(child, script).filter(|word| word.starts_with("~/"))
-                }),
+                parse_literal_shell_word(child, script)
+                    .or_else(|| quote_removed_word(child, script))
+                    .or_else(|| {
+                        program_word(child, script).filter(|word| word.starts_with("~/"))
+                    }),
             ),
             _ => return None,
         }
@@ -940,9 +1208,53 @@ fn program_word(node: Node<'_>, script: &str) -> Option<String> {
                 Some(rest) => !rest.contains('~'),
                 None => !word.contains('~'),
             };
-        return (plain && !word.is_empty()).then(|| word.to_string());
+        if plain && !word.is_empty() {
+            return Some(word.to_string());
+        }
+        return quote_removed_word(node, script);
     }
-    parse_literal_shell_word(node, script).filter(|word| !word.is_empty())
+    parse_literal_shell_word(node, script)
+        .or_else(|| quote_removed_word(node, script))
+        .filter(|word| !word.is_empty())
+}
+
+/// A word the shell runs exactly as written once its quotes and backslashes are gone:
+/// `a\ws` is `aws`, and `$'aws'` is `aws`. What the shell would still expand is not a word
+/// yet, and stays something the words do not name.
+fn quote_removed_word(node: Node<'_>, script: &str) -> Option<String> {
+    let text = node.utf8_text(script.as_bytes()).ok()?;
+    match node.kind() {
+        "word" => {
+            let mut cursor = node.walk();
+            let escaped = node.named_children(&mut cursor).next().is_none()
+                && !text.starts_with('=')
+                && text.contains('\\')
+                && !text.contains(['$', '`', '{', '}', '*', '?', '[', ']', '#', '^', '~', '!']);
+            escaped
+                .then(|| unescape(text))
+                .filter(|word| !word.is_empty())
+        }
+        // `$'text'` with nothing left to escape is the text itself.
+        "string" | "ansi_c_string" => {
+            let inner = text.strip_prefix("$'")?.strip_suffix('\'')?;
+            (!inner.is_empty() && !inner.contains('\\')).then(|| inner.to_string())
+        }
+        _ => None,
+    }
+}
+
+/// The shell's quote removal: a backslash makes the next character ordinary.
+fn unescape(word: &str) -> String {
+    let mut kept = String::with_capacity(word.len());
+    let mut chars = word.chars();
+    while let Some(character) = chars.next() {
+        if character == '\\' {
+            kept.extend(chars.next());
+        } else {
+            kept.push(character);
+        }
+    }
+    kept
 }
 
 /// A redirect to a file or descriptor that is written out in the script. Bash opens a

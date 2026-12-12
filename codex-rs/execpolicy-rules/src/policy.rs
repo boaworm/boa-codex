@@ -119,6 +119,16 @@ impl Policy {
     }
 
     pub fn get_allowed_prefixes(&self) -> Vec<Vec<String>> {
+        self.prefixes_with_decision(Decision::Allow)
+    }
+
+    /// The prefixes the rules forbid, for naming them in a prompt about a command the
+    /// rules could not be checked against.
+    pub fn get_forbidden_prefixes(&self) -> Vec<Vec<String>> {
+        self.prefixes_with_decision(Decision::Forbidden)
+    }
+
+    fn prefixes_with_decision(&self, decision: Decision) -> Vec<Vec<String>> {
         let mut prefixes = Vec::new();
 
         for (_program, rules) in self.rules_by_program.iter_all() {
@@ -126,7 +136,7 @@ impl Policy {
                 let Some(prefix_rule) = rule.as_any().downcast_ref::<PrefixRule>() else {
                     continue;
                 };
-                if prefix_rule.decision != Decision::Allow {
+                if prefix_rule.decision != decision {
                     continue;
                 }
 

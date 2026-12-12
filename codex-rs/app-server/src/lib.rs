@@ -81,6 +81,10 @@ use tracing_subscriber::registry::Registry;
 use tracing_subscriber::util::SubscriberInitExt;
 
 const SQLITE_RECOVERY_CONFIG_WARNING_SUMMARY: &str = "Codex rebuilt its local database";
+/// One rules file failed to parse and was dropped. The rules from the other files are in
+/// force, which is what the summary says: a broken file used to take all of them with it.
+pub(crate) const EXEC_POLICY_PARSE_WARNING_SUMMARY: &str =
+    "Error parsing a rules file; that file was not applied.";
 
 fn is_unsupported_untrusted_approval_policy_error(err: &std::io::Error) -> bool {
     err.get_ref().is_some_and(
@@ -348,7 +352,7 @@ fn exec_policy_warning_location(err: &ExecPolicyError) -> (Option<String>, Optio
 fn exec_policy_config_warning(err: &ExecPolicyError) -> ConfigWarningNotification {
     let (path, range) = exec_policy_warning_location(err);
     ConfigWarningNotification {
-        summary: "Error parsing rules; custom rules not applied.".to_string(),
+        summary: EXEC_POLICY_PARSE_WARNING_SUMMARY.to_string(),
         details: Some(err.to_string()),
         path,
         range,
@@ -663,8 +667,14 @@ pub async fn run_main_with_transport_options(
         });
     }
 
-    if let Ok(Some(err)) = check_execpolicy_for_warnings(&config.config_layer_stack).await {
-        config_warnings.push(exec_policy_config_warning(&err));
+    match check_execpolicy_for_warnings(&config.config_layer_stack).await {
+        Ok(None) => {}
+        Ok(Some(err)) => config_warnings.push(exec_policy_config_warning(&err)),
+        // A rules file that fails while asking to forbid a command leaves a rule nothing
+        // can check, so the server does not start.
+        Err(err) => {
+            return Err(std::io::Error::other(format!("failed to load rules: {err}")));
+        }
     }
 
     if let Some(warning) = project_config_warning(&config) {

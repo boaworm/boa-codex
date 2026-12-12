@@ -435,14 +435,25 @@ impl InProcessClientHandle {
 /// initialization shuts down the runtime and returns an `InvalidData` error.
 /// Transport failures while processing `initialized` also shut down the runtime.
 pub async fn start(mut args: InProcessStartArgs) -> IoResult<InProcessClientHandle> {
-    if let Ok(Some(err)) = check_execpolicy_for_warnings(&args.config.config_layer_stack).await {
-        let (path, range) = crate::exec_policy_warning_location(&err);
-        args.config_warnings.push(ConfigWarningNotification {
-            summary: "Error parsing rules; custom rules not applied.".to_string(),
-            details: Some(err.to_string()),
-            path,
-            range,
-        });
+    match check_execpolicy_for_warnings(&args.config.config_layer_stack).await {
+        Ok(None) => {}
+        Ok(Some(err)) => {
+            let (path, range) = crate::exec_policy_warning_location(&err);
+            args.config_warnings.push(ConfigWarningNotification {
+                summary: crate::EXEC_POLICY_PARSE_WARNING_SUMMARY.to_string(),
+                details: Some(err.to_string()),
+                path,
+                range,
+            });
+        }
+        // A rules file that fails while asking to forbid a command leaves a rule nothing
+        // can check, so no session starts on top of it.
+        Err(err) => {
+            return Err(IoError::new(
+                ErrorKind::InvalidData,
+                format!("failed to load rules: {err}"),
+            ));
+        }
     }
     let initialize = args.initialize.clone();
     // Keep embedded startup state off callers' stacks, which are smaller on Windows.

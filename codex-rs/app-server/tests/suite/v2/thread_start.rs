@@ -54,7 +54,8 @@ use tokio::time::timeout;
 
 const DEFAULT_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const INVALID_REQUEST_ERROR_CODE: i64 = -32600;
-const EXEC_POLICY_PARSE_WARNING_SUMMARY: &str = "Error parsing rules; custom rules not applied.";
+const EXEC_POLICY_PARSE_WARNING_SUMMARY: &str =
+    "Error parsing a rules file; that file was not applied.";
 
 fn is_exec_policy_config_warning(notification: &JSONRPCNotification) -> bool {
     notification.method == "configWarning"
@@ -116,7 +117,7 @@ async fn thread_start_warns_for_exec_policy_parse_failure_after_initialize() -> 
     assert_eq!(
         (summary, range),
         (
-            "Error parsing rules; custom rules not applied.".to_string(),
+            "Error parsing a rules file; that file was not applied.".to_string(),
             Some(TextRange {
                 start: TextPosition {
                     line: 1,

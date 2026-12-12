@@ -425,14 +425,14 @@ impl ExecPolicyManager {
         // `timeout 90 ...`). Every command the script runs is checked against the rules
         // again, for forbidding only: nothing is ever allowed this way.
         let in_script = if evaluation.decision == Decision::Forbidden {
-            Vec::new()
+            Default::default()
         } else {
-            codex_shell_command::session_scope::commands_in_script(command)
+            codex_shell_command::session_scope::forbidden_rule_checks(command)
         };
         // An empty script has no commands, and the check needs at least one.
-        if !in_script.is_empty() {
+        if !in_script.candidates.is_empty() {
             let forbidden = exec_policy.check_multiple_with_options(
-                in_script.iter(),
+                in_script.candidates.iter(),
                 &|_: &[String]| Decision::Allow,
                 &match_options,
             );
@@ -441,6 +441,17 @@ impl ExecPolicyManager {
                     reason: derive_forbidden_reason(command, &forbidden, None),
                 };
             }
+        }
+        // What the words of the command do not say (`eval`, `bash -c "$x"`, a wrapper that
+        // is handed its program at run time) cannot be checked against a forbidding rule,
+        // so a command that would otherwise run is asked about with that rule named.
+        if let Some(reason) = unchecked_forbidden_rule_reason(
+            exec_policy.as_ref(),
+            command,
+            &in_script.unnamed,
+            evaluation.decision,
+        ) {
+            return ExecApprovalRequirement::NeedsHumanApproval { reason: Some(reason) };
         }
 
         match evaluation.decision {
@@ -752,21 +763,27 @@ pub fn format_exec_policy_error_with_source(error: &ExecPolicyError) -> String {
     }
 }
 
+/// The rules for a session, and the one warning they came with.
+///
+/// A rules file that fails to parse is dropped and reported by name: the rules from the
+/// other files stay in force, so a broken file cannot quietly remove the `forbidden` rule
+/// another file asked for. A file that fails *while asking to forbid* something is fatal,
+/// because the rule behind it cannot be checked and running on would answer a prompt the
+/// user wrote with silence.
 pub(crate) async fn load_exec_policy_with_warning(
     config_stack: &ConfigLayerStack,
 ) -> Result<(Policy, Option<ExecPolicyError>), ExecPolicyError> {
-    match load_exec_policy(config_stack).await {
-        Ok(policy) => Ok((policy, None)),
-        Err(err @ ExecPolicyError::ParsePolicy { .. }) => {
-            let policy = config_stack
-                .requirements()
-                .exec_policy
-                .as_deref()
-                .map_or_else(Policy::empty, |policy| policy.as_ref().clone());
-            Ok((policy, Some(err)))
+    let (policy, failures) = load_exec_policy_files(config_stack).await?;
+    let mut warning: Option<ExecPolicyError> = None;
+    for failure in failures {
+        if failure.names_forbidden {
+            return Err(failure.error);
         }
-        Err(err) => Err(err),
+        if warning.is_none() {
+            warning = Some(failure.error);
+        }
     }
+    Ok((policy, warning))
 }
 
 async fn policy_files(stack: &ConfigLayerStack) -> Result<Vec<PathBuf>, ExecPolicyError> {
@@ -795,7 +812,27 @@ async fn policy_files(stack: &ConfigLayerStack) -> Result<Vec<PathBuf>, ExecPoli
     Ok(policy_paths)
 }
 
-pub async fn load_exec_policy(config_stack: &ConfigLayerStack) -> Result<Policy, ExecPolicyError> {
+/// One `*.rules` file that could not be read as rules.
+struct RulesFileFailure {
+    error: ExecPolicyError,
+    /// True when the file asks to forbid something. The rule behind that cannot be
+    /// checked while the file is unreadable, which is not something to start a session on.
+    names_forbidden: bool,
+}
+
+/// True when the text of a rules file asks to forbid a command. A file that did not parse
+/// cannot answer the question, so this is a plain word search over what it says.
+fn text_names_forbidden_rule(contents: &str) -> bool {
+    contents
+        .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
+        .any(|word| word == "forbidden")
+}
+
+/// Read the rules file by file. A file that fails to parse is dropped and reported by
+/// name; the rules from every other file stay in force.
+async fn load_exec_policy_files(
+    config_stack: &ConfigLayerStack,
+) -> Result<(Policy, Vec<RulesFileFailure>), ExecPolicyError> {
     let policy_paths = policy_files(config_stack).await?;
     tracing::trace!(
         policy_paths = ?policy_paths,
@@ -803,6 +840,7 @@ pub async fn load_exec_policy(config_stack: &ConfigLayerStack) -> Result<Policy,
     );
 
     let mut parser = PolicyParser::new();
+    let mut failures = Vec::new();
     for policy_path in &policy_paths {
         let contents =
             fs::read_to_string(policy_path)
@@ -812,23 +850,46 @@ pub async fn load_exec_policy(config_stack: &ConfigLayerStack) -> Result<Policy,
                     source,
                 })?;
         let identifier = policy_path.to_string_lossy().to_string();
-        parser
-            .parse(&identifier, &contents)
-            .map_err(|source| ExecPolicyError::ParsePolicy {
-                path: identifier,
-                source,
-            })?;
+        if let Err(source) = parser.parse(&identifier, &contents) {
+            tracing::warn!(
+                path = %identifier,
+                "rules file did not parse; its rules are not applied"
+            );
+            failures.push(RulesFileFailure {
+                error: ExecPolicyError::ParsePolicy {
+                    path: identifier,
+                    source,
+                },
+                names_forbidden: text_names_forbidden_rule(&contents),
+            });
+        }
     }
 
     let policy = parser.build();
-    tracing::debug!("loaded rules from {} files", policy_paths.len());
+    tracing::debug!(
+        "loaded rules from {} of {} files",
+        policy_paths.len() - failures.len(),
+        policy_paths.len()
+    );
     tracing::trace!(rules = ?policy, "exec policy rules loaded");
 
     let Some(requirements_policy) = config_stack.requirements().exec_policy.as_deref() else {
-        return Ok(policy);
+        return Ok((policy, failures));
     };
 
-    Ok(policy.merge_overlay(requirements_policy.as_ref()))
+    Ok((
+        policy.merge_overlay(requirements_policy.as_ref()),
+        failures,
+    ))
+}
+
+/// The rules as written, or the first file that could not be read as rules.
+pub async fn load_exec_policy(config_stack: &ConfigLayerStack) -> Result<Policy, ExecPolicyError> {
+    let (policy, failures) = load_exec_policy_files(config_stack).await?;
+    match failures.into_iter().next() {
+        Some(failure) => Err(failure.error),
+        None => Ok(policy),
+    }
 }
 
 fn dangerous_command_match_for_origin(
@@ -1247,6 +1308,37 @@ fn derive_forbidden_reason(
             }
         }
     }
+}
+
+/// The prompt for a command that may run something the rules forbid and cannot be checked
+/// against them, or `None` when there is nothing to ask about.
+///
+/// `unnamed` names the parts of the command the words do not give: `eval`, a script handed
+/// to `bash -c` at run time, a wrapper whose program arrives with it. A command the rules
+/// already refuse, or already ask about, is not reached here.
+fn unchecked_forbidden_rule_reason(
+    exec_policy: &Policy,
+    command_args: &[String],
+    unnamed: &[String],
+    decision: Decision,
+) -> Option<String> {
+    if decision != Decision::Allow || unnamed.is_empty() {
+        return None;
+    }
+    let forbidden = exec_policy.get_forbidden_prefixes();
+    if forbidden.is_empty() {
+        return None;
+    }
+    let command = render_shlex_command(command_args);
+    let rules = forbidden
+        .iter()
+        .map(|prefix| format!("`{}`", render_shlex_command(prefix)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let unnamed = unnamed.join(", ");
+    Some(format!(
+        "`{command}` runs {unnamed}, which cannot be checked against the rules; the rules forbid {rules}."
+    ))
 }
 
 fn derive_rejected_prompt_reason(

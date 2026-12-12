@@ -52,7 +52,23 @@ impl PolicyParser {
 
     /// Parses a policy, tagging parser errors with `policy_identifier` so failures include the
     /// identifier alongside line numbers.
+    ///
+    /// A file that fails adds nothing: on error the parser keeps exactly the rules it had
+    /// before, so a broken file cannot leave the rules it reached half applied.
     pub fn parse(
+        &mut self,
+        policy_identifier: &str,
+        policy_file_contents: &str,
+    ) -> crate::Result<()> {
+        let before = self.builder.borrow().clone();
+        let parsed = self.parse_into(policy_identifier, policy_file_contents);
+        if parsed.is_err() {
+            *self.builder.borrow_mut() = before;
+        }
+        parsed
+    }
+
+    fn parse_into(
         &mut self,
         policy_identifier: &str,
         policy_file_contents: &str,
@@ -85,7 +101,7 @@ impl PolicyParser {
     }
 }
 
-#[derive(Debug, ProvidesStaticType)]
+#[derive(Clone, Debug, ProvidesStaticType)]
 struct PolicyBuilder {
     rules_by_program: MultiMap<String, RuleRef>,
     network_rules: Vec<NetworkRule>,
@@ -162,7 +178,7 @@ impl PolicyBuilder {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct PendingExampleValidation {
     rules: Vec<RuleRef>,
     matches: Vec<Vec<String>>,
