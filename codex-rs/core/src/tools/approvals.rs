@@ -32,6 +32,7 @@ use codex_protocol::approvals::ExecApprovalKind;
 use codex_protocol::approvals::ExecPolicyAmendment;
 use codex_protocol::approvals::NetworkApprovalContext;
 use codex_protocol::approvals::NetworkApprovalProtocol;
+use codex_protocol::approvals::PermissionOrigin;
 use codex_protocol::config_types::ApprovalsReviewer;
 use codex_protocol::error::CodexErr;
 use codex_protocol::mcp_approval_meta::McpApprovalCancellationReason;
@@ -176,6 +177,59 @@ fn wants_network(permissions: Option<&AdditionalPermissionProfile>) -> bool {
             .as_ref()
             .is_some_and(|network| network.enabled == Some(true))
     })
+}
+
+/// boa-codex: an exec-policy `allow` rule says which commands may run; it says nothing about
+/// the permissions the model asked for on this call, and `Skip` used to mean "no prompt", so
+/// a rule for `["aws"]` let `aws --profile prod s3 cp …` out with network access and an
+/// extra read path without ever asking. While commands are confined to the launch directory
+/// a `Skip` that carries network access or a path nothing has granted yet is treated like
+/// the prompt the command would get without the rule: it becomes `NeedsApproval`, and where
+/// the approval policy cannot ask, the command is refused instead of running with permissions
+/// no rule gave it. `origins` is what the prompt would show for the same request; with no
+/// origins nothing can be told to be allowed already, so every requested path is new.
+///
+/// A permission the session already has (`Session`, or one the profile allows anyway) is not
+/// asked about twice: the network of a tool the user approved with network access keeps it.
+pub(crate) fn allow_rule_covers_requested_permissions(
+    confinement_active: bool,
+    approval_policy: AskForApproval,
+    requirement: ExecApprovalRequirement,
+    permissions: Option<&AdditionalPermissionProfile>,
+    origins: Option<&codex_protocol::approvals::PermissionOrigins>,
+) -> ExecApprovalRequirement {
+    if !confinement_active || !matches!(requirement, ExecApprovalRequirement::Skip { .. }) {
+        return requirement;
+    }
+    let network_is_new = origins.is_none_or(|origins| {
+        origins
+            .network
+            .is_none_or(|origin| origin == PermissionOrigin::New)
+    });
+    let network = wants_network(permissions) && network_is_new;
+    let new_paths = asks_for_new_paths(permissions, origins);
+    if !network && !new_paths {
+        return requirement;
+    }
+    let mut wants = Vec::new();
+    if network {
+        wants.push("network access");
+    }
+    if new_paths {
+        wants.push("a path that is not opened up yet");
+    }
+    let wants = wants.join(" and ");
+    match prompt_is_rejected_by_policy(approval_policy, /*prompt_is_rule*/ false) {
+        Some(reason) => ExecApprovalRequirement::Forbidden {
+            reason: format!("{reason}, and this command also asks for {wants}"),
+        },
+        None => ExecApprovalRequirement::NeedsApproval {
+            reason: Some(format!(
+                "Asked because an allow rule covers the command but not {wants}."
+            )),
+            proposed_execpolicy_amendment: None,
+        },
+    }
 }
 
 impl ApprovalContext {

@@ -138,6 +138,7 @@ use codex_models_manager::model_presets::HIDE_GPT5_1_MIGRATION_PROMPT_CONFIG;
 use codex_otel::SessionTelemetry;
 use codex_otel::TelemetryAuthMode;
 use codex_protocol::ThreadId;
+use codex_protocol::cwd_confinement;
 use codex_protocol::models::ActivePermissionProfile;
 use codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_WORKSPACE;
 use codex_protocol::models::PermissionProfile;
@@ -408,7 +409,11 @@ fn default_exec_approval_decisions(
     }
 
     let mut decisions = vec![CommandExecutionApprovalDecision::Accept];
-    if let Some(execpolicy_amendment) = proposed_execpolicy_amendment {
+    // boa-codex: a confined session is never offered the answer that writes a permanent
+    // execpolicy rule; see `codex_protocol::cwd_confinement`.
+    if let Some(execpolicy_amendment) =
+        proposed_execpolicy_amendment.filter(|_| cwd_confinement::active().is_none())
+    {
         decisions.push(
             CommandExecutionApprovalDecision::AcceptWithExecpolicyAmendment {
                 execpolicy_amendment: execpolicy_amendment.clone(),

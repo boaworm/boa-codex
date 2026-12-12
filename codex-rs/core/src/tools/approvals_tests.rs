@@ -1203,3 +1203,172 @@ fn a_harmless_command_never_takes_the_network_on_an_earlier_answer() {
         )
     ));
 }
+
+fn allow_rule_skip() -> ExecApprovalRequirement {
+    ExecApprovalRequirement::Skip {
+        bypass_sandbox: false,
+        proposed_execpolicy_amendment: None,
+    }
+}
+
+fn read_only_path(path: &str) -> Option<AdditionalPermissionProfile> {
+    let path = AbsolutePathBuf::try_from(std::path::PathBuf::from(path)).expect("absolute path");
+    Some(AdditionalPermissionProfile {
+        network: None,
+        file_system: Some(
+            codex_protocol::models::FileSystemPermissions::from_read_write_roots(
+                Some(vec![path]),
+                /*write*/ None,
+            ),
+        ),
+        ..Default::default()
+    })
+}
+
+/// The prompt the reported case must get: an allow rule for `["aws"]` says the command may
+/// run, it does not hand out the network the model asked for on this call.
+#[test]
+fn an_allow_rule_does_not_grant_network_access() {
+    let requirement = allow_rule_covers_requested_permissions(
+        /*confinement_active*/ true,
+        AskForApproval::OnRequest,
+        allow_rule_skip(),
+        exec_key_network(/*network*/ true).as_ref(),
+        /*origins*/ None,
+    );
+
+    match requirement {
+        ExecApprovalRequirement::NeedsApproval {
+            reason,
+            proposed_execpolicy_amendment,
+        } => {
+            assert!(
+                reason
+                    .as_deref()
+                    .is_some_and(|reason| reason.contains("network access")),
+                "the prompt must say what is new: {reason:?}"
+            );
+            assert!(proposed_execpolicy_amendment.is_none());
+        }
+        other => panic!("expected a prompt, got {other:?}"),
+    }
+}
+
+/// Same for a path: a rule is not a folder grant.
+#[test]
+fn an_allow_rule_does_not_grant_a_path_that_is_not_opened_up() {
+    use codex_protocol::approvals::FileSystemPermissionOrigin;
+    use codex_protocol::approvals::PermissionOrigin;
+    use codex_protocol::approvals::PermissionOrigins;
+
+    let path = "/home/me/.aws";
+    let permissions = read_only_path(path);
+    let origins = PermissionOrigins {
+        network: None,
+        file_system: vec![FileSystemPermissionOrigin {
+            path: codex_utils_path_uri::LegacyAppPathString::from_abs_path(
+                &AbsolutePathBuf::try_from(std::path::PathBuf::from(path)).expect("absolute path"),
+            ),
+            write: false,
+            origin: PermissionOrigin::New,
+        }],
+    };
+
+    let requirement = allow_rule_covers_requested_permissions(
+        /*confinement_active*/ true,
+        AskForApproval::OnRequest,
+        allow_rule_skip(),
+        permissions.as_ref(),
+        Some(&origins),
+    );
+
+    assert!(matches!(
+        requirement,
+        ExecApprovalRequirement::NeedsApproval {
+            reason: Some(_),
+            proposed_execpolicy_amendment: None
+        }
+    ));
+}
+
+/// What a rule still does cover: a permission the session already has is not asked about
+/// twice, and outside the confinement the answer for an allow rule is unchanged.
+#[test]
+fn an_allow_rule_still_skips_what_needs_nothing_new() {
+    use codex_protocol::approvals::PermissionOrigin;
+    use codex_protocol::approvals::PermissionOrigins;
+
+    let network = exec_key_network(/*network*/ true);
+    let approved_network = PermissionOrigins {
+        network: Some(PermissionOrigin::Session),
+        file_system: Vec::new(),
+    };
+    for (permissions, origins, confinement_active, what) in [
+        (
+            network.as_ref(),
+            Some(&approved_network),
+            /*confinement_active*/ true,
+            "network the session already approved for this tool",
+        ),
+        (
+            /*permissions*/ None,
+            /*origins*/ None,
+            /*confinement_active*/ true,
+            "no permission asked for",
+        ),
+        (
+            network.as_ref(),
+            /*origins*/ None,
+            /*confinement_active*/ false,
+            "the confinement is lifted, so upstream rules apply",
+        ),
+    ] {
+        let requirement = allow_rule_covers_requested_permissions(
+            confinement_active,
+            AskForApproval::OnRequest,
+            allow_rule_skip(),
+            permissions,
+            origins,
+        );
+        assert!(
+            matches!(requirement, ExecApprovalRequirement::Skip { .. }),
+            "expected to keep skipping for {what}"
+        );
+    }
+
+    // A requirement that is not a Skip is left alone.
+    let requirement = allow_rule_covers_requested_permissions(
+        /*confinement_active*/ true,
+        AskForApproval::OnRequest,
+        ExecApprovalRequirement::NeedsApproval {
+            reason: None,
+            proposed_execpolicy_amendment: None,
+        },
+        network.as_ref(),
+        /*origins*/ None,
+    );
+    assert!(matches!(
+        requirement,
+        ExecApprovalRequirement::NeedsApproval { .. }
+    ));
+}
+
+/// `codex exec` and `-a never` cannot answer: the command is refused with the permissions it
+/// wanted, rather than run with them.
+#[test]
+fn an_allow_rule_with_permissions_no_one_is_asked_about_is_refused() {
+    let requirement = allow_rule_covers_requested_permissions(
+        /*confinement_active*/ true,
+        AskForApproval::Never,
+        allow_rule_skip(),
+        exec_key_network(/*network*/ true).as_ref(),
+        /*origins*/ None,
+    );
+
+    match requirement {
+        ExecApprovalRequirement::Forbidden { reason } => {
+            assert!(reason.contains("network access"), "said: {reason}");
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}

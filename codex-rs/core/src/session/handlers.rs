@@ -25,6 +25,7 @@ use crate::tasks::execute_user_shell_command;
 use crate::thread_manager::AgentTreeShutdownFailure;
 use crate::thread_manager::thread_store_error_kind;
 use codex_protocol::approvals::ExecApprovalKind;
+use codex_protocol::cwd_confinement;
 use codex_protocol::error::CodexErr;
 use codex_protocol::protocol::CodexErrorInfo;
 use codex_protocol::protocol::ErrorEvent;
@@ -173,7 +174,7 @@ impl Session {
         else {
             return;
         };
-        let decision = pending.validate(decision);
+        let mut decision = pending.validate(decision);
         if decision == ReviewDecision::Abort {
             let turn_id = if pending.kind == ExecApprovalKind::HumanCommand {
                 Some(&pending.turn_id)
@@ -190,18 +191,37 @@ impl Session {
             }
         } else if let ReviewDecision::ApprovedExecpolicyAmendment {
             proposed_execpolicy_amendment,
-        } = &decision
-            && let Err(err) = self
-                .persist_execpolicy_amendment(proposed_execpolicy_amendment)
-                .await
+        } = decision.clone()
         {
-            let message = format!("Failed to apply execpolicy amendment: {err}");
-            tracing::warn!("{message}");
-            self.send_event_raw(Event {
-                id: turn_id.unwrap_or(approval_id),
-                msg: EventMsg::Warning(WarningEvent { message }),
-            })
-            .await;
+            // boa-codex: an execpolicy amendment is written to `default.rules` and keeps
+            // working after `/clear`, a new session and a restart. While commands are
+            // confined to the launch directory nothing is written there (see
+            // `crate::exec_policy::reusable_amendments_allowed`), so the core does not accept
+            // the answer even when a client sends it: it becomes a yes for this command only,
+            // and the user is told, because the option promised more than the command.
+            let warning = if cwd_confinement::active().is_some() {
+                decision = ReviewDecision::Approved;
+                Some(
+                    "Nothing was added to the exec policy rules: while commands are confined \
+                     to the launch directory an approval is remembered for this session only, \
+                     so this command is approved once. Use a session option to stop being \
+                     asked about the tool."
+                        .to_string(),
+                )
+            } else {
+                self.persist_execpolicy_amendment(&proposed_execpolicy_amendment)
+                    .await
+                    .err()
+                    .map(|err| format!("Failed to apply execpolicy amendment: {err}"))
+            };
+            if let Some(message) = warning {
+                tracing::warn!("{message}");
+                self.send_event_raw(Event {
+                    id: turn_id.unwrap_or(approval_id),
+                    msg: EventMsg::Warning(WarningEvent { message }),
+                })
+                .await;
+            }
         }
         let _ = pending.sender.send(decision);
     }

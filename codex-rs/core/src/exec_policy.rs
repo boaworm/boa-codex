@@ -24,6 +24,7 @@ use codex_protocol::approvals::NetworkApprovalContext;
 use codex_protocol::approvals::NetworkPolicyAmendment;
 use codex_protocol::approvals::NetworkPolicyRuleAction;
 use codex_protocol::config_types::WindowsSandboxLevel;
+use codex_protocol::cwd_confinement;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::permissions::FileSystemSandboxKind;
 use codex_protocol::protocol::AskForApproval;
@@ -151,6 +152,24 @@ pub(crate) static BANNED_PREFIX_SUGGESTIONS: &[&[&str]] = &[
     &["zsh", "-c"],
     &["zsh", "-lc"],
 ];
+
+/// boa-codex: may answering a prompt write a rule to `~/.codex/rules/default.rules`, which
+/// keeps working after `/clear`, a new session and a restart?
+///
+/// Only when the model honors prefix rules *and* no cwd confinement is installed. While
+/// commands are confined to the launch directory the promise is that approvals last until
+/// `/clear`, a new session or a restart, so the reusable answers are the session-scoped
+/// ones (the per-tool "don't ask again" options); the prompt neither offers nor accepts a
+/// permanent rule. Lifting the confinement with `allow_outside_writes` restores the upstream
+/// behaviour, permanent rule included (`allow_outside_reads` keeps the confinement). A rule
+/// the user wrote in `default.rules` themselves is not affected: this is about what an
+/// answer to a prompt does.
+pub(crate) fn reusable_amendments_allowed(
+    allow_prefix_rules: AllowPrefixRules,
+    confinement_active: bool,
+) -> bool {
+    allow_prefix_rules == AllowPrefixRules::Honor && !confinement_active
+}
 
 /// Describes which unmatched-command heuristics should classify the command
 /// words being evaluated by exec-policy.
@@ -383,8 +402,12 @@ impl ExecPolicyManager {
             allow_prefix_rules,
         } = req;
         let exec_policy = self.current_for_environment(environment_policy, allow_prefix_rules);
-        // Avoid reusable approvals when this model does not honor prefix rules.
-        let auto_amendment_allowed = allow_prefix_rules == AllowPrefixRules::Honor;
+        // boa-codex: an amendment is written to `default.rules` and keeps working after a
+        // restart, so it is offered only when nothing is confined; see
+        // `reusable_amendments_allowed`. Avoid them altogether for a model that does not
+        // honor prefix rules.
+        let auto_amendment_allowed =
+            reusable_amendments_allowed(allow_prefix_rules, cwd_confinement::active().is_some());
         let exec_policy_fallback = |cmd: &[String]| {
             render_decision_for_unmatched_command_for_platform(
                 cmd,

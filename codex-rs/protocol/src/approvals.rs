@@ -424,6 +424,31 @@ impl ExecApprovalRequestEvent {
         proposed_network_policy_amendments: Option<&[NetworkPolicyAmendment]>,
         additional_permissions: Option<&AdditionalPermissionProfile>,
     ) -> Vec<ReviewDecision> {
+        Self::default_available_decisions_with_confinement(
+            crate::cwd_confinement::active().is_some(),
+            network_approval_context,
+            proposed_execpolicy_amendment,
+            proposed_network_policy_amendments,
+            additional_permissions,
+        )
+    }
+
+    /// [`Self::default_available_decisions`] with the confinement stated instead of read
+    /// from the process.
+    ///
+    /// boa-codex: `confinement_active` is whether commands are confined to the launch
+    /// directory (see [`crate::cwd_confinement`]). While they are, nothing a prompt answer
+    /// chooses is written to `~/.codex/rules/default.rules`, so the option that would do it
+    /// is not offered and the only reusable answers are the session-scoped ones. With the
+    /// confinement lifted (`allow_outside_writes`) the upstream set comes back, persistent
+    /// option included.
+    pub fn default_available_decisions_with_confinement(
+        confinement_active: bool,
+        network_approval_context: Option<&NetworkApprovalContext>,
+        proposed_execpolicy_amendment: Option<&ExecPolicyAmendment>,
+        proposed_network_policy_amendments: Option<&[NetworkPolicyAmendment]>,
+        additional_permissions: Option<&AdditionalPermissionProfile>,
+    ) -> Vec<ReviewDecision> {
         if network_approval_context.is_some() {
             let mut decisions = vec![ReviewDecision::Approved, ReviewDecision::ApprovedForSession];
             if let Some(amendment) = proposed_network_policy_amendments.and_then(|amendments| {
@@ -445,7 +470,7 @@ impl ExecApprovalRequestEvent {
 
         // Local patch (M1.7): offer "don't ask again for this session" for plain commands.
         let mut decisions = vec![ReviewDecision::Approved, ReviewDecision::ApprovedForSession];
-        if let Some(prefix) = proposed_execpolicy_amendment {
+        if let Some(prefix) = proposed_execpolicy_amendment.filter(|_| !confinement_active) {
             decisions.push(ReviewDecision::ApprovedExecpolicyAmendment {
                 proposed_execpolicy_amendment: prefix.clone(),
             });
@@ -561,6 +586,53 @@ mod tests {
     use codex_utils_absolute_path::test_support::PathBufExt;
     use codex_utils_absolute_path::test_support::test_path_buf;
     use pretty_assertions::assert_eq;
+
+    fn amendment() -> ExecPolicyAmendment {
+        ExecPolicyAmendment::new(vec!["cargo".to_string(), "build".to_string()])
+    }
+
+    /// boa-codex: while commands are confined to the launch directory, the answer given to
+    /// a prompt must not write a rule that survives `/clear` or a restart, so the option
+    /// that would do it is not on the list at all.
+    #[test]
+    fn confined_session_offers_no_execpolicy_amendment() {
+        assert_eq!(
+            ExecApprovalRequestEvent::default_available_decisions_with_confinement(
+                /*confinement_active*/ true,
+                /*network_approval_context*/ None,
+                Some(&amendment()),
+                /*proposed_network_policy_amendments*/ None,
+                /*additional_permissions*/ None,
+            ),
+            vec![
+                ReviewDecision::Approved,
+                ReviewDecision::ApprovedForSession,
+                ReviewDecision::Abort,
+            ]
+        );
+    }
+
+    /// Without the confinement the upstream set is unchanged.
+    #[test]
+    fn unconfined_session_still_offers_the_execpolicy_amendment() {
+        assert_eq!(
+            ExecApprovalRequestEvent::default_available_decisions_with_confinement(
+                /*confinement_active*/ false,
+                /*network_approval_context*/ None,
+                Some(&amendment()),
+                /*proposed_network_policy_amendments*/ None,
+                /*additional_permissions*/ None,
+            ),
+            vec![
+                ReviewDecision::Approved,
+                ReviewDecision::ApprovedForSession,
+                ReviewDecision::ApprovedExecpolicyAmendment {
+                    proposed_execpolicy_amendment: amendment(),
+                },
+                ReviewDecision::Abort,
+            ]
+        );
+    }
 
     #[test]
     fn guardian_assessment_action_deserializes_command_shape() {

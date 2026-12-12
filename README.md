@@ -157,6 +157,28 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
   exits and the TUI says so instead of running with your forbidding rules gone. `codex
   exec` stops for any rules file it cannot read, as it did; the TUI carries on with the
   files that did read and names the one that did not.
+- **An `allow` rule says a command may run; it grants nothing else.** A `prefix_rule` with
+  `decision = "allow"` in `~/.codex/rules/*.rules` is matched the upstream way: it skips the
+  question *may this command run without asking*. That is all it skips. It is not a grant of
+  network access and not a grant of a path, so `aws --profile prod s3 cp …` covered by
+  `pattern=["aws"]` still asks when the model asks to run it with the network or with a folder
+  that is not opened up, exactly as the same command with no rule would, and that answer covers
+  the session only. It never runs a command outside the sandbox, whatever the rule says. Where
+  nothing can be asked (`codex exec`, `codex app-server`, `-a never`), a command that wants
+  those permissions is refused instead of run. The rules you write stay yours: while commands
+  are confined Codex never edits `~/.codex/rules/` (next bullet).
+  `--enable allow_outside_writes` lifts this, as it lifts the rest.
+- **Nothing an approval answers is written to disk.** While commands are confined to the launch
+  directory every answer to a prompt is remembered for the session only: no answer writes
+  `~/.codex/rules/`, and no approval outlives `/clear`, a new session or a restart. The upstream
+  answer "Yes, and don't ask again for commands that start with `<prefix>`", which appends a
+  permanent rule to `~/.codex/rules/default.rules`, is therefore not offered, and the core does
+  not accept it either when an older client sends it: the command is approved once and a warning
+  says nothing was written. To stop being asked about a tool for the rest of the session use the
+  per-tool options below, which say in words what they remember and for how long. Only
+  `--enable allow_outside_writes` lifts the confinement and with it this rule; the permanent
+  answer comes back there, and so does the file it writes. `allow_outside_reads` alone leaves
+  both in place.
 - **The AWS profile file is readable, the rest of `~/.aws` is not.** Commands can read
   `$AWS_CONFIG_FILE` if set, else `~/.aws/config`: the profile names, account ids, roles
   and regions. Without it the AWS CLI answers "The config profile (x) could not be

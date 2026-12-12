@@ -16,6 +16,7 @@ use codex_app_server_protocol::ExecPolicyAmendment;
 use codex_app_server_protocol::NetworkApprovalContext;
 use codex_app_server_protocol::NetworkPolicyAmendment;
 use codex_app_server_protocol::NetworkPolicyRuleAction;
+use codex_protocol::cwd_confinement;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use serde::Deserialize;
 use serde::Serialize;
@@ -106,7 +107,12 @@ impl ExecApprovalRequestEvent {
             CommandExecutionApprovalDecision::Accept,
             CommandExecutionApprovalDecision::AcceptForSession,
         ];
-        if let Some(prefix) = proposed_execpolicy_amendment {
+        // boa-codex: while commands are confined to the launch directory no answer writes
+        // `~/.codex/rules/default.rules`, so this option is not offered, not even here where
+        // an older sender's request is completed by the TUI itself.
+        if let Some(prefix) =
+            proposed_execpolicy_amendment.filter(|_| cwd_confinement::active().is_none())
+        {
             decisions.push(
                 CommandExecutionApprovalDecision::AcceptWithExecpolicyAmendment {
                     execpolicy_amendment: prefix.clone(),

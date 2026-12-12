@@ -1825,6 +1825,32 @@ async fn append_execpolicy_amendment_rejects_empty_prefix() {
     ));
 }
 
+/// boa-codex: the amendment that a prompt answer can propose is written to
+/// `~/.codex/rules/default.rules` and keeps working after `/clear`, a new session and a
+/// restart. While commands are confined to the launch directory that is not what the user
+/// was promised ("Approvals last until `/clear`, a new session or a restart"), so no
+/// amendment is proposed at all — confined or not, a model that does not honor prefix rules
+/// gets none either.
+#[test]
+fn confined_sessions_never_propose_a_reusable_execpolicy_amendment() {
+    assert!(!reusable_amendments_allowed(
+        AllowPrefixRules::Honor,
+        /*confinement_active*/ true
+    ));
+    assert!(reusable_amendments_allowed(
+        AllowPrefixRules::Honor,
+        /*confinement_active*/ false
+    ));
+    assert!(!reusable_amendments_allowed(
+        AllowPrefixRules::IgnoreForCyberModel,
+        /*confinement_active*/ true
+    ));
+    assert!(!reusable_amendments_allowed(
+        AllowPrefixRules::IgnoreForCyberModel,
+        /*confinement_active*/ false
+    ));
+}
+
 #[tokio::test]
 async fn proposed_execpolicy_amendment_is_present_for_single_command_without_policy_match() {
     let command = vec!["cargo".to_string(), "build".to_string()];

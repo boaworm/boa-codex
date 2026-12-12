@@ -110,7 +110,7 @@ impl PreparedExecCommand {
             .await;
         // boa-codex: a command that needs the network always waits for the user,
         // whatever the rules say; the only exception is a command they forbid.
-        match &self.network_gate {
+        let requirement = match &self.network_gate {
             Some(gate) if !matches!(requirement, ExecApprovalRequirement::Forbidden { .. }) => {
                 let reason = Some(gate.reason());
                 if gate.every_time {
@@ -123,7 +123,27 @@ impl PreparedExecCommand {
                 }
             }
             _ => requirement,
+        };
+        // boa-codex: an allow rule covers the command, not the permissions the model asked
+        // for here; network access or a path nothing has granted still needs the user.
+        if cwd_confinement::active().is_some()
+            && matches!(requirement, ExecApprovalRequirement::Skip { .. })
+        {
+            let origins = crate::tools::permission_origins::for_request(
+                &step.turn,
+                environment,
+                Some(&self.resolved.command),
+                self.permissions.additional_permissions.as_ref(),
+            );
+            return crate::tools::approvals::allow_rule_covers_requested_permissions(
+                /*confinement_active*/ true,
+                step.settings.approval_policy(),
+                requirement,
+                self.permissions.additional_permissions.as_ref(),
+                origins.as_ref(),
+            );
         }
+        requirement
     }
 
     pub(crate) fn approval_action(
