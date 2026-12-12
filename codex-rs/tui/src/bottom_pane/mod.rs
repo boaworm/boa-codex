@@ -83,6 +83,7 @@ mod app_link_view;
 mod apply_patch_header;
 mod approval_overlay;
 mod async_questions;
+mod classifier_line;
 mod config_panel;
 mod empty_state_policy;
 mod hook_status;

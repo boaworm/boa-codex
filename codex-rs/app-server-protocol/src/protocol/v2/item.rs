@@ -603,6 +603,77 @@ impl From<CoreGuardianAssessmentDecisionSource> for AutoReviewDecisionSource {
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, JsonSchema, TS)]
 #[serde(rename_all = "lowercase")]
 #[ts(export_to = "v2/")]
+/// boa-codex (classifier): the advisory verdict of the command classifier, lowest first:
+/// `green` is shown as `[YES]`, `yellow` as `[CHECK]`, `orange` as `[CAREFUL]`, `red` as `[NO]`.
+pub enum CommandRiskLevel {
+    Green,
+    Yellow,
+    Orange,
+    Red,
+}
+
+impl From<codex_protocol::approvals::RiskLevel> for CommandRiskLevel {
+    fn from(value: codex_protocol::approvals::RiskLevel) -> Self {
+        use codex_protocol::approvals::RiskLevel;
+        match value {
+            RiskLevel::Green => Self::Green,
+            RiskLevel::Yellow => Self::Yellow,
+            RiskLevel::Orange => Self::Orange,
+            RiskLevel::Red => Self::Red,
+        }
+    }
+}
+
+impl From<CommandRiskLevel> for codex_protocol::approvals::RiskLevel {
+    fn from(value: CommandRiskLevel) -> Self {
+        match value {
+            CommandRiskLevel::Green => Self::Green,
+            CommandRiskLevel::Yellow => Self::Yellow,
+            CommandRiskLevel::Orange => Self::Orange,
+            CommandRiskLevel::Red => Self::Red,
+        }
+    }
+}
+
+/// boa-codex (classifier): the advisory assessment shown on one line before an approval
+/// prompt. Advisory only: nothing decides anything from it.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
+pub struct CommandRiskAssessment {
+    pub level: CommandRiskLevel,
+    /// At most three reasons of a few words each, worst first.
+    #[serde(default)]
+    pub reasons: Vec<String>,
+    /// A one-line plain-language summary of what the command does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub summary: Option<String>,
+}
+
+impl From<codex_protocol::approvals::RiskAssessment> for CommandRiskAssessment {
+    fn from(value: codex_protocol::approvals::RiskAssessment) -> Self {
+        Self {
+            level: value.level.into(),
+            reasons: value.reasons,
+            summary: value.summary,
+        }
+    }
+}
+
+impl From<CommandRiskAssessment> for codex_protocol::approvals::RiskAssessment {
+    fn from(value: CommandRiskAssessment) -> Self {
+        Self {
+            level: value.level.into(),
+            reasons: value.reasons,
+            summary: value.summary,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export_to = "v2/")]
 /// [UNSTABLE] Risk level assigned by approval auto-review.
 pub enum GuardianRiskLevel {
     Low,
@@ -1758,6 +1829,10 @@ pub struct CommandExecutionRequestApprovalParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub proposed_network_policy_amendments: Option<Vec<NetworkPolicyAmendment>>,
+    /// boa-codex (classifier): the advisory verdict shown on one line before the prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub risk: Option<CommandRiskAssessment>,
     /// Ordered list of decisions the client may present for this prompt.
     #[experimental("item/commandExecution/requestApproval.availableDecisions")]
     #[serde(default, skip_serializing_if = "Option::is_none")]

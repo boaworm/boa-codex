@@ -395,6 +395,67 @@ pub struct ExecApprovalRequestEvent {
     #[ts(optional)]
     pub available_decisions: Option<Vec<ReviewDecision>>,
     pub parsed_cmd: Vec<ParsedCommand>,
+    /// boa-codex (classifier): the advisory verdict shown on one line before the prompt.
+    /// Advisory only: nothing decides anything from it. Absent on older events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub risk: Option<RiskAssessment>,
+}
+
+/// boa-codex (classifier): how risky a command looks to the classifier, lowest first.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize, JsonSchema, TS,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum RiskLevel {
+    /// Reads only and writes nowhere surprising: shown as `[YES]`.
+    Green,
+    /// Nothing alarming, but not fully readable: shown as `[CHECK]`.
+    Yellow,
+    /// Overwrites a file it did not create, or writes outside the launch directory into a
+    /// place already opened up: shown as `[CAREFUL]`.
+    Orange,
+    /// Sends local data out, feeds a download to a shell, writes a new file outside the launch
+    /// directory, or carries a credential: shown as `[NO]`.
+    Red,
+}
+
+impl RiskLevel {
+    /// The verdict word shown in the brackets.
+    pub fn verdict(self) -> &'static str {
+        match self {
+            RiskLevel::Green => "YES",
+            RiskLevel::Yellow => "CHECK",
+            RiskLevel::Orange => "CAREFUL",
+            RiskLevel::Red => "NO",
+        }
+    }
+}
+
+/// boa-codex (classifier): the advisory assessment of one command.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema, TS)]
+pub struct RiskAssessment {
+    pub level: RiskLevel,
+    /// At most three reasons of a few words each, worst first. Never contains a secret.
+    #[serde(default)]
+    pub reasons: Vec<String>,
+    /// A one-line plain-language summary of what the command does, for clients that want it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub summary: Option<String>,
+}
+
+impl RiskAssessment {
+    /// The single line shown before an approval request:
+    /// `classifier: [YES] clean, no outbound data, no large requests`.
+    pub fn classifier_line(&self) -> String {
+        let reasons = self.reasons.join(", ");
+        if reasons.is_empty() {
+            format!("classifier: [{}]", self.level.verdict())
+        } else {
+            format!("classifier: [{}] {reasons}", self.level.verdict())
+        }
+    }
 }
 
 impl ExecApprovalRequestEvent {

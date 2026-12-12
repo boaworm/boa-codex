@@ -3334,6 +3334,7 @@ impl Session {
             .map(PluginCommandAttribution::serialized_fields)
             .unzip();
         let event = EventMsg::ExecApprovalRequest(ExecApprovalRequestEvent {
+            risk: None,
             model_context: Some(model_context),
             kind,
             call_id,

@@ -9091,6 +9091,7 @@ fn exec_approval_request(
     ServerRequest::CommandExecutionRequestApproval {
         request_id: AppServerRequestId::Integer(1),
         params: CommandExecutionRequestApprovalParams {
+            risk: None,
             kind: Default::default(),
             thread_id: thread_id.to_string(),
             turn_id: turn_id.to_string(),

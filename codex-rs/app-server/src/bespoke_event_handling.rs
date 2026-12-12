@@ -598,6 +598,7 @@ pub(crate) async fn apply_bespoke_event_handling(
 
             let is_network_approval = network_approval_context.is_some();
             let params = CommandExecutionRequestApprovalParams {
+                risk: None,
                 kind: kind.into(),
                 thread_id: conversation_id.to_string(),
                 turn_id: turn_id.clone(),
