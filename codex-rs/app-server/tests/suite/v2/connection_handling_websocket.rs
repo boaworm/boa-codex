@@ -69,6 +69,22 @@ pub(super) const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(10);
 pub(super) type WsClient = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 type HmacSha256 = Hmac<Sha256>;
 
+/// Capability token every test listener is started with. A websocket listener
+/// has no unauthenticated mode, so the shared helpers always configure one.
+pub(super) const TEST_WS_TOKEN: &str = "codex-app-server-websocket-test-token";
+
+fn test_websocket_auth_args(codex_home: &Path) -> Result<Vec<String>> {
+    let token_file = codex_home.join("ws-token");
+    std::fs::write(&token_file, TEST_WS_TOKEN)
+        .with_context(|| format!("failed to write {}", token_file.display()))?;
+    Ok(vec![
+        "--ws-auth".to_string(),
+        "capability-token".to_string(),
+        "--ws-token-file".to_string(),
+        token_file.display().to_string(),
+    ])
+}
+
 #[tokio::test]
 async fn websocket_transport_routes_per_connection_handshake_and_responses() -> Result<()> {
     let server = create_mock_responses_server_sequence_unchecked(Vec::new()).await;
@@ -263,6 +279,15 @@ async fn websocket_transport_rejects_browser_origin_without_auth() -> Result<()>
     )
     .await?;
 
+    // Holding the listener's token does not make a browser origin acceptable.
+    assert_websocket_connect_rejected_with_headers(
+        bind_addr,
+        Some(TEST_WS_TOKEN),
+        Some("https://evil.example"),
+        StatusCode::FORBIDDEN,
+    )
+    .await?;
+
     process
         .kill()
         .await
@@ -446,7 +471,33 @@ async fn websocket_transport_rejects_unauthenticated_non_loopback_startup() -> R
     );
     let stderr = String::from_utf8(output.stderr).context("stderr should be valid utf-8")?;
     assert!(
-        stderr.contains("refusing to start non-loopback websocket listener"),
+        stderr.contains("refusing to start websocket listener"),
+        "unexpected stderr: {stderr}"
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn websocket_transport_rejects_unauthenticated_loopback_startup() -> Result<()> {
+    let codex_home = TempDir::new()?;
+    // The listener must refuse to start before it serves anything, so the
+    // configured model endpoint is never contacted and needs no mock server.
+    create_config_toml(codex_home.path(), "http://127.0.0.1:9", "never")?;
+
+    // A loopback bind is not a credential: any local process, including one
+    // running under the Codex sandbox with network access, can reach the port.
+    let output =
+        run_websocket_server_to_completion_with_args(codex_home.path(), "ws://127.0.0.1:0", &[])
+            .await?;
+    assert!(
+        !output.status.success(),
+        "unauthenticated loopback listener should fail websocket server startup"
+    );
+    let stderr = String::from_utf8(output.stderr).context("stderr should be valid utf-8")?;
+    assert!(
+        stderr.contains("refusing to start websocket listener")
+            && stderr.contains("--ws-auth capability-token"),
         "unexpected stderr: {stderr}"
     );
 
@@ -579,11 +630,15 @@ pub(super) async fn spawn_websocket_server_with_env(
 ) -> Result<(Child, SocketAddr)> {
     let program = codex_utils_cargo_bin::cargo_bin("codex-app-server")
         .context("should find app-server binary")?;
+    let mut args: Vec<String> = extra_args.to_vec();
+    if !args.iter().any(|arg| arg == "--ws-auth") {
+        args.extend(test_websocket_auth_args(codex_home)?);
+    }
     let mut cmd = Command::new(program);
     cmd.arg("--listen")
         .arg(listen_url)
         .args(DEFAULT_APP_SERVER_TEST_ARGS)
-        .args(extra_args)
+        .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -653,7 +708,7 @@ pub(super) async fn spawn_websocket_server_with_env(
 }
 
 pub(super) async fn connect_websocket(bind_addr: SocketAddr) -> Result<WsClient> {
-    connect_websocket_with_bearer(bind_addr, /*bearer_token*/ None).await
+    connect_websocket_with_bearer(bind_addr, Some(TEST_WS_TOKEN)).await
 }
 
 pub(super) async fn connect_websocket_with_bearer(

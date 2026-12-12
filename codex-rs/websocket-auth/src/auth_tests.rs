@@ -20,24 +20,13 @@ fn signed_token(shared_secret: &[u8], claims: serde_json::Value) -> String {
 }
 
 #[test]
-fn detects_unauthenticated_non_loopback_listener() {
-    let policy = WebsocketAuthPolicy::default();
-    assert!(is_unauthenticated_non_loopback_listener(
-        "0.0.0.0:8765".parse().unwrap(),
-        &policy,
-    ));
-    assert!(!is_unauthenticated_non_loopback_listener(
-        "127.0.0.1:8765".parse().unwrap(),
-        &policy,
-    ));
-    assert!(!is_unauthenticated_non_loopback_listener(
-        "0.0.0.0:8765".parse().unwrap(),
-        &WebsocketAuthPolicy {
-            mode: Some(WebsocketAuthMode::CapabilityToken {
-                token_sha256: [0u8; 32],
-            }),
-        },
-    ));
+fn detects_unauthenticated_listener() {
+    assert!(is_unauthenticated_listener(&WebsocketAuthPolicy::default()));
+    assert!(!is_unauthenticated_listener(&WebsocketAuthPolicy {
+        mode: Some(WebsocketAuthMode::CapabilityToken {
+            token_sha256: [0u8; 32],
+        }),
+    }));
 }
 
 #[test]

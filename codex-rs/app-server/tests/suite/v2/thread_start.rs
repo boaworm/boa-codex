@@ -1014,6 +1014,66 @@ async fn thread_start_fails_when_required_mcp_server_fails_to_initialize() -> Re
     Ok(())
 }
 
+/// The local TUI passes the bearer token of its loopback task-tools listener to
+/// the app-server as a per-thread config override. That token lets its holder
+/// create threads, so it may exist only in memory: no rollout, state database,
+/// log or config file under CODEX_HOME may carry it.
+#[tokio::test]
+async fn thread_start_config_overrides_stay_out_of_codex_home() -> Result<()> {
+    const CANARY: &str = "0f4e8a1b9c7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f";
+
+    let codex_home = TempDir::new()?;
+    // No mock model server: `thread/start` must not need one, and the test must
+    // not write the canary into CODEX_HOME itself.
+    create_config_toml(
+        codex_home.path(),
+        "http://127.0.0.1:9",
+        "approval_policy = \"never\"\nsandbox_mode = \"read-only\"",
+        "",
+    )?;
+
+    let mut mcp = TestAppServer::builder()
+        .with_codex_home(codex_home.path())
+        .build_initialized()
+        .await?;
+
+    let req_id = mcp
+        .send_raw_request(
+            "thread/start",
+            Some(json!({
+                "config": {
+                    "mcp_servers.codex_tui": {
+                        "url": "http://127.0.0.1:1/mcp",
+                        "http_headers": {"Authorization": format!("Bearer {CANARY}")}
+                    }
+                }
+            })),
+        )
+        .await?;
+    let response = timeout(
+        DEFAULT_READ_TIMEOUT,
+        mcp.read_stream_until_response_message(RequestId::Integer(req_id)),
+    )
+    .await
+    .context("timed out waiting for thread/start")?;
+
+    let leaked = files_containing(codex_home.path(), CANARY.as_bytes())?;
+    assert!(
+        leaked.is_empty(),
+        "per-thread config override reached disk: {leaked:?}"
+    );
+
+    // Checked after the disk scan, so a rejected request still reports a leak.
+    let response =
+        response.context("an optional MCP server override should not fail thread/start")?;
+    assert!(
+        !serde_json::to_string(&response)?.contains(CANARY),
+        "thread/start echoed the config override secret back to the client"
+    );
+
+    Ok(())
+}
+
 #[tokio::test]
 async fn thread_start_fails_when_managed_hook_matcher_is_invalid() -> Result<()> {
     let server = create_mock_responses_server_repeating_assistant("Done").await;
@@ -1734,4 +1794,27 @@ startup_timeout_sec = 60
 fn broken_mcp_transport_toml() -> &'static str {
     r#"command = "/bin/sh"
 args = ["-c", "exit 1"]"#
+}
+
+/// Every regular file under `root` whose bytes contain `needle`. Rollouts are
+/// JSONL, logs and state are SQLite, so the scan compares bytes, not text.
+fn files_containing(root: &Path, needle: &[u8]) -> Result<Vec<PathBuf>> {
+    let mut matches = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir)? {
+            let path = entry?.path();
+            let file_type = path.metadata()?.file_type();
+            if file_type.is_dir() {
+                pending.push(path);
+            } else if file_type.is_file()
+                && std::fs::read(&path)?
+                    .windows(needle.len())
+                    .any(|window| window == needle)
+            {
+                matches.push(path);
+            }
+        }
+    }
+    Ok(matches)
 }

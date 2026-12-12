@@ -1,5 +1,6 @@
 //! Shared authentication for incoming app-server and exec-server WebSocket upgrades.
-//! Policies retain token digests or JWT verification secrets; callers choose when auth is required.
+//! Policies retain token digests or JWT verification secrets; the app-server
+//! requires a policy for every websocket listener it is asked to open.
 
 use anyhow::Context;
 use clap::Args;
@@ -18,7 +19,6 @@ use sha2::Digest;
 use sha2::Sha256;
 use std::io;
 use std::io::ErrorKind;
-use std::net::SocketAddr;
 use std::path::Path;
 use std::path::PathBuf;
 use time::OffsetDateTime;
@@ -30,6 +30,7 @@ const INVALID_AUTHORIZATION_HEADER_MESSAGE: &str = "invalid authorization header
 #[derive(Debug, Clone, Default, PartialEq, Eq, Args)]
 pub struct WebsocketAuthArgs {
     /// Authentication mode for incoming WebSocket connections.
+    /// Required for every `--listen ws://` listener, including loopback.
     #[arg(long = "ws-auth", value_name = "MODE", value_enum)]
     pub ws_auth: Option<WebsocketAuthCliMode>,
 
@@ -88,8 +89,9 @@ pub enum WebsocketCapabilityTokenSource {
     TokenSha256 { token_sha256: [u8; 32] },
 }
 
-/// Loaded upgrade policy. The default permits unauthenticated connections; each
-/// listener decides whether that policy is allowed for its bind address.
+/// Loaded upgrade policy. The default carries no credential; the app-server
+/// refuses to start a websocket listener under it, and other transports (unix
+/// sockets, the exec-server) decide for themselves.
 #[derive(Clone, Debug, Default)]
 pub struct WebsocketAuthPolicy {
     mode: Option<WebsocketAuthMode>,
@@ -276,11 +278,14 @@ pub fn policy_from_settings(settings: &WebsocketAuthSettings) -> io::Result<Webs
     Ok(WebsocketAuthPolicy { mode })
 }
 
-pub fn is_unauthenticated_non_loopback_listener(
-    bind_address: SocketAddr,
-    policy: &WebsocketAuthPolicy,
-) -> bool {
-    !bind_address.ip().is_loopback() && policy.mode.is_none()
+/// True when a websocket listener would accept an unauthenticated upgrade.
+///
+/// Loopback is not a credential: any local process, including a sandboxed
+/// command that was granted network access, can reach a loopback port and use
+/// whatever the transport exposes (`process/spawn`, `fs/*`). A listener without
+/// a policy has nothing to authenticate a peer with, so it must not start.
+pub fn is_unauthenticated_listener(policy: &WebsocketAuthPolicy) -> bool {
+    policy.mode.is_none()
 }
 
 /// Checks the bearer credential before upgrading. This does not enforce expiry

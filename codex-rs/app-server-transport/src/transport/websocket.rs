@@ -32,7 +32,7 @@ use axum::routing::any;
 use axum::routing::get;
 use codex_websocket_auth::WebsocketAuthPolicy;
 use codex_websocket_auth::authorize_upgrade;
-use codex_websocket_auth::is_unauthenticated_non_loopback_listener;
+use codex_websocket_auth::is_unauthenticated_listener;
 use futures::SinkExt;
 use futures::StreamExt;
 use owo_colors::OwoColorize;
@@ -81,8 +81,9 @@ fn print_websocket_startup_banner(addr: SocketAddr) {
             "  {note_label} binds localhost only (use SSH port-forwarding for remote access)"
         );
     } else {
-        eprintln!("  {note_label} websocket auth is required for non-localhost listeners");
+        eprintln!("  {note_label} this listener is reachable from other hosts on the network");
     }
+    eprintln!("  {note_label} every upgrade must present the configured bearer token");
 }
 
 #[derive(Clone)]
@@ -164,11 +165,14 @@ pub async fn start_websocket_acceptor(
     auth_policy: WebsocketAuthPolicy,
     compression: WebSocketCompression,
 ) -> IoResult<JoinHandle<()>> {
-    if is_unauthenticated_non_loopback_listener(bind_address, &auth_policy) {
+    // Loopback is not a credential: a sandboxed command with network access can
+    // reach a localhost port, and this transport exposes `process/spawn` and
+    // `fs/*` without a Codex sandbox. Require a bearer for every listener.
+    if is_unauthenticated_listener(&auth_policy) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             format!(
-                "refusing to start non-loopback websocket listener {bind_address} without auth; configure `--ws-auth capability-token` or `--ws-auth signed-bearer-token`"
+                "refusing to start websocket listener {bind_address} without auth; configure `--ws-auth capability-token` or `--ws-auth signed-bearer-token`"
             ),
         ));
     }
@@ -476,3 +480,7 @@ async fn run_websocket_inbound_loop<M, StreamError>(
 #[cfg(test)]
 #[path = "websocket_compression_tests.rs"]
 mod compression_tests;
+
+#[cfg(test)]
+#[path = "websocket_auth_gate_tests.rs"]
+mod auth_gate_tests;

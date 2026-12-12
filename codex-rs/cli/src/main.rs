@@ -428,7 +428,8 @@ struct AppServerCommand {
     strict_config: bool,
 
     /// Transport endpoint URL. Supported values: `stdio://` (default),
-    /// `unix://`, `unix://PATH`, `ws://IP:PORT`, `off`.
+    /// `unix://`, `unix://PATH`, `ws://IP:PORT`, `off`. A `ws://` listener
+    /// requires a bearer credential (`--ws-auth`), on loopback as well.
     #[arg(
         long = "listen",
         value_name = "URL",

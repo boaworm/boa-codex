@@ -1,6 +1,7 @@
 //! Verify that startup configuration controls compression on the public RPC listener.
 
 use super::connection_handling_websocket::DEFAULT_READ_TIMEOUT;
+use super::connection_handling_websocket::TEST_WS_TOKEN;
 use super::connection_handling_websocket::create_config_toml;
 use super::connection_handling_websocket::spawn_websocket_server_with_args;
 use anyhow::Context;
@@ -23,6 +24,7 @@ use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::tungstenite::http::header::AUTHORIZATION;
 
 #[tokio::test]
 async fn websocket_compression_requires_server_feature() -> Result<()> {
@@ -44,6 +46,10 @@ async fn websocket_compression_requires_server_feature() -> Result<()> {
         request.headers_mut().insert(
             WEBSOCKET_COMPRESSION_HEADER,
             HeaderValue::from_static(ZSTD_STREAM_PROTOCOL),
+        );
+        request.headers_mut().insert(
+            AUTHORIZATION,
+            HeaderValue::from_str(&format!("Bearer {TEST_WS_TOKEN}"))?,
         );
         let (mut websocket, response) = connect_async(request).await?;
         assert_eq!(

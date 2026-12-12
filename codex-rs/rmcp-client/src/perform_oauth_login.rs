@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 use std::future::Future;
+use std::net::IpAddr;
+use std::net::Ipv4Addr;
 use std::net::SocketAddr;
 use std::string::String;
 use std::sync::Arc;
@@ -523,19 +525,41 @@ fn callback_path_from_redirect_uri(redirect_uri: &str) -> Result<String> {
     Ok(parsed.path().to_string())
 }
 
-fn callback_bind_host(callback_url: Option<&str>) -> &'static str {
+/// Interface that receives the OAuth authorization code.
+///
+/// The callback listener serves unauthenticated HTTP and holds nothing but the
+/// code, so it stays on loopback. A configured `mcp_oauth_callback_url` never
+/// moves it to a routable address: only a loopback host is accepted, because
+/// `0.0.0.0` would hand the code to any peer that can reach the port, and a
+/// non-loopback redirect could not be received here in the first place.
+fn callback_bind_address(callback_url: Option<&str>) -> Result<IpAddr> {
     let Some(callback_url) = callback_url else {
-        return "127.0.0.1";
+        return Ok(IpAddr::V4(Ipv4Addr::LOCALHOST));
     };
 
-    let Ok(parsed) = Url::parse(callback_url) else {
-        return "127.0.0.1";
+    let parsed = Url::parse(callback_url)
+        .with_context(|| format!("invalid MCP OAuth callback URL `{callback_url}`"))?;
+    // `host_str` keeps the brackets around an IPv6 literal, so the previous
+    // comparison against `::1` never matched and `http://[::1]/callback` was
+    // treated as a routable host.
+    let host = match parsed.host_str() {
+        None => return Ok(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+        Some(host) => host.trim_matches(|ch| ch == '[' || ch == ']'),
     };
-
-    match parsed.host_str() {
-        Some("localhost" | "127.0.0.1" | "::1") | None => "127.0.0.1",
-        Some(_) => "0.0.0.0",
+    if host.eq_ignore_ascii_case("localhost") {
+        return Ok(IpAddr::V4(Ipv4Addr::LOCALHOST));
     }
+    let address: IpAddr = host.parse().map_err(|_| {
+        anyhow!(
+            "MCP OAuth callback URL `{callback_url}` must use a loopback host such as localhost, 127.0.0.1 or ::1"
+        )
+    })?;
+    if !address.is_loopback() {
+        bail!(
+            "MCP OAuth callback URL `{callback_url}` must use a loopback host; `{address}` would expose the authorization code to the network"
+        );
+    }
+    Ok(address)
 }
 
 impl OauthLoginFlow {
@@ -650,7 +674,7 @@ impl OauthLoginFlow {
 
         let bind_ip = match enterprise_bind_ip {
             Some(ip) => ip,
-            None => callback_bind_host(callback_url).parse()?,
+            None => callback_bind_address(callback_url)?,
         };
         // Port zero asks the OS for a free ephemeral port; the resolved
         // redirect receives that port after the listener has been bound.
@@ -955,6 +979,8 @@ mod tests {
     use std::collections::HashMap;
     use std::io::Read;
     use std::io::Write;
+    use std::net::IpAddr;
+    use std::net::Ipv4Addr;
     use std::net::TcpStream;
     use std::sync::Arc;
     use std::sync::atomic::AtomicUsize;
@@ -993,6 +1019,7 @@ mod tests {
     use super::StreamableHttpRedirectMode;
     use super::append_callback_id_to_redirect_uri;
     use super::append_query_param;
+    use super::callback_bind_address;
     use super::callback_id_from_server_url;
     use super::callback_path_from_redirect_uri;
     use super::parse_oauth_callback;
@@ -1537,6 +1564,52 @@ mod tests {
         assert_eq!(
             redirect_uri,
             "https://callbacks.example.com/oauth/callback/abc123?provider=github"
+        );
+    }
+
+    #[test]
+    fn oauth_callback_listener_binds_loopback_only() {
+        assert_eq!(
+            callback_bind_address(/*callback_url*/ None)
+                .expect("an unconfigured callback listens on loopback"),
+            IpAddr::V4(Ipv4Addr::LOCALHOST)
+        );
+
+        for callback in [
+            "http://127.0.0.1:3080/callback",
+            "http://localhost/callback",
+            "http://127.0.0.2/callback",
+            "http://[::1]:3080/callback",
+        ] {
+            assert!(
+                callback_bind_address(Some(callback))
+                    .expect("loopback callback host")
+                    .is_loopback(),
+                "`{callback}` should bind a loopback address"
+            );
+        }
+
+        // `mcp_oauth_callback_url` must never move the listener to a routable
+        // interface, where any peer could read the authorization code.
+        for callback in [
+            "http://0.0.0.0:3080/callback",
+            "http://10.0.0.8:3080/callback",
+            "http://[::]:3080/callback",
+            "https://callbacks.example.com/callback",
+        ] {
+            let err = callback_bind_address(Some(callback))
+                .expect_err("non-loopback callback host should be refused");
+            assert!(
+                err.to_string().contains("loopback host"),
+                "unexpected error for `{callback}`: {err}"
+            );
+        }
+
+        let err = callback_bind_address(Some("not a url"))
+            .expect_err("an unparseable callback URL should be refused");
+        assert!(
+            err.to_string().contains("invalid MCP OAuth callback URL"),
+            "unexpected error: {err}"
         );
     }
 
