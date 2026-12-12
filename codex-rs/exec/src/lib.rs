@@ -543,10 +543,11 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
             .clone()
             .or_else(|| bootstrap_config_toml.oss_provider.clone())
             .map(|id| vec![id]);
+        // boa-codex (task 16): what the probe may contact - `--local-provider` /
+        // `oss_provider`, else `local_endpoints`, else the one endpoint `model_provider` picks.
+        let probe_ids = fixed.clone().or_else(|| bootstrap_config_toml.probe_endpoint_ids());
         let (targets, unknown) = codex_utils_oss::local_endpoint_targets(
-            fixed
-                .as_deref()
-                .or(bootstrap_config_toml.local_endpoints.as_deref()),
+            probe_ids.as_deref(),
             &bootstrap_config_toml.model_providers,
         );
         if !unknown.is_empty() {
@@ -557,10 +558,18 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
             ));
         }
         if targets.is_empty() {
-            return Err(anyhow::anyhow!(
-                "{}",
+            // Nothing was contacted: either there is no provider block at all, or none of the
+            // blocks is listed in `local_endpoints`, which is what says an endpoint may be
+            // probed with its token in the first place (task 16).
+            let unlisted = codex_utils_oss::unlisted_endpoint_ids(
+                probe_ids.as_deref(),
+                &bootstrap_config_toml.model_providers,
+            );
+            return Err(anyhow::anyhow!(if unlisted.is_empty() {
                 codex_model_provider_info::no_provider_message()
-            ));
+            } else {
+                codex_model_provider_info::missing_local_endpoints_message(&unlisted)
+            }));
         }
         let probes = codex_utils_oss::probe_local_endpoints(&targets).await;
         codex_utils_oss::first_available(&probes).ok_or_else(|| {

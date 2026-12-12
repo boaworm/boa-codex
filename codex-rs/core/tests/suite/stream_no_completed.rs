@@ -73,6 +73,8 @@ async fn retries_on_early_close() {
         project_id: None,
         location: None,
         credential_file: None,
+        allow_plain_http: false,
+        proxy: None,
         include_internal_metadata: false,
     };
 

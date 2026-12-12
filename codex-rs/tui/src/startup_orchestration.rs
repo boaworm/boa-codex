@@ -254,8 +254,13 @@ pub(super) async fn run_main_inner(
     // without a picker), and take the model id the server reports.
     let manually_selected_oss_provider: Option<String> = None;
     let local_selection = {
+        // boa-codex (task 16): the ids to probe. `local_endpoints` names them; with no list, a
+        // `model_provider` the user wrote is itself a choice, and probing it sends a token to an
+        // endpoint that is going to get that token for every request anyway. Anything else stays
+        // untouched - see `unlisted_endpoint_ids`.
+        let probe_ids = bootstrap_config_toml.probe_endpoint_ids();
         let (mut targets, unknown) = codex_utils_oss::local_endpoint_targets(
-            bootstrap_config_toml.local_endpoints.as_deref(),
+            probe_ids.as_deref(),
             &bootstrap_config_toml.model_providers,
         );
         for id in &unknown {
@@ -279,10 +284,18 @@ pub(super) async fn run_main_inner(
             targets = fixed;
         }
         if targets.is_empty() {
-            return Err(std::io::Error::other(format!(
-                "{}",
+            // Nothing was contacted: either there is no provider block at all, or none of the
+            // blocks is listed in `local_endpoints`, which is what says an endpoint may be
+            // probed with its token in the first place (task 16).
+            let unlisted = codex_utils_oss::unlisted_endpoint_ids(
+                probe_ids.as_deref(),
+                &bootstrap_config_toml.model_providers,
+            );
+            return Err(std::io::Error::other(if unlisted.is_empty() {
                 codex_model_provider_info::no_provider_message()
-            )));
+            } else {
+                codex_model_provider_info::missing_local_endpoints_message(&unlisted)
+            }));
         }
         loop {
             let probes = startup_draft

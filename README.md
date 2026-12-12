@@ -493,7 +493,8 @@ cargo build --release --offline --config ../../cargo-vendor.toml -p codex-cli --
 `config.example.toml` has this:
 
 ```toml
-local_endpoints = ["spark", "remote"]   # optional: which to offer, and in what order
+# Required: the endpoints Codex may contact at startup, in this order.
+local_endpoints = ["spark", "remote"]
 # oss_provider = "spark"                # optional: always use this one, no picker
 
 [model_providers.spark]
@@ -514,10 +515,18 @@ Top-level keys such as `local_endpoints` must come before the first `[...]` line
 | `name` | Label shown in the picker (required) |
 | `base_url` | OpenAI-compatible base URL, including `/v1` (required: there is no default server) |
 | `env_key` | Optional: name of an environment variable holding a bearer token. Commands run by the model do not get this variable. |
+| `allow_plain_http` | Optional: accept plain `http://` to a *local network name* (`spark`, `gpu.local`) that carries a credential. Off by default, and never honoured for a public address. |
+| `proxy` | Optional: `true` always uses a proxy from `HTTPS_PROXY`/`ALL_PROXY`, `false` never does. Unset connects directly to an endpoint on this machine or a private address and follows the environment proxy elsewhere. |
 
-Without `local_endpoints` every provider with a `base_url` is offered, sorted by id. A
-project's own `.codex/config.toml` cannot define providers. The server must implement the
-**Responses API** (`POST /v1/responses`); vLLM does.
+`local_endpoints` is what Codex probes at startup: `GET <base_url>/models` with that
+provider's own token, only for the ids it names, and only after you pick one of them. A single
+endpoint can also be selected by `oss_provider` / `--local-provider`, or by `model_provider`,
+which is a choice too: that block gets the token on every request anyway. With none of them
+nothing is contacted and Codex stops and prints the list to add, so a block left from using
+someone else's service (Azure, OpenRouter, a colleague's box) is never dialed with its token.
+`local_endpoints` and `oss_provider` are on the project denylist along with the provider blocks
+themselves: a repository's `.codex/config.toml` cannot choose which endpoint your token goes to.
+The server must implement the **Responses API** (`POST /v1/responses`); vLLM does.
 
 `codex --local-provider <id>` also skips the picker. `codex exec` (non-interactive)
 uses the first endpoint that is serving a model.
@@ -555,6 +564,31 @@ The rules that come with deleting upstream's built-in providers:
 - `model_catalog_url` on a `[model_providers.<id>]` block points the model catalog at that
   endpoint. It used to also be supported as an override of the built-in OpenAI provider;
   that override is gone with the provider.
+- **A credential goes to the endpoint you picked, over TLS or to an address you marked as
+  local, and never after a redirect.** In detail:
+  - plain `http://` that carries a credential is refused unless the host is loopback, a
+    private or link-local address, or `localhost`. The address is parsed with the same URL
+    parser the HTTP client uses, so `http://134744072` counts as `8.8.8.8` and
+    `http://evil.com@localhost` is the userinfo of `evil.com`, not `localhost`. A single-label name (`spark`) or a
+    `.local` / `.lan` / `.internal` / `.home.arpa` name is not proof of a local network - on a
+    foreign network it is whoever answers for it - so it needs `allow_plain_http = true`.
+    Headers (`http_headers`, `env_http_headers`), `query_params` and `gateway_oauth` count as
+    credentials here, not only `env_key`.
+  - provider requests reject redirects, so `http_headers` and `env_http_headers` cannot be
+    replayed to another host by a `302`. The startup probe rejects them too.
+  - a credential the OpenAI login left behind is never loaded. An `auth.json` or keyring entry
+    is treated as "not signed in" whatever mode it is in, so `requires_openai_auth = true` on a
+    provider cannot pick up a key from an earlier install and carry it to your `base_url`. The
+    flag still carries a credential this run was actually given (an ephemeral login, or
+    `CODEX_API_KEY` where that path is enabled); for a server of your own prefer the provider's
+    own `env_key`, which is unambiguous about which endpoint gets the token.
+  - an endpoint on this machine or a private address is dialed directly even when
+    `HTTPS_PROXY` / `ALL_PROXY` is set, so a token for `http://192.168.1.143:8000` does not
+    take a trip through a proxy on the way. `proxy = true` puts the environment proxy back,
+    `proxy = false` takes it away everywhere.
+  - the model-catalog refresh timer is not started for a provider that has no catalog to
+    fetch (no `model_catalog_url`, no command auth, no gateway, no first-party routes), so a
+    plain endpoint is not woken up every few minutes to do nothing.
 - The hosted `web_search` and `image_generation` tools are never offered to a configured
   endpoint: they are services of OpenAI's own API, so both capabilities report as absent
   for every provider, and no config key turns them back on

@@ -163,7 +163,11 @@ pub async fn resolve_request(
                         .await?;
                     (resolved.provider, resolved.redirect_policy)
                 }
-                None => (api_provider, ClientRedirectPolicy::Default),
+                // boa-codex (task 16): a provider request never follows a redirect. A `302` to
+                // another host would carry the configured `http_headers` / `env_http_headers`
+                // with it; only the standard credential headers are dropped on a cross-origin
+                // hop, and a custom `x-api-key` is not one of them.
+                None => (api_provider, ClientRedirectPolicy::Reject),
             };
             resolved_auth.validate_headers(&api_provider.headers)?;
             let runtime_state = resolved_auth

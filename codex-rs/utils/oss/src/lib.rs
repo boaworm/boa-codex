@@ -1,9 +1,15 @@
 //! Local patch: discovery of local OpenAI-compatible inference endpoints (e.g. vLLM).
 //!
-//! At startup every configured endpoint is probed in parallel with
-//! `GET <base_url>/models`. The response tells us whether the server is up and which
-//! model it currently serves (vLLM also reports `max_model_len`), so the user never
-//! has to configure a model name. Used by the TUI picker and by `codex exec`.
+//! At startup the endpoints named in `local_endpoints` are probed in parallel with
+//! `GET <base_url>/models`, each with its own token. The response tells us whether the
+//! server is up and which model it currently serves (vLLM also reports `max_model_len`),
+//! so the user never has to configure a model name. Used by the TUI picker and by
+//! `codex exec`.
+//!
+//! Only the listed ids are ever contacted (task 16): a `[model_providers.<id>]` block left
+//! over from using someone else's service is not dialed with its token because it happens to
+//! have a `base_url`. With no list there is nothing to probe, and the caller stops with
+//! [`codex_model_provider_info::missing_local_endpoints_message`].
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -58,16 +64,22 @@ pub struct LocalModelSelection {
 
 /// Endpoints to probe, in display order.
 ///
-/// `configured_ids` comes from `local_endpoints` in config.toml; when it is absent every
-/// provider with a `base_url` is used. Ids that resolve to nothing, or to a provider
-/// without a `base_url`, are returned in the second value so the caller can warn.
+/// `configured_ids` comes from `local_endpoints` in config.toml (or the single id of
+/// `oss_provider` / `--local-provider`). When it is absent nothing is returned: a probe sends
+/// that provider's own bearer token, so an unlisted block is never contacted — see
+/// [`unlisted_endpoint_ids`] for what the caller should report instead. Ids that resolve to
+/// nothing, or to a provider without a `base_url`, are returned in the second value so the
+/// caller can warn.
 pub fn local_endpoint_targets(
     configured_ids: Option<&[String]>,
     configured_providers: &HashMap<String, ModelProviderInfo>,
 ) -> (Vec<LocalEndpointTarget>, Vec<String>) {
     let mut providers = built_in_model_providers();
     providers.extend(configured_providers.clone());
-    let ids = endpoint_ids(&providers, configured_ids);
+    let ids = match configured_ids {
+        Some(configured_ids) => configured_ids.to_vec(),
+        None => return (Vec::new(), Vec::new()),
+    };
     let mut targets = Vec::new();
     let mut unknown = Vec::new();
     for id in ids {
@@ -93,12 +105,32 @@ pub fn local_endpoint_targets(
     (targets, unknown)
 }
 
+/// Configured providers that have a `base_url` but are not in `local_endpoints`, sorted by id.
+/// A caller that got no targets from [`local_endpoint_targets`] uses this to tell "nothing is
+/// listed" apart from "no provider is configured at all".
+pub fn unlisted_endpoint_ids(
+    configured_ids: Option<&[String]>,
+    configured_providers: &HashMap<String, ModelProviderInfo>,
+) -> Vec<String> {
+    let mut providers = built_in_model_providers();
+    providers.extend(configured_providers.clone());
+    let listed = configured_ids.unwrap_or_default();
+    endpoint_ids(&providers, None)
+        .into_iter()
+        .filter(|id| !listed.contains(id))
+        .collect()
+}
+
 /// Probe all endpoints concurrently. The result keeps the order of `targets`.
 pub async fn probe_local_endpoints(targets: &[LocalEndpointTarget]) -> Vec<EndpointProbe> {
     // Direct connections (no proxy discovery): these are the user's own servers.
     // Keep the custom-CA fallback so a broken inherited CA bundle does not hide them.
+    // A redirect is never followed: the probe carries the provider's bearer token, and a
+    // `302` to another host would take it there (task 16).
     #[allow(deprecated)]
-    let client = HttpClientBuilder::new().build_direct_with_custom_ca_fallback();
+    let client = HttpClientBuilder::new()
+        .without_redirects()
+        .build_direct_with_custom_ca_fallback();
     futures::future::join_all(targets.iter().map(|target| probe_one(&client, target))).await
 }
 
@@ -277,6 +309,53 @@ mod tests {
                 model: "qwen".to_string(),
                 context_window: Some(262144),
             })
+        );
+    }
+
+    /// The probe sends the provider's own bearer token, so a block that merely exists is not
+    /// contacted: only `local_endpoints` says which addresses may be dialed at startup.
+    #[test]
+    fn nothing_is_probed_until_an_endpoint_is_listed() {
+        let provider = |base_url: &str| {
+            codex_model_provider_info::create_oss_provider_with_base_url(
+                base_url,
+                codex_model_provider_info::WireApi::Responses,
+            )
+        };
+        let providers = HashMap::from([
+            (
+                "leftover".to_string(),
+                provider("https://someone-else.example/openai/v1"),
+            ),
+            ("spark".to_string(), provider("http://192.168.1.143:8000/v1")),
+            ("no-address".to_string(), provider("http://127.0.0.1:1/v1")),
+        ]);
+
+        let (targets, unknown) = local_endpoint_targets(None, &providers);
+        assert!(targets.is_empty(), "an unlisted block must not be probed");
+        assert!(unknown.is_empty());
+        let mut unlisted = unlisted_endpoint_ids(None, &providers);
+        unlisted.sort();
+        assert_eq!(
+            unlisted,
+            vec!["leftover".to_string(), "no-address".to_string(), "spark".to_string()]
+        );
+
+        // Listing one probes that one alone; a listed id without a `base_url` is reported
+        // rather than silently dropped.
+        let listed = vec!["spark".to_string(), "missing".to_string()];
+        let (targets, unknown) = local_endpoint_targets(Some(&listed), &providers);
+        assert_eq!(
+            targets
+                .iter()
+                .map(|target| target.provider_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["spark"]
+        );
+        assert_eq!(unknown, vec!["missing".to_string()]);
+        assert_eq!(
+            unlisted_endpoint_ids(Some(&listed), &providers),
+            vec!["leftover".to_string(), "no-address".to_string()]
         );
     }
 

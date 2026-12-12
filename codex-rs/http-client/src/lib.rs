@@ -63,6 +63,7 @@ pub use crate::outbound_proxy::HttpClientFactory;
 pub use crate::outbound_proxy::MacosSystemProxyConfiguration;
 pub use crate::outbound_proxy::OutboundProxyPolicy;
 pub use crate::outbound_proxy::OutboundProxyRoute;
+pub use crate::outbound_proxy::ProviderProxyRouting;
 pub use crate::outbound_proxy::RouteFailureClass;
 #[doc(hidden)]
 pub use crate::outbound_proxy::cache_system_proxy_route_for_test;
@@ -117,4 +118,53 @@ pub fn validate_https_endpoint_url(value: &str, field: &str) -> Result<Url, Stri
         .ok()
         .filter(|url| url.scheme() == "https")
         .ok_or_else(|| format!("{field} URLs must use HTTPS without userinfo or fragments"))
+}
+
+/// boa-codex (task 16): true when `host` — a URL host with no brackets and no port — is this
+/// machine or a private network: loopback, private (RFC 1918 / unique-local), link-local or the
+/// unspecified address, plus the name `localhost`.
+///
+/// Other names are deliberately not treated as local. `spark` or `gpu.local` is whatever the
+/// network you are standing on says it is, so trusting one has to be an explicit decision by
+/// whoever wrote the configuration (`allow_plain_http` on a model provider), not an inference
+/// from the shape of the name.
+pub fn host_is_local_or_private(host: &str) -> bool {
+    let host = host
+        .trim()
+        .trim_matches(['[', ']'])
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if let Ok(address) = host.parse::<std::net::IpAddr>() {
+        return match address {
+            std::net::IpAddr::V4(v4) => {
+                v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_unspecified()
+            }
+            std::net::IpAddr::V6(v6) => {
+                let first = v6.segments()[0];
+                // Loopback, unique local (fc00::/7), link-local (fe80::/10) and `::`.
+                v6.is_loopback()
+                    || first & 0xfe00 == 0xfc00
+                    || first & 0xffc0 == 0xfe80
+                    || v6.is_unspecified()
+            }
+        };
+    }
+    host == "localhost" || host.ends_with(".localhost")
+}
+
+/// boa-codex: the host a request URL will be dialed to, lowercased and without brackets or a
+/// trailing dot. `None` when the URL does not parse or carries no host.
+pub fn url_host(url: &str) -> Option<String> {
+    let url = Url::parse(url.trim()).ok()?;
+    Some(
+        url.host_str()?
+            .trim_end_matches('.')
+            .to_ascii_lowercase(),
+    )
+}
+
+/// boa-codex: whether a request URL points at this machine or a private address, which is the
+/// destination a local endpoint is expected to be reached on directly.
+pub(crate) fn destination_is_local(request_url: &str) -> bool {
+    url_host(request_url).is_some_and(|host| host_is_local_or_private(&host))
 }

@@ -285,9 +285,15 @@ fn create_client_for_route_with_builder(
     builder: HttpClientBuilder,
     legacy_fallback: bool,
 ) -> Result<HttpClient, BuildRouteAwareHttpClientError> {
+    // boa-codex (task 16): a provider whose endpoint is on this machine or a private address
+    // (or that asked for `proxy = false`) is dialed directly. The legacy paths at the bottom
+    // hand back the shared transport-default client, which obeys `HTTPS_PROXY` / `ALL_PROXY`
+    // and never consults a resolved route, so such a request takes the pool instead.
+    let bypasses_proxy = http_client_factory.bypasses_proxy_for(request_url);
     if http_client_factory.network_policy().is_managed()
         || http_client_factory.protects_sensitive_headers()
         || !legacy_fallback
+        || bypasses_proxy
     {
         let mut pool = codex_http_client::RouteAwareClientPool::with_builder(
             http_client_factory.clone(),
@@ -300,13 +306,18 @@ fn create_client_for_route_with_builder(
             } else {
                 pool.with_direct_proxy()
             };
-        } else if legacy_fallback
-            && matches!(
-                http_client_factory.outbound_proxy_policy(),
-                OutboundProxyPolicy::ReqwestDefault
-            )
-        {
-            pool = pool.with_legacy_custom_ca_fallback();
+        } else {
+            if legacy_fallback
+                && matches!(
+                    http_client_factory.outbound_proxy_policy(),
+                    OutboundProxyPolicy::ReqwestDefault
+                )
+            {
+                pool = pool.with_legacy_custom_ca_fallback();
+            }
+            if bypasses_proxy {
+                pool = pool.with_direct_proxy();
+            }
         }
         return Ok(pool.into_client());
     }

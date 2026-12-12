@@ -235,7 +235,8 @@ static NEXT_DUMMY_AUTH_ID: AtomicU64 = AtomicU64::new(1);
 // Local patch: OpenAI account (ChatGPT) authentication was removed from this build.
 const IGNORED_CHATGPT_AUTH_MESSAGE: &str =
     "OpenAI account authentication is not available in this build";
-static STORED_CHATGPT_AUTH_WARNING: OnceLock<()> = OnceLock::new();
+// Task 16: a stored credential of any mode is ignored, so the warning covers API keys too.
+static STORED_ACCOUNT_AUTH_WARNING: OnceLock<()> = OnceLock::new();
 static IGNORED_CHATGPT_AUTH_ENV_WARNING: OnceLock<()> = OnceLock::new();
 // The ChatGPT OAuth token endpoint is unreachable in this build.
 const CHATGPT_TOKEN_REFRESH_DISABLED_MESSAGE: &str =
@@ -1636,23 +1637,33 @@ async fn load_stored_auth(
     let loaded = tokio::task::spawn_blocking(move || originator.sync_scope(|| storage.load()))
         .await
         .map_err(|_| std::io::Error::other("credential storage read failed"))?;
-    Ok(ignore_stored_chatgpt_auth(loaded?))
+    Ok(ignore_stored_account_auth(loaded?))
 }
 
-/// Local patch: a stored credential that can talk to auth.openai.com / chatgpt.com is
-/// never loaded. A leftover `auth.json` or keyring entry from before OpenAI account
-/// support was removed is treated as "no stored auth", so it cannot resurrect token
-/// refresh, agent identity bootstrap, connectors or the account UI.
-fn ignore_stored_chatgpt_auth(auth_dot_json: Option<AuthDotJson>) -> Option<AuthDotJson> {
+/// Local patch: a credential the OpenAI login stored is never loaded. A leftover `auth.json`
+/// or keyring entry from before OpenAI account support was removed is treated as "no stored
+/// auth", so it cannot resurrect token refresh, agent identity bootstrap, connectors or the
+/// account UI.
+///
+/// Task 16 adds the API-key mode to the same rule. It was the one stored mode that still
+/// loaded, and its only remaining consumer was a provider with `requires_openai_auth = true`
+/// and no credential of its own: the key would travel to that provider's `base_url`, which
+/// configuration picks. A credential that belongs to this run — an ephemeral login, or
+/// `CODEX_API_KEY` where a caller enables it — is not stored and is unaffected; a provider
+/// should normally name its own token with `env_key`.
+fn ignore_stored_account_auth(auth_dot_json: Option<AuthDotJson>) -> Option<AuthDotJson> {
     let Some(auth_dot_json) = auth_dot_json else {
         return None;
     };
     let auth_mode = auth_dot_json.resolved_mode();
-    if !auth_mode.uses_codex_backend() {
+    if auth_mode != AuthMode::ApiKey && !auth_mode.uses_codex_backend() {
         return Some(auth_dot_json);
     }
-    if STORED_CHATGPT_AUTH_WARNING.set(()).is_ok() {
-        tracing::warn!("Ignoring stored {auth_mode} credentials: {IGNORED_CHATGPT_AUTH_MESSAGE}");
+    if STORED_ACCOUNT_AUTH_WARNING.set(()).is_ok() {
+        tracing::warn!(
+            "Ignoring stored {auth_mode} credentials: {IGNORED_CHATGPT_AUTH_MESSAGE}; \
+             a model provider that needs a token should set `env_key`"
+        );
     }
     None
 }

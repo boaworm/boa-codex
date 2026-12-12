@@ -25,7 +25,6 @@ use codex_login::collect_auth_env_telemetry;
 use codex_login::default_client::ClientRedirectPolicy;
 use codex_login::default_client::create_client_for_route_async;
 use codex_model_provider_info::CHATGPT_CODEX_BASE_URL;
-use codex_model_provider_info::GatewayOAuthConfig;
 use codex_model_provider_info::ModelProviderInfo;
 use codex_models_manager::ModelCatalogOriginator;
 use codex_models_manager::manager::ModelsEndpointClient;
@@ -91,16 +90,10 @@ impl OpenAiModelsEndpoint {
         {
             *manager = manager.without_interactive_login();
         }
-        let redirect_policy = if provider_info.model_catalog_url.is_some()
-            || provider_info
-                .gateway_oauth
-                .as_ref()
-                .is_some_and(GatewayOAuthConfig::uses_credential_export)
-        {
-            ClientRedirectPolicy::Reject
-        } else {
-            ClientRedirectPolicy::Default
-        };
+        // boa-codex (task 16): a catalog request carries the provider's credentials just like a
+        // model request, so it rejects redirects too. Request diagnostics stay off for it, as
+        // they were for an explicit `model_catalog_url`.
+        let redirect_policy = ClientRedirectPolicy::Reject;
         Self {
             runtime_auth: None,
             provider_info,

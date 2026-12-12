@@ -1,5 +1,7 @@
 # Copy into ~/.codex/config.toml and change the addresses.
-local_endpoints = ["spark", "remote"]   # optional: which to offer, and in what order
+# Required: which endpoints Codex may contact at startup, in this order. Nothing else is
+# probed, so a `[model_providers.<id>]` block left over from somewhere else stays silent.
+local_endpoints = ["spark", "remote"]
 # oss_provider = "spark"                # optional: always use this one, no picker
 
 [model_providers.spark]

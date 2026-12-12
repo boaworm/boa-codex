@@ -22,6 +22,7 @@ use crate::NetworkPolicy;
 use crate::chatgpt_cloudflare_cookies::ChatGptCookieStore;
 use crate::custom_ca::BuildCustomCaTransportError;
 use crate::custom_ca::build_reqwest_client_with_custom_ca;
+use crate::destination_is_local;
 use sha2::Digest;
 use sha2::Sha256;
 use thiserror::Error;
@@ -102,6 +103,25 @@ pub enum OutboundProxyPolicy {
     RespectSystemProxy,
 }
 
+/// boa-codex (task 16): whether a provider's endpoint may be reached through a proxy named in
+/// `HTTPS_PROXY` / `ALL_PROXY`. A token for a server on this machine or the local network has no
+/// business passing through a proxy on the way, so a model provider's factory bypasses one for
+/// those destinations unless its block says otherwise (`proxy = true|false`; see
+/// `Config::http_client_factory_for_provider`). A factory that is not a provider's keeps the
+/// transport's proxy settings.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ProviderProxyRouting {
+    /// Direct route for a destination on this machine or a private address; the transport's
+    /// proxy settings everywhere else. What a model provider gets when its block names no
+    /// `proxy`.
+    DirectForLocalEndpoints,
+    /// Always use the transport's proxy settings.
+    #[default]
+    TransportDefault,
+    /// Never use a proxy, whatever the destination.
+    AlwaysDirect,
+}
+
 /// Privacy-safe macOS system proxy configuration for one outbound destination.
 #[cfg(target_os = "macos")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,6 +188,7 @@ pub struct HttpClientFactory {
     protect_sensitive_headers: bool,
     chatgpt_cookie_store: Option<Arc<ChatGptCookieStore>>,
     network_policy: NetworkPolicy,
+    provider_proxy: ProviderProxyRouting,
 }
 
 impl PartialEq for HttpClientFactory {
@@ -176,6 +197,7 @@ impl PartialEq for HttpClientFactory {
             && self.system_proxy_fallback == other.system_proxy_fallback
             && self.protect_sensitive_headers == other.protect_sensitive_headers
             && self.network_policy == other.network_policy
+            && self.provider_proxy == other.provider_proxy
             && self
                 .chatgpt_cookie_store
                 .as_ref()
@@ -196,6 +218,7 @@ impl fmt::Debug for HttpClientFactory {
             .field("system_proxy_fallback", &self.system_proxy_fallback)
             .field("protect_sensitive_headers", &self.protect_sensitive_headers)
             .field("network_policy", &self.network_policy)
+            .field("provider_proxy", &self.provider_proxy)
             .finish()
     }
 }
@@ -209,6 +232,29 @@ impl HttpClientFactory {
             protect_sensitive_headers: false,
             chatgpt_cookie_store: None,
             network_policy: NetworkPolicy::unmanaged(),
+            provider_proxy: ProviderProxyRouting::TransportDefault,
+        }
+    }
+
+    /// boa-codex: sets how the selected provider's endpoint is reached when the environment
+    /// names a proxy. Callers resolve this from the provider block; leaving it untouched keeps
+    /// the transport's proxy settings for every destination.
+    pub fn with_provider_proxy_routing(mut self, routing: ProviderProxyRouting) -> Self {
+        self.provider_proxy = routing;
+        self
+    }
+
+    pub const fn provider_proxy_routing(&self) -> ProviderProxyRouting {
+        self.provider_proxy
+    }
+
+    /// Whether the destination must be reached without a proxy, because of the provider's
+    /// `proxy` setting or because it is on this machine or a private address.
+    pub fn bypasses_proxy_for(&self, request_url: &str) -> bool {
+        match self.provider_proxy {
+            ProviderProxyRouting::TransportDefault => false,
+            ProviderProxyRouting::AlwaysDirect => true,
+            ProviderProxyRouting::DirectForLocalEndpoints => destination_is_local(request_url),
         }
     }
 
@@ -282,6 +328,9 @@ impl HttpClientFactory {
     /// to a direct route. Ordered PAC candidates are collapsed to one route on Windows and macOS;
     /// later proxy or `DIRECT` candidates are not retried after a connection failure.
     pub fn resolve_proxy_route(&self, request_url: &str) -> OutboundProxyRoute {
+        if self.bypasses_proxy_for(request_url) {
+            return OutboundProxyRoute::Direct;
+        }
         resolve_proxy_route(
             &ProcessEnv,
             request_url,
@@ -295,6 +344,9 @@ impl HttpClientFactory {
         &self,
         request_url: String,
     ) -> io::Result<OutboundProxyRoute> {
+        if self.bypasses_proxy_for(&request_url) {
+            return Ok(OutboundProxyRoute::Direct);
+        }
         if matches!(
             self.outbound_proxy_policy,
             OutboundProxyPolicy::ReqwestDefault
@@ -895,3 +947,29 @@ mod redirect_integration_tests;
 #[cfg(test)]
 #[path = "outbound_proxy_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod provider_proxy_routing_tests {
+    use super::*;
+
+    /// boa-codex (task 16): only a provider's factory opts into the local-endpoint bypass; any
+    /// other factory routes as the transport always did.
+    #[test]
+    fn only_a_provider_factory_bypasses_the_proxy_for_local_endpoints() {
+        let plain = HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault);
+        assert!(!plain.bypasses_proxy_for("http://127.0.0.1:8000/v1"));
+        assert!(!plain.bypasses_proxy_for("https://api.example.com/v1"));
+
+        let provider = HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault)
+            .with_provider_proxy_routing(ProviderProxyRouting::DirectForLocalEndpoints);
+        assert!(provider.bypasses_proxy_for("http://127.0.0.1:8000/v1"));
+        assert!(provider.bypasses_proxy_for("http://192.168.1.143:8000/v1"));
+        assert!(provider.bypasses_proxy_for("http://[::1]:8000/v1"));
+        assert!(!provider.bypasses_proxy_for("https://api.example.com/v1"));
+        assert!(!provider.bypasses_proxy_for("http://8.8.8.8/v1"));
+
+        let always = HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault)
+            .with_provider_proxy_routing(ProviderProxyRouting::AlwaysDirect);
+        assert!(always.bypasses_proxy_for("https://api.example.com/v1"));
+    }
+}

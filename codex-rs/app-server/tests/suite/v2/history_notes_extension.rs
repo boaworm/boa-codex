@@ -25,7 +25,7 @@ const THREAD_HINT: &str =
 const BRIDGE_HINT: &str = "unstructured notes/thread_hint fixture result";
 
 // boa-codex: the native notes backend needs ChatGPT (codex-backend) credentials, which this
-// build never loads (`login/src/auth/manager.rs`, `ignore_stored_chatgpt_auth`), so only the
+// build never loads (`login/src/auth/manager.rs`, `ignore_stored_account_auth`), so only the
 // MCP bridge case remains.
 #[test_case(false, true, 200, THREAD_HINT; "bridge_hint")]
 #[tokio::test]

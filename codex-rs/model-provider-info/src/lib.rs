@@ -33,6 +33,7 @@ use std::path::PathBuf;
 use std::sync::PoisonError;
 use std::sync::RwLock;
 use std::time::Duration;
+use url::Url;
 
 mod capabilities;
 mod gateway_oauth;
@@ -212,6 +213,19 @@ pub struct ModelProviderInfo {
     /// Whether this provider supports the standalone web-search endpoint.
     #[serde(default)]
     pub supports_standalone_web_search: bool,
+    /// boa-codex (task 16): accept plain `http://` to a local-network *name* — a single label
+    /// such as `spark`, or a name ending in `.local`, `.lan`, `.internal` or `.home.arpa` —
+    /// for an endpoint that carries a credential. Such a name is whatever the network you are
+    /// standing on says it is, so setting this is a statement that whoever answers for it is
+    /// your server. Loopback and private addresses do not need it, and a routable address
+    /// (a public IP or a dotted public name) is never accepted, with or without it.
+    #[serde(default)]
+    pub allow_plain_http: bool,
+    /// boa-codex (task 16): how this provider's requests use a proxy named in `HTTPS_PROXY` /
+    /// `ALL_PROXY`. Unset (the default) connects directly to an endpoint on this machine or on
+    /// a private address and follows the environment proxy everywhere else; `true` always
+    /// follows the environment proxy; `false` never uses one.
+    pub proxy: Option<bool>,
     /// Runtime-only opt-in for internal metadata, independent of the destination check.
     /// This cannot be loaded from or written to serialized provider configuration.
     #[serde(skip)]
@@ -262,44 +276,66 @@ fn default_credential_export_timeout_ms() -> NonZeroU64 {
     }
 }
 
-/// boa-codex: true when `base_url` is plain `http://` to a host that is not on this machine
-/// or the local network. A credential sent there crosses the internet unencrypted.
+/// boa-codex: true when `base_url` is plain `http://` to a host that is not this machine or a
+/// private address, so a credential would cross the network unencrypted.
 ///
-/// Allowed without TLS: loopback, private and link-local addresses, single-label names
-/// (`spark`) and the local-network suffixes `.local`, `.lan`, `.internal`, `.home.arpa`.
+/// Allowed without TLS: loopback, private, link-local and unspecified addresses, plus
+/// `localhost`. The URL is parsed with the `url` crate the HTTP client uses, so
+/// `http://134744072` is `8.8.8.8`, and `http://evil.com@localhost` is the userinfo of
+/// `evil.com` rather than the host `localhost`. Plain-`http` that does not parse, has no host,
+/// or hides userinfo counts as exposed: this decides whether to refuse a configuration, so
+/// nothing that cannot be shown to be local gets a free pass.
+///
+/// Single-label names (`spark`) and the `.local` / `.lan` / `.internal` / `.home.arpa` suffixes
+/// are refused here: on a foreign network they are whoever answers for them. A provider that
+/// means to use one opts in with `allow_plain_http` — see
+/// [`ModelProviderInfo::exposes_credentials_in_clear`].
 pub fn sends_credentials_in_clear(base_url: &str) -> bool {
-    let Some(rest) = base_url
-        .trim()
-        .get(..7)
-        .filter(|scheme| scheme.eq_ignore_ascii_case("http://"))
-        .map(|_| &base_url.trim()[7..])
-    else {
-        return false;
-    };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host_port = authority.rsplit('@').next().unwrap_or_default();
-    let host = match host_port.strip_prefix('[') {
-        Some(bracketed) => bracketed.split(']').next().unwrap_or_default(),
-        None => host_port.split(':').next().unwrap_or_default(),
-    };
-    let host = host.trim_end_matches('.').to_ascii_lowercase();
-    if let Ok(address) = host.parse::<std::net::IpAddr>() {
-        return match address {
-            std::net::IpAddr::V4(v4) => {
-                !(v4.is_loopback() || v4.is_private() || v4.is_link_local())
-            }
-            std::net::IpAddr::V6(v6) => {
-                let first = v6.segments()[0];
-                // Loopback, unique local (fc00::/7) and link-local (fe80::/10).
-                !(v6.is_loopback() || first & 0xfe00 == 0xfc00 || first & 0xffc0 == 0xfe80)
-            }
-        };
+    match plain_http_host(base_url) {
+        None => false,
+        Some(host) => host.is_empty() || !codex_http_client::host_is_local_or_private(&host),
     }
-    !(host == "localhost"
-        || !host.contains('.')
-        || [".local", ".lan", ".internal", ".home.arpa", ".localhost"]
-            .iter()
-            .any(|suffix| host.ends_with(suffix)))
+}
+
+/// Host of a plain-`http` URL: `None` when the URL is not plain http, and `Some(String::new())`
+/// when it cannot be parsed, has no host, or hides a secret in userinfo.
+fn plain_http_host(base_url: &str) -> Option<String> {
+    let trimmed = base_url.trim();
+    let Ok(url) = Url::parse(trimmed) else {
+        return starts_with_plain_http(trimmed).then(String::new);
+    };
+    if !url.scheme().eq_ignore_ascii_case("http") {
+        return None;
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Some(String::new());
+    }
+    Some(
+        url.host_str()
+            .unwrap_or_default()
+            .trim_end_matches('.')
+            .to_ascii_lowercase(),
+    )
+}
+
+/// Scheme test by text, for an address the URL parser refused, so an unparsable `http://…`
+/// still counts as clear text while an unparsable `https://…` does not.
+fn starts_with_plain_http(base_url: &str) -> bool {
+    base_url
+        .get(..7)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("http://"))
+}
+
+/// A name that can only mean a host on the network you are standing on: a single label
+/// (`spark`) or one of the local-network suffixes. Only `allow_plain_http = true` accepts one,
+/// and never instead of a routable address.
+fn local_network_name(host: &str) -> bool {
+    !host.is_empty()
+        && host.parse::<std::net::IpAddr>().is_err()
+        && (host.split('.').count() == 1
+            || [".local", ".lan", ".internal", ".home.arpa"]
+                .iter()
+                .any(|suffix| host.ends_with(suffix)))
 }
 
 impl ModelProviderInfo {
@@ -307,17 +343,13 @@ impl ModelProviderInfo {
         if let Some(gateway) = &self.gateway_oauth {
             gateway.validate(self)?;
         }
-        let has_credential = self.env_key.is_some()
-            || self.experimental_bearer_token.is_some()
-            || self.auth.is_some()
-            || self.requires_openai_auth;
-        if has_credential
-            && let Some(base_url) = &self.base_url
-            && sends_credentials_in_clear(base_url)
+        if let Some(base_url) = &self.base_url
+            && self.exposes_credentials_in_clear()
         {
             return Err(format!(
                 "provider `{}` would send its credential over plain http to `{base_url}`; \
-                 use https, or an address on this machine or the local network",
+                 use https, or an address on this machine or the local network \
+                 (`allow_plain_http = true` accepts a local network name)",
                 self.name
             ));
         }
@@ -529,6 +561,8 @@ impl ModelProviderInfo {
             project_id: None,
             location: None,
             credential_file: None,
+            allow_plain_http: false,
+            proxy: None,
             include_internal_metadata: true,
         }
     }
@@ -558,6 +592,62 @@ impl ModelProviderInfo {
 
     pub fn has_command_auth(&self) -> bool {
         self.auth.is_some()
+    }
+
+    /// Every secret this block can put on the wire: the bearer token and the variable that
+    /// holds it, command-backed and gateway credentials, the configured request headers and
+    /// query parameters, and the stored-login credential that `requires_openai_auth` asks for.
+    /// Headers and query parameters count because a provider typically carries its API key or
+    /// a signed URL fragment in them, not just in `env_key`.
+    pub fn has_configured_credential(&self) -> bool {
+        self.env_key.is_some()
+            || self.experimental_bearer_token.is_some()
+            || self.auth.is_some()
+            || self.gateway_oauth.is_some()
+            || self.requires_openai_auth
+            || self.http_headers.as_ref().is_some_and(|headers| !headers.is_empty())
+            || self
+                .env_http_headers
+                .as_ref()
+                .is_some_and(|headers| !headers.is_empty())
+            || self
+                .query_params
+                .as_ref()
+                .is_some_and(|params| !params.is_empty())
+    }
+
+    /// Whether loading this provider would put one of its secrets on an unencrypted
+    /// connection: [`sends_credentials_in_clear`] for the address, counted against
+    /// [`Self::has_configured_credential`], with `allow_plain_http = true` re-admitting a
+    /// local-network name. A routable address is never admitted.
+    pub fn exposes_credentials_in_clear(&self) -> bool {
+        let Some(base_url) = self.base_url.as_deref() else {
+            return false;
+        };
+        if !self.has_configured_credential() {
+            return false;
+        }
+        let Some(host) = plain_http_host(base_url) else {
+            return false;
+        };
+        if host.is_empty() {
+            return true;
+        }
+        if codex_http_client::host_is_local_or_private(&host) {
+            return false;
+        }
+        !(self.allow_plain_http && local_network_name(&host))
+    }
+
+    /// Whether anything can hand this provider a model catalog to fetch: an explicit catalog
+    /// URL, command-backed credentials, a gateway session, or the first-party backend routes.
+    /// A provider with none of them has a static catalog, so no periodic refresh can discover
+    /// anything (see the app server's model refresh worker).
+    pub fn has_remote_catalog(&self) -> bool {
+        self.model_catalog_url.is_some()
+            || self.has_command_auth()
+            || self.gateway_oauth.is_some()
+            || self.supports_codex_backend_routes()
     }
 }
 
@@ -659,11 +749,16 @@ pub fn register_providers(
     providers: &HashMap<String, ModelProviderInfo>,
     listed: Option<&[String]>,
 ) {
-    let default_id = endpoint_ids(providers, listed).into_iter().find(|id| {
+    // boa-codex (task 16): only an id the user listed in `local_endpoints` may become the
+    // provider a session falls back to. The old fallback was the alphabetically first block
+    // with a `base_url`, which is the same hazard one step after the probe: inference (and the
+    // provider's token) would go to whichever name came first.
+    let default_id = listed.unwrap_or_default().iter().find(|id| {
         providers
-            .get(id)
+            .get(*id)
             .is_some_and(|provider| provider.base_url.is_some())
     });
+    let default_id = default_id.cloned();
     let mut registry = REGISTRY
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -723,15 +818,37 @@ pub fn no_provider_message() -> String {
         .and_then(|text| boa_config_as_toml(&text));
     match old {
         Some(blocks) => format!(
-            "no model provider is configured. boa-config.json is no longer read; \
-             add this to {path}:\n\n{blocks}"
+            "no model provider is configured. boa-config.json is no longer read; add this to \
+             {path}, with the ids of the blocks below:\n\nlocal_endpoints = [\"local\"]\n\n{blocks}"
         ),
         None => format!(
             "no model provider is configured: add this to {path}, with your server's \
-             address:\n\n[model_providers.local]\nname = \"local\"\n\
+             address:\n\nlocal_endpoints = [\"local\"]\n[model_providers.local]\nname = \"local\"\n\
              base_url = \"http://127.0.0.1:8000/v1\"\n"
         ),
     }
+}
+
+/// What to tell a user whose `config.toml` has provider blocks but no `local_endpoints`.
+/// Nothing was contacted: Codex probes only the ids the list names, so a block left from using
+/// someone else's service is never dialed with its own token (task 16).
+pub fn missing_local_endpoints_message(ids: &[String]) -> String {
+    let path = config_toml_path_display();
+    let listed = ids
+        .iter()
+        .map(|id| format!("\"{id}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "no endpoint may be probed: `local_endpoints` is not set in {path}, and Codex contacts \
+         only the ids listed there ({ids} are configured).\n\
+         Add this to {path}:\n\nlocal_endpoints = [{listed}]\n",
+        ids = if ids.is_empty() {
+            "no providers".to_string()
+        } else {
+            listed.clone()
+        }
+    )
 }
 
 fn boa_config_as_toml(text: &str) -> Option<String> {
@@ -813,6 +930,10 @@ pub fn create_oss_provider_with_base_url(base_url: &str, wire_api: WireApi) -> M
         project_id: None,
         location: None,
         credential_file: None,
+        // boa-codex (task 16): a local endpoint is on the machine or the local network, which
+        // is what the plain-http check and the proxy rule already know how to recognise.
+        allow_plain_http: false,
+        proxy: None,
         include_internal_metadata: false,
     }
 }

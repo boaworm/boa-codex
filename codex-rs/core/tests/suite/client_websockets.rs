@@ -2748,6 +2748,8 @@ fn websocket_provider_with_connect_timeout(
         project_id: None,
         location: None,
         credential_file: None,
+        allow_plain_http: false,
+        proxy: None,
         include_internal_metadata: false,
     }
 }

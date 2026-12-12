@@ -249,7 +249,9 @@ pub trait ModelProvider: fmt::Debug + Send + Sync {
         routing_context: &'a WorkspaceRoutingContext,
     ) -> ModelProviderFuture<'a, codex_protocol::error::Result<ResolvedResponsesProvider>> {
         Box::pin(async move {
-            let mut redirect_policy = ClientRedirectPolicy::Default;
+            // boa-codex (task 16): every provider request rejects redirects, routed or not, so
+            // a configured header cannot be replayed to another host by a `302`.
+            let redirect_policy = ClientRedirectPolicy::Reject;
             if provider_uses_first_party_auth_path(self.info())
                 && self.info().supports_codex_backend_routes()
                 && let Some(auth) = auth.filter(|auth| auth.is_chatgpt_auth())
@@ -273,7 +275,6 @@ pub trait ModelProvider: fmt::Debug + Send + Sync {
                     })?
                 {
                     crate::workspace_routing::apply_workspace_routing(&mut provider, routing)?;
-                    redirect_policy = ClientRedirectPolicy::Reject;
                     *previously_routed = true;
                 }
             }

@@ -398,7 +398,11 @@ impl MessageProcessor {
             Arc::clone(&config),
             Arc::clone(&thread_manager),
         ));
-        let models_refresh_worker = crate::models_refresh_worker::spawn(&model_catalog);
+        // boa-codex (task 16): a provider with nothing to fetch gets no timer.
+        let models_refresh_worker = crate::models_refresh_worker::spawn(
+            &model_catalog,
+            config.model_provider.has_remote_catalog(),
+        );
         thread_manager
             .plugins_manager()
             .set_analytics_events_client(analytics_events_client.clone());

@@ -99,6 +99,8 @@ base_url = "http://localhost:11434/v1"
         project_id: None,
         location: None,
         credential_file: None,
+        allow_plain_http: false,
+        proxy: None,
         include_internal_metadata: false,
     };
 
@@ -140,6 +142,8 @@ query_params = { api-version = "2025-04-01-preview" }
         project_id: None,
         location: None,
         credential_file: None,
+        allow_plain_http: false,
+        proxy: None,
         include_internal_metadata: false,
     };
 
@@ -185,6 +189,8 @@ supports_standalone_web_search = true
         project_id: None,
         location: None,
         credential_file: None,
+        allow_plain_http: false,
+        proxy: None,
         include_internal_metadata: false,
     };
 
@@ -227,18 +233,25 @@ fn a_provider_without_base_url_has_no_default_server() {
     }
 }
 
+/// The address rules for a credential carried over plain `http`, including the spellings that
+/// used to be decided by text (a decimal IP, a `user@host` authority, a URL with no host).
 #[test]
 fn credentials_are_not_sent_in_clear_beyond_the_local_network() {
     for local in [
         "https://example.com/v1",
+        "https://example.com:8443/v1",
         "http://localhost:8000/v1",
+        "http://LOCALHOST:8000/v1",
+        "http://my-box.localhost:8000/v1",
         "http://127.0.0.1:8000/v1",
         "http://[::1]:8000/v1",
         "http://192.168.1.143:8000/v1",
         "http://10.0.0.5/v1",
-        "http://spark:8000/v1",
-        "http://gpu.local/v1",
-        "http://box.home.arpa:8000/v1",
+        "http://172.16.3.4/v1",
+        "http://169.254.9.9/v1",
+        "http://0.0.0.0:8000/v1",
+        "http://[fd00::2]:8000/v1",
+        "http://[fe80::1]:8000/v1",
     ] {
         assert!(!sends_credentials_in_clear(local), "{local}");
     }
@@ -246,19 +259,179 @@ fn credentials_are_not_sent_in_clear_beyond_the_local_network() {
         "http://example.com/v1",
         "HTTP://Example.com:8000/v1",
         "http://8.8.8.8/v1",
-        "http://user@example.com/v1",
         "http://[2001:db8::1]/v1",
+        // A name with no dots is whoever the network you are on answers for.
+        "http://spark:8000/v1",
+        "http://gpu.local/v1",
+        "http://box.home.arpa:8000/v1",
+        // The client dials 8.8.8.8, whatever the text looks like.
+        "http://134744072/v1",
+        // userinfo is a secret in the URL, not a hint that the host is local.
+        "http://user@example.com/v1",
+        "http://evil.com@localhost/v1",
+        "http://localhost@evil.com/v1",
+        // Nothing here shows the endpoint is local: a single-label name, or an address the
+        // parser refused outright.
+        "http:/host/v1",
+        "http://exa mple.com/v1",
     ] {
         assert!(sends_credentials_in_clear(public), "{public}");
     }
+    // An address the parser refused is only counted as clear text when the scheme says so.
+    assert!(!sends_credentials_in_clear("https://exa mple.com/v1"));
+    assert!(!sends_credentials_in_clear("file:///home/henrik/model/v1"));
+    assert!(!sends_credentials_in_clear(""));
+}
 
-    let provider = |base_url: &str, env_key: Option<&str>| ModelProviderInfo {
+fn provider_at(base_url: &str, env_key: Option<&str>) -> ModelProviderInfo {
+    ModelProviderInfo {
         env_key: env_key.map(str::to_string),
         ..create_oss_provider_with_base_url(base_url, WireApi::Responses)
+    }
+}
+
+/// `validate` is what refuses a configuration, so it decides on the credential the block
+/// actually carries and on the address the client will dial.
+#[test]
+fn a_provider_is_refused_when_it_would_send_a_credential_in_clear() {
+    assert!(provider_at("http://example.com/v1", None).validate().is_ok());
+    assert!(provider_at("http://example.com/v1", Some("T")).validate().is_err());
+    assert!(provider_at("http://192.168.1.2/v1", Some("T")).validate().is_ok());
+    assert!(provider_at("https://example.com/v1", Some("T")).validate().is_ok());
+    // A local network name is not proof of a local network.
+    assert!(provider_at("http://spark:8000/v1", Some("T")).validate().is_err());
+    // ... unless the block says so, and even then only for a name, never an address.
+    let named = ModelProviderInfo {
+        allow_plain_http: true,
+        ..provider_at("http://gpu.local:8000/v1", Some("T"))
     };
-    assert!(provider("http://example.com/v1", None).validate().is_ok());
-    assert!(provider("http://example.com/v1", Some("T")).validate().is_err());
-    assert!(provider("http://192.168.1.2/v1", Some("T")).validate().is_ok());
+    assert!(named.validate().is_ok());
+    let public_ip = ModelProviderInfo {
+        allow_plain_http: true,
+        ..provider_at("http://198.51.100.7/v1", Some("T"))
+    };
+    assert!(public_ip.validate().is_err());
+    let public_name = ModelProviderInfo {
+        allow_plain_http: true,
+        ..provider_at("http://api.example.com/v1", Some("T"))
+    };
+    assert!(public_name.validate().is_err());
+}
+
+/// A key in a header or a query parameter is a credential too: the old check only knew
+/// `env_key`, `experimental_bearer_token`, `auth` and `requires_openai_auth`.
+#[test]
+fn headers_and_query_parameters_count_as_credentials() {
+    let base_url = "http://198.51.100.7/v1";
+    let secret_header = || Some(maplit::hashmap! { "x-api-key".to_string() => "s3cret".into() });
+    // `env_http_headers` holds the name of the variable that holds the key.
+    let named_env_header = || Some(maplit::hashmap! { "x-api-key".to_string() => "X_API_KEY".to_string() });
+    let secret_param = || Some(maplit::hashmap! { "api_key".to_string() => "s3cret".into() });
+    let cases = [
+        ModelProviderInfo {
+            http_headers: secret_header(),
+            ..provider_at(base_url, None)
+        },
+        ModelProviderInfo {
+            env_http_headers: named_env_header(),
+            ..provider_at(base_url, None)
+        },
+        ModelProviderInfo {
+            query_params: secret_param(),
+            ..provider_at(base_url, None)
+        },
+        ModelProviderInfo {
+            requires_openai_auth: true,
+            ..provider_at(base_url, None)
+        },
+    ];
+    for case in cases {
+        let name = format!("{:?}", case.base_url);
+        assert!(case.has_configured_credential(), "{name}");
+        assert!(case.exposes_credentials_in_clear(), "{name}");
+        assert!(case.validate().is_err(), "{name}");
+    }
+
+    // An empty map carries nothing, so it must not refuse an otherwise plain endpoint.
+    let empty = ModelProviderInfo {
+        http_headers: Some(maplit::hashmap! {}),
+        query_params: Some(maplit::hashmap! {}),
+        ..provider_at(base_url, None)
+    };
+    assert!(!empty.has_configured_credential());
+    assert!(empty.validate().is_ok());
+}
+
+/// What decides whether the app server starts its model-catalog refresh timer for a provider
+/// (task 16): a plain endpoint has nothing to fetch, so the timer would only wake the process.
+#[test]
+fn only_a_provider_with_something_to_fetch_has_a_remote_catalog() {
+    let plain = provider_at("http://127.0.0.1:8000/v1", None);
+    assert!(!plain.has_remote_catalog());
+
+    let catalog_url = ModelProviderInfo {
+        model_catalog_url: Some("http://127.0.0.1:8000/v1/models".into()),
+        ..plain.clone()
+    };
+    assert!(catalog_url.has_remote_catalog());
+
+    let base_dir = tempdir().expect("tempdir");
+    let command_auth = ModelProviderInfo {
+        auth: Some(ModelProviderAuthInfo {
+            command: "print-token".to_string(),
+            args: Vec::new(),
+            timeout_ms: NonZeroU64::new(5_000).expect("non-zero"),
+            refresh_interval_ms: 300_000,
+            cwd: AbsolutePathBuf::resolve_path_against_base(".", base_dir.path()),
+        }),
+        ..plain.clone()
+    };
+    assert!(command_auth.has_remote_catalog());
+
+    let gateway: ModelProviderInfo = toml::from_str(
+        r#"
+base_url = "http://127.0.0.1:8000/v1"
+
+[gateway_oauth]
+authorization_url = "https://login.example.test/authorize"
+token_url = "https://login.example.test/token"
+client_id = "codex"
+"#,
+    )
+    .expect("gateway provider should parse");
+    assert!(gateway.has_remote_catalog());
+
+    // The first-party backend routes serve a catalog the picker reads.
+    assert!(
+        ModelProviderInfo::create_openai_provider(Some(CHATGPT_CODEX_BASE_URL.to_string()))
+            .has_remote_catalog()
+    );
+    assert!(
+        !ModelProviderInfo::create_openai_provider(Some(
+            "https://gateway.example.test/v1".to_string()
+        ))
+        .has_remote_catalog()
+    );
+}
+
+/// A gateway session is a credential too, so a plain-`http` endpoint that carries one is
+/// reported by the same check even though the block names no `env_key`.
+#[test]
+fn a_gateway_credential_counts_as_a_credential() {
+    let gateway: ModelProviderInfo = toml::from_str(
+        r#"
+name = "Gateway"
+base_url = "http://198.51.100.7/v1"
+
+[gateway_oauth]
+authorization_url = "https://login.example.test/authorize"
+token_url = "https://login.example.test/token"
+client_id = "codex"
+"#,
+    )
+    .expect("gateway provider should parse");
+    assert!(gateway.has_configured_credential());
+    assert!(gateway.exposes_credentials_in_clear());
 }
 
 #[test]

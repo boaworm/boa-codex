@@ -3213,6 +3213,11 @@
       "additionalProperties": false,
       "description": "Serializable representation of a provider definition.",
       "properties": {
+        "allow_plain_http": {
+          "default": false,
+          "description": "boa-codex (task 16): accept plain `http://` to a local-network *name* — a single label such as `spark`, or a name ending in `.local`, `.lan`, `.internal` or `.home.arpa` — for an endpoint that carries a credential. Such a name is whatever the network you are standing on says it is, so setting this is a statement that whoever answers for it is your server. Loopback and private addresses do not need it, and a routable address (a public IP or a dotted public name) is never accepted, with or without it.",
+          "type": "boolean"
+        },
         "auth": {
           "allOf": [
             {
@@ -3287,6 +3292,10 @@
         "project_id": {
           "description": "Google Cloud project ID.\n\nLocal patch (job V): the Vertex AI provider stack is deleted, so nothing reads this field any more. It stays accepted so an existing config keeps loading.",
           "type": "string"
+        },
+        "proxy": {
+          "description": "boa-codex (task 16): how this provider's requests use a proxy named in `HTTPS_PROXY` / `ALL_PROXY`. Unset (the default) connects directly to an endpoint on this machine or on a private address and follows the environment proxy everywhere else; `true` always follows the environment proxy; `false` never uses one.",
+          "type": "boolean"
         },
         "query_params": {
           "additionalProperties": {
@@ -8607,7 +8616,7 @@
       "type": "string"
     },
     "local_endpoints": {
-      "description": "Local patch: provider ids probed by the startup endpoint picker, in display order. Each id is a `[model_providers.<id>]` block. Defaults to every provider with a `base_url`, sorted by id.",
+      "description": "Local patch: provider ids probed by the startup endpoint picker, in display order. Each id is a `[model_providers.<id>]` block. Defaults to every provider with a `base_url`, sorted by id. Only these are contacted at startup: with no list, the probe takes `model_provider`; with neither, nothing is probed - see [`ConfigToml::probe_endpoint_ids`].",
       "items": {
         "type": "string"
       },

@@ -135,8 +135,12 @@ async fn stored_chatgpt_credentials_load_as_no_auth_and_never_refresh() -> anyho
     Ok(())
 }
 
+/// Task 16: a stored credential the OpenAI login wrote is never loaded, in any mode. An
+/// `auth.json` API key from an earlier install used to load, and its only consumer was a
+/// provider with `requires_openai_auth = true` and no key of its own, which carried it to
+/// whatever `base_url` that configuration names.
 #[tokio::test]
-async fn stored_api_key_credentials_still_load() -> anyhow::Result<()> {
+async fn stored_api_key_credentials_load_as_no_auth() -> anyhow::Result<()> {
     let home = tempdir()?;
     write_auth_file(
         AuthFileParams {
@@ -160,10 +164,8 @@ async fn stored_api_key_credentials_still_load() -> anyhow::Result<()> {
         /*cached_auth*/ None,
         /*allowed_auth_modes*/ None,
     )
-    .await?
-    .expect("api key auth loads");
-    assert_eq!(auth.auth_mode(), AuthMode::ApiKey);
-    assert_eq!(auth.api_key(), Some("sk-test-key"));
+    .await?;
+    assert!(auth.is_none(), "a stored api key must not load");
     Ok(())
 }
 
@@ -736,10 +738,9 @@ async fn missing_auth_json_returns_none() {
 
 #[tokio::test]
 #[serial(codex_auth_env)]
-async fn loads_api_key_from_auth_json() {
+async fn loads_api_key_from_the_environment_and_classifies_fedramp_keys() {
     let dir = tempdir().unwrap();
     let _access_token_guard = remove_access_token_env_var();
-    let auth_file = dir.path().join("auth.json");
     for (api_key, expected_fedramp) in [
         ("sk-test-key", false),
         ("sk-proj-fedramp-synthetic-test-key", true),
@@ -752,15 +753,14 @@ async fn loads_api_key_from_auth_json() {
         ("sk-admin-fedramp-test-key", false),
         ("other-sk-proj-fedramp-test-key", false),
     ] {
-        std::fs::write(
-            &auth_file,
-            json!({"OPENAI_API_KEY": api_key, "tokens": null, "last_refresh": null}).to_string(),
-        )
-        .unwrap();
+        // Task 16: a stored key is not loaded, so the key this hands the loader is one the
+        // process was given for this run. What stays under test is the classification of the
+        // key itself.
+        let _api_key_guard = EnvVarGuard::set(CODEX_API_KEY_ENV_VAR, api_key);
 
         let auth = super::load_auth(
             dir.path(),
-            /*enable_codex_api_key_env*/ false,
+            /*enable_codex_api_key_env*/ true,
             AuthCredentialsStoreMode::File,
             /*allowed_login_methods*/ None,
             /*forced_chatgpt_workspace_id*/ None,
@@ -1727,16 +1727,12 @@ async fn load_auth_keeps_codex_api_key_env_precedence() {
 
 #[tokio::test]
 #[serial(codex_auth_env)]
-async fn enforce_login_restrictions_logs_out_for_method_mismatch() {
+async fn enforce_login_restrictions_rejects_a_mismatched_login_method() {
     let codex_home = tempdir().unwrap();
     let _access_token_guard = remove_access_token_env_var();
-    login_with_api_key(
-        codex_home.path(),
-        "sk-test",
-        AuthCredentialsStoreMode::File,
-        AuthKeyringBackendKind::default(),
-    )
-    .expect("seed api key");
+    // Task 16: a stored api key is invisible to the loader, so the key that trips the mismatch is
+    // one this run was given. What a policy does about it is unchanged.
+    let _api_key_guard = EnvVarGuard::set(CODEX_API_KEY_ENV_VAR, "sk-test");
 
     let config = build_config(
         codex_home.path(),

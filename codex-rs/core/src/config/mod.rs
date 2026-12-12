@@ -81,6 +81,7 @@ use codex_features::TokenBudgetConfigToml;
 use codex_git_utils::resolve_root_git_project_for_trust;
 use codex_http_client::HttpClientFactory;
 use codex_http_client::OutboundProxyPolicy;
+use codex_http_client::ProviderProxyRouting;
 use codex_login::AuthManagerConfig;
 use codex_login::AuthRouteConfig;
 use codex_mcp::DEFAULT_OPTIONAL_MCP_STARTUP_GRACE;
@@ -2065,7 +2066,16 @@ impl Config {
             OutboundProxyPolicy::ReqwestDefault
         };
         let mut factory = HttpClientFactory::new(outbound_proxy_policy)
-            .with_network_policy(self.application_network_policy.clone());
+            .with_network_policy(self.application_network_policy.clone())
+            // boa-codex (task 16): the provider block decides whether a proxy from
+            // `HTTPS_PROXY` / `ALL_PROXY` may carry its token. By default an endpoint on this
+            // machine or a private address is dialed directly, so a token for
+            // `http://192.168.1.143:8000` does not detour through a proxy.
+            .with_provider_proxy_routing(match provider.proxy {
+                Some(true) => ProviderProxyRouting::TransportDefault,
+                Some(false) => ProviderProxyRouting::AlwaysDirect,
+                None => ProviderProxyRouting::DirectForLocalEndpoints,
+            });
         if provider
             .gateway_oauth
             .as_ref()

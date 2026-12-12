@@ -201,6 +201,10 @@ fn model_provider_from_proto(
         project_id: provider.project_id,
         location: provider.location,
         credential_file: provider.credential_file.map(Into::into),
+        // boa-codex (task 16): the remote thread-config proto has no fields for these yet, so a
+        // remote provider keeps the defaults a local block without them would get.
+        allow_plain_http: false,
+        proxy: None,
         include_internal_metadata: false,
     };
     Ok((id, info))
@@ -234,6 +238,8 @@ fn model_provider_to_proto(
         supports_websockets,
         supports_standalone_web_search,
         include_internal_metadata: _,
+        allow_plain_http: _,
+        proxy: _,
         credential_file,
         capabilities,
     } = provider;
@@ -608,6 +614,8 @@ mod tests {
             project_id: None,
             location: None,
             credential_file: None,
+            allow_plain_http: false,
+            proxy: None,
             include_internal_metadata: false,
         }
     }

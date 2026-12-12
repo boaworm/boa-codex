@@ -77,7 +77,8 @@ pub(crate) fn apply_workspace_routing(
 }
 
 /// API deployment and redirect policy resolved for one Responses request.
-/// Workspace routes reject redirects even when their routing override supplies no header.
+/// Every provider request rejects redirects (task 16), workspace-routed or not, so a configured
+/// header cannot be replayed to a host the configuration never named.
 #[derive(Debug)]
 pub struct ResolvedResponsesProvider {
     pub provider: codex_api::Provider,

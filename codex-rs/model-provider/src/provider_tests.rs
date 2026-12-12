@@ -72,6 +72,8 @@ fn provider_for(base_url: String) -> ModelProviderInfo {
         project_id: None,
         location: None,
         credential_file: None,
+        allow_plain_http: false,
+        proxy: None,
         include_internal_metadata: false,
     }
 }

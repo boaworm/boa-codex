@@ -752,6 +752,8 @@ mod thread_processor_behavior_tests {
             project_id: None,
             location: None,
             credential_file: None,
+            allow_plain_http: false,
+            proxy: None,
             include_internal_metadata: false,
         };
         let config_manager = ConfigManager::new(

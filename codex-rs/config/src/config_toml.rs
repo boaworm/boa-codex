@@ -568,7 +568,9 @@ pub struct ConfigToml {
     pub oss_provider: Option<String>,
     /// Local patch: provider ids probed by the startup endpoint picker, in display order.
     /// Each id is a `[model_providers.<id>]` block. Defaults to every provider with a
-    /// `base_url`, sorted by id.
+    /// `base_url`, sorted by id. Only these are contacted at startup: with no list, the probe
+    /// takes `model_provider`; with neither, nothing is probed - see
+    /// [`ConfigToml::probe_endpoint_ids`].
     pub local_endpoints: Option<Vec<String>>,
 }
 
@@ -834,6 +836,18 @@ impl TryFrom<toml::Value> for ConfigToml {
 }
 
 impl ConfigToml {
+    /// boa-codex (task 16): the provider ids the startup endpoint probe may contact, or `None`
+    /// when the configuration names none. The probe is `GET <base_url>/models` with that
+    /// provider's own bearer token, so it dials only an id named in `local_endpoints` or the one
+    /// `model_provider` selects - an endpoint that receives the token for every request anyway.
+    /// A block that is neither is never contacted: a `[model_providers.<id>]` left over from
+    /// using someone else's service stays silent.
+    pub fn probe_endpoint_ids(&self) -> Option<Vec<String>> {
+        self.local_endpoints
+            .clone()
+            .or_else(|| self.model_provider.clone().map(|id| vec![id]))
+    }
+
     /// Derive the effective permission profile from sandbox config.
     ///
     /// Call this only after ruling out `default_permissions`: named
@@ -982,6 +996,29 @@ mod tests {
 
     const WORKSPACE_ID_A: &str = "123e4567-e89b-42d3-a456-426614174000";
     const WORKSPACE_ID_B: &str = "123e4567-e89b-42d3-a456-426614174001";
+
+    /// The startup probe dials an endpoint only when the configuration picked it: the
+    /// `local_endpoints` list, or the one provider `model_provider` names. "Every block that
+    /// happens to exist" is not a selection (task 16). `oss_provider` / `--local-provider` are
+    /// resolved by the callers, which ask for that id alone.
+    #[test]
+    fn probe_endpoint_ids_follow_the_selection_not_the_whole_registry() {
+        let ids = |text: &str| {
+            toml::from_str::<ConfigToml>(text)
+                .expect("config should parse")
+                .probe_endpoint_ids()
+        };
+        assert_eq!(ids(""), None);
+        assert_eq!(
+            ids("model_provider = \"spark\""),
+            Some(vec!["spark".to_string()])
+        );
+        assert_eq!(
+            ids("local_endpoints = [\"spark\", \"remote\"]\nmodel_provider = \"remote\""),
+            Some(vec!["spark".to_string(), "remote".to_string()])
+        );
+        assert_eq!(ids("oss_provider = \"spark\""), None);
+    }
 
     #[test]
     fn sandbox_mode_uses_executor_platform_and_sandbox_level() {

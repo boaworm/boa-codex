@@ -12,7 +12,8 @@ const MODELS_REFRESH_INTERVAL: Duration = Duration::from_secs(4 * 60 + 30);
 #[derive(Debug)]
 pub(crate) struct ModelsRefreshWorker {
     shutdown: CancellationToken,
-    _task: JoinHandle<()>,
+    /// `None` when the selected provider has no catalog to fetch, so there is nothing to time.
+    _task: Option<JoinHandle<()>>,
 }
 
 impl ModelsRefreshWorker {
@@ -27,7 +28,23 @@ impl Drop for ModelsRefreshWorker {
     }
 }
 
-pub(crate) fn spawn(model_catalog: &Arc<ModelCatalog>) -> ModelsRefreshWorker {
+/// Starts the periodic catalog refresh for a catalog that can change.
+///
+/// `has_remote_catalog` comes from the selected provider (task 16). A plain endpoint has
+/// nothing to discover — no `model_catalog_url`, no command auth, no gateway session, no
+/// first-party routes — and `RefreshStrategy::Online` asks it nothing; starting the timer for
+/// that would wake the process every 4 min 30 s to rebuild the same list. Picker RPCs still
+/// refresh on demand.
+pub(crate) fn spawn(
+    model_catalog: &Arc<ModelCatalog>,
+    has_remote_catalog: bool,
+) -> ModelsRefreshWorker {
+    if !has_remote_catalog {
+        return ModelsRefreshWorker {
+            shutdown: CancellationToken::new(),
+            _task: None,
+        };
+    }
     spawn_with_interval(model_catalog, MODELS_REFRESH_INTERVAL)
 }
 
@@ -60,7 +77,7 @@ fn spawn_with_interval(
     });
     ModelsRefreshWorker {
         shutdown,
-        _task: task,
+        _task: Some(task),
     }
 }
 
