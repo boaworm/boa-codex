@@ -60,7 +60,11 @@ impl PluginMarketplaceContext {
         {
             let outcome = manager.list_marketplaces_for_config_with_states(
                 &scope.config,
-                scope.cwd.as_slice(),
+                // Local patch: the scope's cwd is deliberately not a marketplace discovery
+                // root. A manifest in the launch directory or its repository root is repository
+                // content, and it would name the Git/npm destination that a plugin install then
+                // fetches. Marketplaces come from the user's own configuration and Codex home.
+                &[],
                 include_openai_curated,
                 &plugin_states,
                 Some(&mut selection),

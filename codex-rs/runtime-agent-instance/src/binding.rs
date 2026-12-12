@@ -9,7 +9,6 @@ use crate::RuntimeAuth;
 use crate::RuntimeRegistration;
 use crate::RuntimeRegistrationClient;
 use crate::RuntimeRegistrationMetadata;
-use codex_agent_identity::ChatGptEnvironment;
 use codex_http_client::HttpClientFactory;
 use codex_http_client::NetworkPolicyDenied;
 use codex_login::AuthChangeState;
@@ -39,7 +38,6 @@ pub(crate) enum RegistrationTarget {
     },
     ChatGpt {
         installation_id: String,
-        base_url: String,
     },
 }
 
@@ -47,9 +45,7 @@ impl RegistrationTarget {
     fn host(&self) -> Result<AgentHostAuthorization, RegistrationError> {
         match self {
             Self::Explicit { host, .. } => Ok(host.clone()),
-            Self::ChatGpt {
-                installation_id, ..
-            } => Ok(AgentHostAuthorization::InstallationId {
+            Self::ChatGpt { installation_id } => Ok(AgentHostAuthorization::InstallationId {
                 installation_id: installation_id
                     .parse()
                     .map_err(|_| RegistrationError::InvalidRequest)?,
@@ -60,15 +56,10 @@ impl RegistrationTarget {
     fn url(&self) -> Result<Url, RegistrationError> {
         match self {
             Self::Explicit { url, .. } => Ok(url.clone()),
-            Self::ChatGpt { base_url, .. } => {
-                let url = match ChatGptEnvironment::from_chatgpt_base_url(base_url)
-                    .map_err(|_| RegistrationError::InvalidEndpoint)?
-                {
-                    ChatGptEnvironment::Production => crate::DEFAULT_REGISTRATION_URL,
-                    ChatGptEnvironment::Staging => "https://auth.api.openai.org/agent/register",
-                };
-                url.parse().map_err(|_| RegistrationError::InvalidEndpoint)
-            }
+            // Local patch: the first-party target used to name this vendor's hosted
+            // composite-registration service. There is no such service here, and no configuration
+            // may name one, so a first-party request has no registration endpoint at all.
+            Self::ChatGpt { .. } => Err(RegistrationError::Disabled),
         }
     }
 }
@@ -244,8 +235,7 @@ impl RuntimeAuthBinding {
                 registration
             }
         };
-        let client =
-            RuntimeRegistrationClient::new(http_client_factory.clone(), self.registration.url()?)?;
+        let client = RuntimeRegistrationClient::new(self.registration.url()?)?;
         let result = client.register(registration).await;
         if self.auth_state(&auth)?.source_generation != change_state.source_generation {
             // A late response must not publish an old identity after a credential switch.
@@ -369,8 +359,9 @@ fn actor_authorization(
         CodexAuth::PersonalAccessToken(_) => {
             AuthenticatedActorAuthorization::PersonalAccessToken { credential }
         }
-        CodexAuth::Headers(_)
-        | CodexAuth::AgentIdentity(_) => return Err(RuntimeAuthError::Unsupported),
+        CodexAuth::Headers(_) | CodexAuth::AgentIdentity(_) => {
+            return Err(RuntimeAuthError::Unsupported);
+        }
     })
 }
 

@@ -52,19 +52,15 @@ impl RuntimeAuthManager {
         )
     }
 
-    /// Resolve the ChatGPT registration origin only when a first-party request needs a runtime.
+    /// Bind a first-party credential source, which has no registration endpoint in this build.
     pub fn for_chatgpt(
         credentials: Arc<AuthManager>,
         installation_id: String,
-        base_url: String,
         metadata: RuntimeRegistrationMetadata,
     ) -> Self {
         Self::from_registration(
             credentials,
-            RegistrationTarget::ChatGpt {
-                installation_id,
-                base_url,
-            },
+            RegistrationTarget::ChatGpt { installation_id },
             metadata,
         )
     }
@@ -81,15 +77,10 @@ impl RuntimeAuthManager {
     }
 
     /// Construct a Codex runtime owner without registering it or generating its key.
-    pub fn for_codex(
-        credentials: Arc<AuthManager>,
-        chatgpt_base_url: &str,
-        installation_id: &str,
-    ) -> Self {
+    pub fn for_codex(credentials: Arc<AuthManager>, installation_id: &str) -> Self {
         Self::for_chatgpt(
             credentials,
             installation_id.to_owned(),
-            chatgpt_base_url.to_owned(),
             RuntimeRegistrationMetadata {
                 harness: Some("codex".to_string()),
                 harness_version: Some(env!("CARGO_PKG_VERSION").to_string()),

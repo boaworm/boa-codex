@@ -2247,7 +2247,9 @@ pub const FEATURES: &[FeatureSpec] = &[
     FeatureSpec {
         id: Feature::GuardianV2DecisionsComparison,
         key: "guardianv2_decisions_comparison",
-        stage: Stage::UnderDevelopment,
+        // Local patch: the optional comparison classifier that sent Guardian input to a hosted
+        // decisions endpoint is gone, so the flag is accepted and ignored.
+        stage: Stage::Removed,
         default_enabled: false,
     },
     FeatureSpec {

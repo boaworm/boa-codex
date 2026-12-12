@@ -39,7 +39,6 @@ async fn catalog_budget_fixture(base_url: String, window: i64) -> Result<Guardia
     let mut builder = ExtensionRegistryBuilder::new();
     super::super::install(
         &mut builder,
-        test.thread_manager.auth_manager(),
         Arc::downgrade(&test.thread_manager),
     );
     let registry = builder.build();

@@ -337,7 +337,7 @@ path = {:?}
 
 #[tracing_test::traced_test]
 #[tokio::test]
-async fn list_marketplaces_skips_manifests_for_discarded_rows_without_changing_precedence() {
+async fn list_marketplaces_skips_discarded_rows_and_never_reads_launch_directory_manifests() {
     let tmp = TempDir::new().unwrap();
     let shared = tmp.path().join("a-shared");
     let repo = tmp.path().join("b-repo");
@@ -367,29 +367,25 @@ async fn list_marketplaces_skips_manifests_for_discarded_rows_without_changing_p
     write_file(
         &tmp.path().join(CONFIG_TOML_FILE),
         &format!(
-            r#"
-[features]
+            r#"[features]
 plugins = true
 
 [marketplaces.team]
 source_type = "local"
 source = {shared:?}
-"#
+"#,
         ),
     );
+    // The launch directory carries a second `team` manifest. Repository content names no
+    // marketplace, so only the configured `team` root is listed: `shadowed` is dropped for its
+    // empty product policy, and the launch-directory rows (`shadowed`, `repo-only`) never appear.
     let config = load_config(tmp.path(), &repo).await;
     let context = PluginMarketplaceContext {
         global_config: config.clone(),
-        scopes: vec![
-            PluginMarketplaceScope {
-                cwd: Some(AbsolutePathBuf::try_from(shared).unwrap()),
-                config: config.clone(),
-            },
-            PluginMarketplaceScope {
-                cwd: Some(AbsolutePathBuf::try_from(repo).unwrap()),
-                config,
-            },
-        ],
+        scopes: vec![PluginMarketplaceScope {
+            cwd: Some(AbsolutePathBuf::try_from(repo).unwrap()),
+            config,
+        }],
         load_errors: Vec::new(),
     };
     let result = test_plugins_manager(tmp.path().to_path_buf())
@@ -405,7 +401,7 @@ source = {shared:?}
             .flat_map(|marketplace| &marketplace.plugins)
             .map(|plugin| (plugin.id.as_str(), plugin.local_version.as_deref()))
             .collect::<Vec<_>>(),
-        vec![("shared@team", None), ("repo-only@team", Some("2.0.0"))],
+        vec![("shared@team", None)],
     );
     logs_assert(|lines| {
         let reads = lines
@@ -426,6 +422,40 @@ source = {shared:?}
                 format!("expected one shared and zero shadowed manifest reads, got {reads} and {shadowed_reads}")
             })
     });
+
+    // A manifest that only sits in a launch directory is repository content: it names no
+    // marketplace, so listing that scope finds nothing.
+    let launch_dir = tmp.path().join("c-launch");
+    write_file(
+        &launch_dir.join(".agents/plugins/marketplace.json"),
+        r#"{
+  "name": "team",
+  "plugins": [{"name": "launch-only", "source": "./launch-only"}]
+}"#,
+    );
+    let launch_home = tmp.path().join("home-no-marketplace");
+    write_file(
+        &launch_home.join(CONFIG_TOML_FILE),
+        r#"[features]
+plugins = true
+"#,
+    );
+    let launch_config = load_config(&launch_home, &launch_dir).await;
+    let launch_scope_cwd = AbsolutePathBuf::try_from(launch_dir).unwrap();
+    let launch_only = test_plugins_manager(tmp.path().to_path_buf())
+        .list_marketplaces_for_context(
+            &PluginMarketplaceContext {
+                global_config: launch_config.clone(),
+                scopes: vec![PluginMarketplaceScope {
+                    cwd: Some(launch_scope_cwd),
+                    config: launch_config,
+                }],
+                load_errors: Vec::new(),
+            },
+            /*include_openai_curated*/ false,
+        )
+        .unwrap();
+    assert_eq!(launch_only.marketplaces, Vec::new());
 }
 
 fn write_auth_projection_plugin(codex_home: &Path, name: &str, include_app: bool) {
@@ -572,10 +602,7 @@ async fn plugin_auth_projection_hides_matching_mcp_with_chatgpt_apps_route() {
 
 #[tokio::test]
 async fn agent_plugin_app_routing_respects_marketplace_and_auth() {
-    for (marketplace, uses_apps, apps_enabled) in [
-        ("test", false, true),
-        ("test", false, false),
-    ] {
+    for (marketplace, uses_apps, apps_enabled) in [("test", false, true), ("test", false, false)] {
         let codex_home = TempDir::new().unwrap();
         let plugin_root = codex_home
             .path()
@@ -4698,7 +4725,8 @@ plugins = true
 }
 
 #[tokio::test]
-async fn list_marketplaces_uses_chatgpt_curated_manifest_for_non_openai_provider_with_chatgpt_auth() {
+async fn list_marketplaces_uses_chatgpt_curated_manifest_for_non_openai_provider_with_chatgpt_auth()
+{
     let tmp = tempfile::tempdir().unwrap();
     let curated_root = curated_plugins_repo_path(tmp.path());
 
@@ -5257,7 +5285,6 @@ enabled = true
 async fn non_curated_plugin_cache_refresh_preserves_manual_priority() {
     let codex_home = TempDir::new().unwrap();
     let marketplace_root = codex_home.path().join("marketplace");
-    fs::create_dir_all(marketplace_root.join(".git")).unwrap();
     write_plugin_with_version(
         &marketplace_root,
         "sample-plugin",
@@ -5276,12 +5303,18 @@ async fn non_curated_plugin_cache_refresh_preserves_manual_priority() {
     );
     write_file(
         &codex_home.path().join(CONFIG_TOML_FILE),
-        r#"[features]
+        &format!(
+            r#"[features]
 plugins = true
+
+[marketplaces.debug]
+source_type = "local"
+source = {marketplace_root:?}
 
 [plugins."sample-plugin@debug"]
 enabled = true
 "#,
+        ),
     );
     let config = load_plugins_config_input(codex_home.path(), &marketplace_root).await;
     let context = PluginMarketplaceContext {
@@ -5335,7 +5368,17 @@ enabled = true
         state.in_flight = false;
     }
 
-    manager.maybe_start_non_curated_plugin_cache_refresh(&context, &marketplaces);
+    // Listing no longer schedules a refresh, so the test schedules the request directly the
+    // way the explicit refresh entry point does.
+    let request = context
+        .non_curated_cache_refresh_request(
+            &manager,
+            &marketplaces,
+            NonCuratedCacheRefreshMode::IfVersionChanged,
+            PluginGitMode::Automatic,
+        )
+        .expect("refresh request");
+    manager.schedule_non_curated_plugin_cache_refresh(request);
 
     {
         let mut state = manager
@@ -5358,7 +5401,15 @@ enabled = true
         .list_marketplaces_for_context(&context, /*include_openai_curated*/ false)
         .unwrap()
         .marketplaces;
-    manager.maybe_start_non_curated_plugin_cache_refresh(&context, &marketplaces);
+    let request = context
+        .non_curated_cache_refresh_request(
+            &manager,
+            &marketplaces,
+            NonCuratedCacheRefreshMode::IfVersionChanged,
+            PluginGitMode::Automatic,
+        )
+        .expect("refresh request");
+    manager.schedule_non_curated_plugin_cache_refresh(request);
 
     let state = manager
         .non_curated_cache_refresh_state
@@ -5426,7 +5477,7 @@ enabled = true
 }
 
 #[test]
-fn refresh_non_curated_plugin_cache_refreshes_configured_git_source() {
+fn automatic_plugin_cache_refresh_refuses_a_configured_git_source() {
     let tmp = tempfile::tempdir().unwrap();
     let repo_root = tmp.path().join("repo");
     let remote_repo = tmp.path().join("remote-plugin-repo");
@@ -5469,15 +5520,34 @@ enabled = true
 "#,
     );
 
+    let automatic = refresh_non_curated_plugin_cache(
+        tmp.path(),
+        &[AbsolutePathBuf::try_from(repo_root.clone()).unwrap()],
+        &["sample-plugin@debug".to_string()],
+    )
+    .expect_err("an unattended cache refresh must not fetch a configured Git source");
     assert!(
-        refresh_non_curated_plugin_cache(
-            tmp.path(),
-            &[AbsolutePathBuf::try_from(repo_root).unwrap()],
-            &["sample-plugin@debug".to_string()],
-        )
-        .expect("cache refresh should materialize configured Git plugin")
+        automatic.contains("does not fetch Git sources"),
+        "unexpected refresh result: {automatic}"
+    );
+    assert!(
+        !tmp.path()
+            .join("plugins/cache/debug/sample-plugin")
+            .exists(),
+        "an unattended refresh must not materialize the Git plugin"
     );
 
+    assert!(
+        refresh_non_curated_plugin_cache_with_mode(
+            tmp.path(),
+            &[AbsolutePathBuf::try_from(repo_root).unwrap()],
+            ["sample-plugin@debug"],
+            NonCuratedCacheRefreshMode::IfVersionChanged,
+            PluginGitMode::Manual,
+        )
+        .expect("a user-requested refresh should materialize the configured Git plugin")
+        .cache_refreshed
+    );
     assert!(
         tmp.path()
             .join("plugins/cache/debug/sample-plugin/1.2.3")

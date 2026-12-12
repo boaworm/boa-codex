@@ -5,7 +5,6 @@ use std::io;
 use codex_utils_pty::Child;
 use codex_utils_pty::Command;
 
-
 pub(super) type Stdin = tokio::process::ChildStdin;
 pub(super) type Stdout = tokio::process::ChildStdout;
 pub(super) type Stderr = tokio::process::ChildStderr;

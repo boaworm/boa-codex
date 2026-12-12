@@ -142,14 +142,29 @@ fn automatic_marketplace_git_ignores_inherited_repository_configuration() {
                     sha: None,
                 },
                 mode,
-            )
-            .expect("materialize automatic or manually installed Git plugin");
-            if matches!(mode, PluginGitMode::Manual) {
-                assert!(
-                    std::fs::read_to_string(materialized.path.as_path().join("manual.txt"))
-                        .expect("read manually filtered checkout")
-                        .starts_with("git version ")
-                );
+            );
+            match mode {
+                // An unattended materialization must refuse a Git source before Git runs, so the
+                // inherited `insteadOf` rewrite can never be reached for it.
+                PluginGitMode::Automatic => {
+                    let error = materialized
+                        .expect_err("an unattended materialization must not fetch a Git source");
+                    assert!(
+                        error.contains("does not fetch Git sources"),
+                        "unexpected materialization result: {error}"
+                    );
+                }
+                PluginGitMode::Manual => assert!(
+                    std::fs::read_to_string(
+                        materialized
+                            .expect("materialize the manually installed Git plugin")
+                            .path
+                            .as_path()
+                            .join("manual.txt")
+                    )
+                    .expect("read manually filtered checkout")
+                    .starts_with("git version "),
+                ),
             }
         }
         return;

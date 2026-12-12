@@ -5,7 +5,6 @@ use crate::error_code::invalid_request;
 use codex_app_server_protocol::PluginAvailability;
 use codex_config::types::McpServerConfig;
 use codex_core::McpRefreshReason;
-use codex_core_plugins::PluginListBackgroundTaskOptions;
 use codex_core_plugins::PluginMarketplaceContext;
 use codex_core_plugins::is_openai_curated_marketplace_name;
 use codex_core_plugins::loader::load_configured_plugin_mcp_servers;
@@ -282,7 +281,7 @@ impl PluginRequestProcessor {
             self.on_effective_plugins_changed(McpRefreshReason::NonCuratedPluginCacheRefreshed)
                 .await;
         }
-        let (data, marketplace_load_errors, local_marketplaces) = if include_local {
+        let (data, marketplace_load_errors) = if include_local {
             let context_for_marketplace_listing = context.clone();
             let plugins_manager_for_marketplace_listing = plugins_manager.clone();
             match tokio::task::spawn_blocking(move || {
@@ -291,12 +290,10 @@ impl PluginRequestProcessor {
                         &context_for_marketplace_listing,
                         /*include_openai_curated*/ true,
                     )?;
-                let local_marketplaces = outcome.marketplaces.clone();
                 Ok::<
                     (
                         Vec<PluginMarketplaceEntry>,
                         Vec<codex_app_server_protocol::MarketplaceLoadErrorInfo>,
-                        Vec<codex_core_plugins::ConfiguredMarketplace>,
                     ),
                     MarketplaceError,
                 >((
@@ -326,7 +323,6 @@ impl PluginRequestProcessor {
                             message: err.message,
                         })
                         .collect(),
-                    local_marketplaces,
                 ))
             })
             .await
@@ -342,15 +338,14 @@ impl PluginRequestProcessor {
                 }
             }
         } else {
-            (Vec::new(), Vec::new(), Vec::new())
+            (Vec::new(), Vec::new())
         };
 
-        if include_local {
-            plugins_manager.maybe_start_plugin_list_background_tasks(
-                &context,
-                PluginListBackgroundTaskOptions { local_marketplaces },
-            );
-        }
+        // Local patch: listing plugins starts no background task. The non-curated cache refresh
+        // it scheduled ran `git clone` / `npm pack` for every configured plugin with a remote
+        // source, so opening /plugins performed outbound fetches chosen by configuration files.
+        // A refresh happens only when a client asks for one (`force_refetch` here, or the
+        // marketplace upgrade command/RPC).
 
         Ok(PluginListResponse {
             marketplaces: data,

@@ -12,7 +12,6 @@ use account_grant::same_account_grant;
 use account_grant::same_account_login;
 
 use chrono::Utc;
-use http::StatusCode;
 use serde::Deserialize;
 #[cfg(test)]
 use serial_test::serial;
@@ -71,13 +70,7 @@ use crate::auth::storage::auth_storage_commit_guard;
 use crate::auth::storage::create_auth_storage;
 use crate::default_client::create_client;
 use crate::default_client::create_default_auth_client;
-use crate::oauth::ErrorBodyLimit;
-use crate::oauth::OAuthClient;
-use crate::oauth::OAuthError;
 use crate::oauth::RefreshReason;
-use crate::oauth::RefreshTokenGrant;
-use crate::oauth::TokenEncoding;
-use crate::oauth::TokenEndpoint;
 use crate::outbound_proxy::AuthRouteConfig;
 use crate::token_data::AccountOAuthProvenance;
 use crate::token_data::TokenData;
@@ -221,13 +214,9 @@ struct ChatgptAuthState {
 const TOKEN_REFRESH_INTERVAL: i64 = 8;
 const CHATGPT_ACCESS_TOKEN_REFRESH_WINDOW_MINUTES: i64 = 5;
 
-const REFRESH_TOKEN_EXPIRED_MESSAGE: &str = "Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.";
-const REFRESH_TOKEN_REUSED_MESSAGE: &str = "Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.";
-const REFRESH_TOKEN_INVALIDATED_MESSAGE: &str = "Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.";
 const REFRESH_TOKEN_UNKNOWN_MESSAGE: &str =
     "Your access token could not be refreshed. Please log out and sign in again.";
 const REFRESH_TOKEN_ACCOUNT_MISMATCH_MESSAGE: &str = "Your access token could not be refreshed because you have since logged out or signed in to another account. Please sign in again.";
-const REFRESH_TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
 pub const REFRESH_TOKEN_URL_OVERRIDE_ENV_VAR: &str = "CODEX_REFRESH_TOKEN_URL_OVERRIDE";
 pub const CLIENT_ID_OVERRIDE_ENV_VAR: &str = "CODEX_APP_SERVER_LOGIN_CLIENT_ID";
 static NEXT_DUMMY_AUTH_ID: AtomicU64 = AtomicU64::new(1);
@@ -239,8 +228,7 @@ const IGNORED_CHATGPT_AUTH_MESSAGE: &str =
 static STORED_ACCOUNT_AUTH_WARNING: OnceLock<()> = OnceLock::new();
 static IGNORED_CHATGPT_AUTH_ENV_WARNING: OnceLock<()> = OnceLock::new();
 // The ChatGPT OAuth token endpoint is unreachable in this build.
-const CHATGPT_TOKEN_REFRESH_DISABLED_MESSAGE: &str =
-    "Your access token could not be refreshed because OpenAI account authentication is not available in this build. Please remove the stored credentials.";
+const CHATGPT_TOKEN_REFRESH_DISABLED_MESSAGE: &str = "Your access token could not be refreshed because OpenAI account authentication is not available in this build. Please remove the stored credentials.";
 
 #[derive(Debug, Error)]
 pub enum RefreshTokenError {
@@ -446,7 +434,14 @@ impl CodexAuth {
         let client = match cached_client {
             Some(client) => client,
             None => {
-                create_default_auth_client(&refresh_token_endpoint(provenance), auth_route_config)?
+                // Local patch: a credential with no recorded token issuer has no authority to
+                // build a transport for. This build has no OpenAI token authority default.
+                let endpoint = refresh_token_endpoint(provenance).ok_or_else(|| {
+                    std::io::Error::other(
+                        "stored provider credentials carry no token issuer; sign in again",
+                    )
+                })?;
+                create_default_auth_client(&endpoint, auth_route_config)?
             }
         };
         let state = ChatgptAuthState {
@@ -950,10 +945,6 @@ impl ChatgptAuth {
 
     fn storage(&self) -> &Arc<dyn AuthStorageBackend> {
         &self.storage
-    }
-
-    fn client(&self) -> &HttpClient {
-        &self.state.client
     }
 
     fn persist_agent_identity_record(
@@ -1680,6 +1671,9 @@ fn same_login_for_persistence(expected: &TokenData, stored: &TokenData) -> bool 
 }
 
 // Persist refreshed tokens into auth storage and update last_refresh.
+// Local patch: the only production caller was the ChatGPT token refresh, which is deleted;
+// the credential-persistence tests still exercise the compare-and-set behaviour.
+#[allow(dead_code)]
 pub(super) fn persist_tokens(
     storage: &Arc<dyn AuthStorageBackend>,
     expected: &TokenData,
@@ -1734,102 +1728,6 @@ fn chatgpt_token_refresh_disabled_error() -> RefreshTokenError {
     ))
 }
 
-// Requests refreshed ChatGPT OAuth tokens from the auth service using a refresh token.
-// The caller is responsible for persisting any returned tokens.
-async fn request_chatgpt_token_refresh(
-    refresh_token: String,
-    endpoint: &str,
-    client_id: &str,
-    client: &HttpClient,
-    refresh_reason: RefreshReason,
-) -> Result<RefreshResponse, RefreshTokenError> {
-    // Local patch: belt and braces for the only ChatGPT token-endpoint request in the
-    // tree. Nothing reaches here because managed ChatGPT auth is never loaded, and
-    // refresh_and_persist_chatgpt_token already refuses.
-    if true {
-        return Err(chatgpt_token_refresh_disabled_error());
-    }
-    let oauth = OAuthClient::new(
-        client,
-        TokenEndpoint {
-            url: endpoint,
-            client_id,
-            encoding: TokenEncoding::Json,
-            timeout: Some(Duration::from_secs(45)),
-            error_body_limit: ErrorBodyLimit::Unlimited,
-        },
-    );
-    match oauth
-        .refresh(RefreshTokenGrant {
-            refresh_token: &refresh_token,
-            resource: None,
-            refresh_reason: Some(refresh_reason),
-        })
-        .await
-    {
-        Ok(response) => Ok(response),
-        Err(OAuthError::Rejected(rejection)) => {
-            if let Some(codex_http_client::HttpError::Policy(denied)) = rejection.body_read_error {
-                return Err(denied.into());
-            }
-            let status = rejection.status;
-            // The IdP controls the response body and may echo credential material.
-            tracing::error!(%status, "Failed to refresh token");
-            let code = rejection.detail.error_code();
-            let is_invalid_grant_bad_request = status == StatusCode::BAD_REQUEST
-                && code.is_some_and(|code| code.eq_ignore_ascii_case("invalid_grant"));
-            let failed = classify_refresh_token_failure(code, is_invalid_grant_bad_request);
-            if status == StatusCode::UNAUTHORIZED
-                || failed.reason != RefreshTokenFailedReason::Other
-                || is_invalid_grant_bad_request
-            {
-                Err(RefreshTokenError::Permanent(failed))
-            } else {
-                Err(RefreshTokenError::Transient(std::io::Error::other(
-                    format!("Failed to refresh token: {status}"),
-                )))
-            }
-        }
-        Err(OAuthError::Transport(error)) => Err(error.into()),
-        Err(error @ OAuthError::InvalidResponse) => {
-            Err(RefreshTokenError::Transient(std::io::Error::other(error)))
-        }
-    }
-}
-
-fn classify_refresh_token_failure(
-    code: Option<&str>,
-    is_invalid_grant_bad_request: bool,
-) -> RefreshTokenFailedError {
-    let normalized_code = code.map(str::to_ascii_lowercase);
-    let reason = match normalized_code.as_deref() {
-        Some("refresh_token_expired") => RefreshTokenFailedReason::Expired,
-        Some("refresh_token_reused") => RefreshTokenFailedReason::Exhausted,
-        Some("refresh_token_invalidated") => RefreshTokenFailedReason::Revoked,
-        _ => RefreshTokenFailedReason::Other,
-    };
-
-    if reason == RefreshTokenFailedReason::Other && !is_invalid_grant_bad_request {
-        tracing::warn!("Encountered unknown response while refreshing token");
-    }
-
-    let message = match reason {
-        RefreshTokenFailedReason::Expired => REFRESH_TOKEN_EXPIRED_MESSAGE.to_string(),
-        RefreshTokenFailedReason::Exhausted => REFRESH_TOKEN_REUSED_MESSAGE.to_string(),
-        RefreshTokenFailedReason::Revoked => REFRESH_TOKEN_INVALIDATED_MESSAGE.to_string(),
-        RefreshTokenFailedReason::Other => REFRESH_TOKEN_UNKNOWN_MESSAGE.to_string(),
-    };
-
-    RefreshTokenFailedError::new(reason, message)
-}
-
-#[derive(Deserialize, Clone)]
-struct RefreshResponse {
-    id_token: Option<String>,
-    access_token: Option<String>,
-    refresh_token: Option<String>,
-}
-
 // Shared constant for token refresh (client id used for oauth token refresh flow)
 pub const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 
@@ -1840,12 +1738,18 @@ pub fn oauth_client_id() -> String {
         .unwrap_or_else(|| CLIENT_ID.to_string())
 }
 
-fn refresh_token_endpoint(provenance: Option<&AccountOAuthProvenance>) -> String {
-    std::env::var(REFRESH_TOKEN_URL_OVERRIDE_ENV_VAR).unwrap_or_else(|_| {
-        provenance
-            .map(|provenance| format!("{}/oauth/token", provenance.issuer.trim_end_matches('/')))
-            .unwrap_or_else(|| REFRESH_TOKEN_URL.to_string())
-    })
+/// The token endpoint a stored credential's own issuer names, or the explicit override.
+///
+/// There is no built-in default: this build never refreshes a ChatGPT credential, so a
+/// credential without provenance has no authority and the caller must refuse it.
+fn refresh_token_endpoint(provenance: Option<&AccountOAuthProvenance>) -> Option<String> {
+    if let Ok(endpoint) = std::env::var(REFRESH_TOKEN_URL_OVERRIDE_ENV_VAR) {
+        let endpoint = endpoint.trim();
+        if !endpoint.is_empty() {
+            return Some(endpoint.to_string());
+        }
+    }
+    provenance.map(|provenance| format!("{}/oauth/token", provenance.issuer.trim_end_matches('/')))
 }
 
 impl AuthDotJson {
@@ -3610,82 +3514,14 @@ impl AuthManager {
     // reloads the in-memory cache so callers immediately observe new tokens.
     async fn refresh_and_persist_chatgpt_token(
         &self,
-        auth: &ChatgptAuth,
-        tokens: TokenData,
-        reason: RefreshReason,
+        _auth: &ChatgptAuth,
+        _tokens: TokenData,
+        _reason: RefreshReason,
     ) -> Result<(), RefreshTokenError> {
         // Local patch: refuse to refresh a ChatGPT credential, so a cached one can never
-        // reach the token authority. Proactive and forced refresh both report this error.
-        if true {
-            return Err(chatgpt_token_refresh_disabled_error());
-        }
-        let endpoint = refresh_token_endpoint(tokens.oauth_provenance.as_ref());
-        let client_id = tokens
-            .oauth_provenance
-            .as_ref()
-            .map(|provenance| provenance.client_id.clone())
-            .unwrap_or_else(oauth_client_id);
-        let previous_unsettled = self
-            .unsettled_chatgpt_refresh
-            .lock()
-            .map_err(|_| std::io::Error::other("Refresh progress is unavailable."))?
-            .replace(tokens.clone());
-        let result: Result<(), RefreshTokenError> = async {
-            let refresh_response = request_chatgpt_token_refresh(
-                tokens.refresh_token.clone(),
-                &endpoint,
-                &client_id,
-                auth.client(),
-                reason,
-            )
-            .await?;
-
-            // An explicit override may send refresh to another authority. Retain provenance
-            // only when the endpoint used by this request matches the recorded issuer.
-            let provenance = tokens.oauth_provenance.clone().filter(|provenance| {
-                endpoint == format!("{}/oauth/token", provenance.issuer.trim_end_matches('/'))
-            });
-
-            let storage = Arc::clone(auth.storage());
-            let originator = codex_otel::auth_storage::AuthStorageOriginator::current();
-            tokio::task::spawn_blocking(move || {
-                originator.sync_scope(|| {
-                    persist_tokens(
-                        &storage,
-                        &tokens,
-                        provenance,
-                        refresh_response.id_token,
-                        refresh_response.access_token,
-                        refresh_response.refresh_token,
-                    )
-                })
-            })
-            .await
-            .map_err(|_| {
-                RefreshTokenError::Transient(std::io::Error::other(
-                    "credential persistence task failed",
-                ))
-            })?
-            .map_err(RefreshTokenError::from)?;
-            Ok(())
-        }
-        .await;
-        // Dropping this future while exchange or persistence is pending leaves
-        // the attempted generation recorded. A known failure cannot settle an
-        // earlier cancelled attempt; successful persistence can.
-        *self
-            .unsettled_chatgpt_refresh
-            .lock()
-            .map_err(|_| std::io::Error::other("Refresh progress is unavailable."))? =
-            if result.is_ok() {
-                None
-            } else {
-                previous_unsettled
-            };
-        result?;
-        self.reload().await;
-
-        Ok(())
+        // reach a token authority. Proactive and forced refresh both report this error, and
+        // no request to a token endpoint exists in this crate any more.
+        Err(chatgpt_token_refresh_disabled_error())
     }
 }
 

@@ -54,6 +54,7 @@ use crate::noise_relay::noise_relay_websocket_config;
 use crate::relay::HARNESS_KEY_VALIDATION_TIMEOUT;
 use crate::relay::harness_connection_from_websocket;
 use crate::trace_context::current_rendezvous_headers;
+use crate::transport_destination::require_loopback_destination;
 
 const MAX_STDIO_STDERR_LOG_LINE_LEN: u64 = 8 * 1024;
 const ENVIRONMENT_CLIENT_NAME: &str = "codex-environment";
@@ -575,6 +576,12 @@ impl ExecServerClient {
     ) -> Result<JsonRpcConnection, ExecServerError> {
         ensure_rustls_crypto_provider();
         let websocket_url = args.websocket_url.clone();
+        // Local patch: every remote exec-server transport ends up here, so this is where the
+        // destination is checked. A remote environment carries the session's shell commands and
+        // file reads/writes, and its URL can come from configuration, an environment variable or
+        // an app-server registration; only a server on this machine is accepted.
+        require_loopback_destination("exec-server websocket url", websocket_url.as_str())
+            .map_err(ExecServerError::Protocol)?;
         let connect_timeout = args.connect_timeout;
         let mut request = websocket_url
             .as_str()

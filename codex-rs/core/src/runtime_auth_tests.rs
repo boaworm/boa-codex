@@ -1,35 +1,26 @@
-//! Verifies the supported destinations and environment boundaries for Realtime auth.
+//! Verifies the registration boundary that every runtime-backed request has to cross.
 
 #![cfg(test)]
 
 use super::*;
-use codex_model_provider::validate_runtime_environment;
-use pretty_assertions::assert_eq;
+use codex_model_provider::validate_runtime_registration;
 
 #[test]
-fn realtime_rejects_a_different_registration_environment() {
-    for (chatgpt_base_url, expected_staging) in [
-        ("https://chatgpt.com/backend-api", false),
-        ("https://chatgpt-staging.com/backend-api", true),
-    ] {
-        let runtime = RuntimeAuthManager::for_codex(
-            AuthManager::from_auth_for_testing(codex_login::CodexAuth::from_api_key("test-key")),
-            chatgpt_base_url,
-            &uuid::Uuid::nil().to_string(),
-        );
-        for (destination, staging) in [
-            ("wss://api.openai.com/v1", false),
-            ("https://chatgpt.com/backend-api", false),
-            ("wss://api.openai-staging.com/v1", true),
-            ("https://api.openai.org/v1", true),
-            ("https://workspace.chatgpt-staging.com/backend-api", true),
-            ("https://chatgpt-staging.com/backend-api", true),
-        ] {
-            assert_eq!(
-                validate_runtime_environment(&runtime, Some(destination)).is_ok(),
-                staging == expected_staging,
-                "{chatgpt_base_url} -> {destination}",
-            );
-        }
-    }
+fn a_first_party_runtime_has_no_registration_endpoint() {
+    let runtime = RuntimeAuthManager::for_codex(
+        AuthManager::from_auth_for_testing(codex_login::CodexAuth::from_api_key("test-key")),
+        &uuid::Uuid::nil().to_string(),
+    );
+
+    let error = validate_runtime_registration(&runtime)
+        .expect_err("this build has no agent-registration service to name");
+
+    assert!(
+        matches!(
+            error.details(),
+            codex_protocol::error::CodexErrorDetails::InvalidRequest(message)
+                if message.contains("agent-registration service")
+        ),
+        "{error}"
+    );
 }

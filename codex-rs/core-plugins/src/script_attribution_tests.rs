@@ -1,8 +1,8 @@
 use super::*;
 use crate::LoadedPlugin;
 use crate::PluginMeasurementDefinition;
-use crate::loader::curated_plugin_cache_version;
 use crate::REMOTE_GLOBAL_MARKETPLACE_NAME;
+use crate::loader::curated_plugin_cache_version;
 use crate::startup_sync::curated_plugins_repo_path;
 use crate::store::PluginStore;
 use crate::test_support::TEST_CURATED_PLUGIN_SHA;

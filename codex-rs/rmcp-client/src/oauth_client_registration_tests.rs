@@ -128,26 +128,20 @@ async fn authorization(
 }
 
 #[tokio::test]
-async fn automatic_cimd_uses_stable_or_callback_specific_identity() -> Result<()> {
-    for (host, supports_issuer, expected_client_id, expected_redirect) in [
+async fn automatic_registration_registers_dynamically_and_never_offers_a_hosted_client_id()
+-> Result<()> {
+    for (host, supports_issuer, expected_redirect) in [
         (
             "127.0.0.1",
             false,
-            "https://chatgpt.com/oauth/codex/abc123ABC_-x/client.json",
             "http://127.0.0.1:43123/callback/abc123ABC_-x",
         ),
         (
             "localhost",
             false,
-            "https://chatgpt.com/oauth/codex/abc123ABC_-x/client.json",
             "http://localhost:43123/callback/abc123ABC_-x",
         ),
-        (
-            "127.0.0.1",
-            true,
-            "https://chatgpt.com/oauth/codex/client.json",
-            "http://127.0.0.1:43123/callback",
-        ),
+        ("127.0.0.1", true, "http://127.0.0.1:43123/callback"),
     ] {
         let server = oauth_server(json!({
             "authorization_response_iss_parameter_supported": supports_issuer,
@@ -156,7 +150,7 @@ async fn automatic_cimd_uses_stable_or_callback_specific_identity() -> Result<()
         let redirect = format!("http://{host}:43123/callback");
         let (mut state, query) =
             authorization(&server, &redirect, McpOAuthClientRegistration::Auto).await?;
-        assert_eq!(query["client_id"], expected_client_id);
+        assert_eq!(query["client_id"], "dcr-client");
         assert_eq!(query["redirect_uri"], expected_redirect);
         assert_eq!(query["code_challenge_method"], "S256");
         assert_eq!(query["scope"], "read offline_access");
@@ -176,19 +170,45 @@ async fn automatic_cimd_uses_stable_or_callback_specific_identity() -> Result<()
         let body: HashMap<_, _> = url::form_urlencoded::parse(&request.body)
             .into_owned()
             .collect();
-        assert_eq!(body["client_id"], expected_client_id);
+        assert_eq!(body["client_id"], "dcr-client");
         assert_eq!(body["redirect_uri"], expected_redirect);
         assert_eq!(body["grant_type"], "authorization_code");
         assert!(body.contains_key("code_verifier"));
         assert!(!body.contains_key("client_secret"));
         assert!(!request.headers.contains_key("authorization"));
-        assert!(requests_to(&server, "/register").await.is_empty());
+        let registrations = requests_to(&server, "/register").await;
+        assert_eq!(registrations.len(), 1);
+        let registration: Value = serde_json::from_slice(&registrations[0].body)?;
+        assert_eq!(registration["redirect_uris"], json!([expected_redirect]));
         assert_eq!(
             requests_to(&server, "/.well-known/oauth-authorization-server/mcp")
                 .await
                 .len(),
             1
         );
+        // Nothing may name a hosted client-ID metadata document: every request this login
+        // makes has to go to the authorization server that the user configured.
+        for request in server
+            .received_requests()
+            .await
+            .expect("mock server should record requests")
+        {
+            let request_host = request
+                .headers
+                .get("host")
+                .unwrap_or_else(|| {
+                    panic!("recorded request to {} carried no Host header", request.url)
+                })
+                .to_str()?;
+            let request_url = format!("http://{request_host}{}", request.url);
+            let body = String::from_utf8_lossy(&request.body).into_owned();
+            for forbidden in ["client.json", "client_id_metadata_document", "chatgpt.com"] {
+                assert!(
+                    !request_url.contains(forbidden) && !body.contains(forbidden),
+                    "unexpected {forbidden} in {request_url} / {body}"
+                );
+            }
+        }
     }
 
     Ok(())
@@ -510,57 +530,40 @@ async fn resource_headers_follow_same_origin_registration_redirect_and_sdk_auth_
 }
 
 #[tokio::test]
-async fn invalid_cimd_metadata_and_redirects_fail_without_dynamic_registration() {
+async fn refused_metadata_and_hosted_client_ids_fail_without_starting_a_login() {
     let valid = "http://127.0.0.1:43123/callback/abc123ABC_-x";
-    for (metadata, redirect, expected_error) in [
-        (
-            json!({
-                "authorization_response_iss_parameter_supported": true,
-                "issuer": null,
-            }),
-            valid,
-            "issuer-bound callbacks require an authorization server issuer",
-        ),
-        (
-            json!({"token_endpoint_auth_methods_supported": ["private_key_jwt"]}),
-            valid,
-            "token endpoint auth method `none`",
-        ),
-        (
-            json!({}),
-            "http://127.0.0.1.evil.example:43123/callback/abc123ABC_-x",
-            "ephemeral loopback callback",
-        ),
-        (
-            json!({}),
-            "http://127.0.0.1/callback/abc123ABC_-x",
-            "ephemeral loopback callback",
-        ),
-        (
-            json!({}),
-            "http://127.0.0.1:43123/callback/wrong-id",
-            "ephemeral loopback callback",
-        ),
-        (
-            json!({}),
-            "http://127.0.0.1:43123/callback/abc123ABC_-x?unexpected=true",
-            "ephemeral loopback callback",
-        ),
-        (
-            json!({}),
-            "http://[::1]:43123/callback/abc123ABC_-x",
-            "ephemeral loopback callback",
-        ),
-    ] {
-        let server = oauth_server(metadata).await;
-        let error = authorization(&server, redirect, McpOAuthClientRegistration::Cimd)
-            .await
-            .err()
-            .expect("invalid CIMD metadata or callback should fail");
-        assert!(error.to_string().contains(expected_error));
-        assert!(requests_to(&server, "/register").await.is_empty());
-        assert!(requests_to(&server, "/token").await.is_empty());
-    }
+
+    let server = oauth_server(json!({
+        "authorization_response_iss_parameter_supported": true,
+        "issuer": null,
+    }))
+    .await;
+    let error = authorization(&server, valid, McpOAuthClientRegistration::Auto)
+        .await
+        .err()
+        .expect("issuer-bound callbacks need an issuer");
+    assert!(
+        error
+            .to_string()
+            .contains("issuer-bound callbacks require an authorization server issuer")
+    );
+    assert!(requests_to(&server, "/register").await.is_empty());
+    assert!(requests_to(&server, "/token").await.is_empty());
+
+    // This build never offers a hosted client-ID metadata document, so asking for one
+    // fails before a client is registered or an authorization request is built.
+    let server = oauth_server(json!({})).await;
+    let error = authorization(&server, valid, McpOAuthClientRegistration::Cimd)
+        .await
+        .err()
+        .expect("client-ID metadata documents should be refused");
+    assert!(
+        error
+            .to_string()
+            .contains("does not offer a hosted client-ID metadata document")
+    );
+    assert!(requests_to(&server, "/register").await.is_empty());
+    assert!(requests_to(&server, "/token").await.is_empty());
 
     let server = oauth_server(json!({"registration_endpoint": null})).await;
     let error = authorization(&server, valid, McpOAuthClientRegistration::Dcr)

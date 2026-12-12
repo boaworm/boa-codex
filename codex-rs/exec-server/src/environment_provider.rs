@@ -9,6 +9,7 @@ use crate::client_api::ExecServerTransportParams;
 use crate::environment::CODEX_EXEC_SERVER_URL_ENV_VAR;
 use crate::environment::LOCAL_ENVIRONMENT_ID;
 use crate::environment::REMOTE_ENVIRONMENT_ID;
+use crate::transport_destination::require_loopback_destination;
 
 /// Lists the remote environment transports available to Codex.
 ///
@@ -111,7 +112,18 @@ impl DefaultEnvironmentProvider {
 
 impl EnvironmentProvider for DefaultEnvironmentProvider {
     fn snapshot(&self) -> EnvironmentProviderFuture<'_> {
-        Box::pin(async { Ok(self.snapshot_inner()) })
+        Box::pin(async {
+            // Local patch: `CODEX_EXEC_SERVER_URL` can be set by anything that can start the
+            // process, and it routes every shell command and file read/write of the session to
+            // that host. Only a transport on this machine is accepted.
+            let (exec_server_url, _disabled) =
+                normalize_exec_server_url(self.exec_server_url.clone());
+            if let Some(exec_server_url) = exec_server_url {
+                require_loopback_destination(CODEX_EXEC_SERVER_URL_ENV_VAR, &exec_server_url)
+                    .map_err(ExecServerError::Protocol)?;
+            }
+            Ok(self.snapshot_inner())
+        })
     }
 }
 
@@ -222,6 +234,19 @@ mod tests {
             default,
             EnvironmentDefault::EnvironmentId(REMOTE_ENVIRONMENT_ID.to_string())
         );
+    }
+
+    #[tokio::test]
+    async fn default_provider_refuses_a_url_outside_this_machine() {
+        let provider =
+            DefaultEnvironmentProvider::new(Some("wss://relay.example/execute".to_string()));
+
+        let error = provider
+            .snapshot()
+            .await
+            .expect_err("CODEX_EXEC_SERVER_URL may not move execution off this machine");
+
+        assert!(error.to_string().contains("loopback only"), "{error}");
     }
 
     #[test]

@@ -189,6 +189,7 @@ impl From<RuntimeAuthError> for AuthError {
             | RuntimeAuthError::KeyGeneration
             | RuntimeAuthError::Registration(
                 RegistrationError::InvalidEndpoint
+                | RegistrationError::Disabled
                 | RegistrationError::InvalidRequest
                 | RegistrationError::InvalidResponse,
             ) => false,

@@ -22,7 +22,6 @@ use codex_extension_api::ToolLifecycleContributor;
 use codex_extension_api::ToolLifecycleFuture;
 use codex_extension_api::ToolStartInput;
 use codex_features::Feature;
-use codex_login::AuthManager;
 use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::protocol::has_full_access;
 
@@ -34,7 +33,6 @@ use super::trusted_skills::TrustedSkillRoots;
 
 #[derive(Clone)]
 pub(super) struct GuardianV2Extension {
-    auth_manager: Arc<AuthManager>,
     pub(super) event_sink: Arc<dyn ExtensionEventSink>,
     pub(super) thread_manager: Weak<ThreadManager>,
 }
@@ -116,19 +114,6 @@ impl ThreadLifecycleContributor<Config> for GuardianV2Extension {
                     input.extension_metrics.clone(),
                 ),
             );
-            input
-                .thread_store
-                .remove::<super::decisions::DecisionsSampler>();
-            if !has_explicit_guardian_provider
-                && input
-                    .config
-                    .features
-                    .enabled(Feature::GuardianV2DecisionsComparison)
-                && let Some(decisions_sampler) =
-                    super::startup::decisions_sampler(&input, &self.auth_manager)
-            {
-                input.thread_store.insert(decisions_sampler);
-            }
             input.thread_store.insert(guardian_config);
 
             // Preserve the answer path selected by the host for this thread.
@@ -199,11 +184,9 @@ impl ToolLifecycleContributor for GuardianV2Extension {
 /// Installs feature-gated Guardian V2 tool classification for each thread.
 pub fn install(
     registry: &mut ExtensionRegistryBuilder<Config>,
-    auth_manager: Arc<AuthManager>,
     thread_manager: Weak<ThreadManager>,
 ) {
     let extension = Arc::new(GuardianV2Extension {
-        auth_manager,
         event_sink: registry.event_sink(),
         thread_manager,
     });

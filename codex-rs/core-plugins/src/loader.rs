@@ -1550,6 +1550,27 @@ pub(crate) fn materialize_marketplace_plugin_source_with_mode(
     source: &MarketplacePluginSource,
     mode: PluginGitMode,
 ) -> Result<MaterializedMarketplacePluginSource, String> {
+    // Local patch: an unattended operation materializes local sources only. Automatic mode used
+    // to run `git clone` / `npm pack` for every configured plugin with a remote source before the
+    // version check, so a marketplace entry decided the destination of a background fetch and a
+    // process was started for it. An explicit install or refresh (Manual mode) still fetches.
+    if matches!(mode, PluginGitMode::Automatic) {
+        match source {
+            MarketplacePluginSource::Local { .. } => {}
+            MarketplacePluginSource::Git { url, .. } => {
+                return Err(format!(
+                    "automatic plugin cache refresh does not fetch Git sources ({url}); \
+                     request a plugin refresh or marketplace upgrade to fetch it"
+                ));
+            }
+            MarketplacePluginSource::Npm { package, .. } => {
+                return Err(format!(
+                    "automatic plugin cache refresh does not fetch npm sources ({package}); \
+                     request a plugin refresh to fetch it"
+                ));
+            }
+        }
+    }
     match source {
         MarketplacePluginSource::Local { path } => Ok(MaterializedMarketplacePluginSource {
             path: path.clone(),

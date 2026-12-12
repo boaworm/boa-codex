@@ -26,6 +26,7 @@ use crate::payload::PayloadCapture;
 use crate::payload::RawPayloadId;
 use crate::payload::RawPayloadKind;
 use crate::payload::RawPayloadRef;
+use crate::private::create_private_file;
 
 const WINDOW_LOG: u32 = 23;
 // One match window per shard lets a 16 MiB hosted export admit whole media shards.
@@ -103,7 +104,7 @@ impl ShardWriter {
         }
         self.finish_stream(stream_index(kind))?;
         let number = self.last_number + 1;
-        let mut file = File::create_new(shard_path(&self.directory, number))?;
+        let mut file = create_private_file(&shard_path(&self.directory, number))?;
         file.write_all(&frame)?;
         self.closed_bytes += frame.len() as u64;
         self.last_number = number;
@@ -125,7 +126,7 @@ impl ShardWriter {
             None => {
                 let number = self.last_number + 1;
                 let path = shard_path(&self.directory, number);
-                let file = File::create_new(&path)
+                let file = create_private_file(&path)
                     .with_context(|| format!("create shard {}", path.display()))?;
                 self.last_number = number;
                 self.active[stream].insert(ActiveShard {

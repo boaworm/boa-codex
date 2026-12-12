@@ -14,6 +14,7 @@ mod inference;
 mod mcp;
 mod model;
 mod payload;
+mod private;
 mod protocol_event;
 mod raw_event;
 mod reducer;

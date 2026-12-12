@@ -23,6 +23,9 @@ use zeroize::Zeroizing;
 
 /// One initialization, including retries. Neither this key nor the resulting runtime is persisted.
 pub struct RuntimeRegistration {
+    // Local patch: this id was the `Idempotency-Key` of the registration request, which this build
+    // never sends. One initialization still keeps one id, so retries and tests can name the attempt.
+    #[allow(dead_code)]
     pub(crate) initialization_id: Uuid,
     pub(crate) request: RuntimeRegistrationRequest,
     pub(crate) signing_key: Arc<SigningKey>,

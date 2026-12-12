@@ -128,45 +128,14 @@ pub fn validate_runtime_destination(destination: Option<&str>) -> CodexResult<()
     Ok(())
 }
 
-/// Do not send a provider's credentials to registration in another OpenAI environment.
-pub fn validate_runtime_environment(
-    runtime: &RuntimeAuthManager,
-    destination: Option<&str>,
-) -> CodexResult<()> {
-    let registration_url = runtime
+/// Require a registration endpoint before any request uses the runtime's credential.
+///
+/// A first-party credential has no endpoint in this build, so this reports that instead of
+/// letting the request prepare an assertion that cannot be registered.
+pub fn validate_runtime_registration(runtime: &RuntimeAuthManager) -> CodexResult<()> {
+    runtime
         .registration_url()
         .map_err(|err| CodexErr::InvalidRequest(err.to_string()))?;
-    let registration_is_staging = match registration_url
-        .host_str()
-        .map(|host| host.trim_end_matches('.'))
-    {
-        Some("auth.openai.com") => false,
-        Some("auth.api.openai.org") => true,
-        // Explicit registration targets also support local test servers.
-        _ => return Ok(()),
-    };
-    let destination_is_staging = match destination {
-        Some(destination) => {
-            let destination = url::Url::parse(destination)
-                .map_err(|_| CodexErr::InvalidRequest("invalid runtime auth destination".into()))?;
-            let host = destination
-                .host_str()
-                .unwrap_or_default()
-                .trim_end_matches('.');
-            matches!(
-                host,
-                "api.openai.org" | "api.openai-staging.com" | "chatgpt-staging.com"
-            ) || host.ends_with(".chatgpt-staging.com")
-        }
-        // Both implicit model-provider defaults use production.
-        None => false,
-    };
-    if registration_is_staging != destination_is_staging {
-        return Err(CodexErr::InvalidRequest(
-            "Requests must use the same production or staging environment as runtime registration"
-                .into(),
-        ));
-    }
     Ok(())
 }
 
@@ -180,7 +149,7 @@ pub fn runtime_auth_for_url<'a>(
     }
     let runtime = runtime.filter(|_| classify_openai_api_url(url) == OpenAiDestination::Supported);
     if let Some((manager, _)) = runtime {
-        validate_runtime_environment(manager, Some(url))?;
+        validate_runtime_registration(manager)?;
     }
     Ok(runtime)
 }

@@ -597,8 +597,7 @@ fn assert_dynamic_status(response: &ListMcpServerStatusResponse, process_label: 
 }
 
 #[tokio::test]
-async fn oauth_login_automatically_selects_callback_specific_cimd_without_metadata_issuer()
--> Result<()> {
+async fn oauth_login_registers_dynamically_when_cimd_is_advertised() -> Result<()> {
     let responses_server = create_mock_responses_server_sequence_unchecked(Vec::new()).await;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let base_url = format!("http://{}", listener.local_addr()?);
@@ -720,14 +719,18 @@ async fn oauth_login_automatically_selects_callback_specific_cimd_without_metada
     let callback_id = callback_url
         .path()
         .strip_prefix("/callback/")
-        .expect("issuerless CIMD should use a resource-specific callback");
-    let client_id = format!("https://chatgpt.com/oauth/codex/{callback_id}/client.json");
+        .expect("an issuerless server should use a resource-specific callback")
+        .to_string();
+    assert!(!callback_id.is_empty());
+    // No hosted client-ID metadata document is offered, so the client registers at the
+    // authorization server's own endpoint instead.
+    let client_id = "unexpected-dcr-client".to_string();
     assert_eq!(parameters.get("client_id"), Some(&client_id));
     assert_eq!(
         parameters.get("code_challenge_method").map(String::as_str),
         Some("S256")
     );
-    assert_eq!(registrations.load(Ordering::SeqCst), 0);
+    assert_eq!(registrations.load(Ordering::SeqCst), 1);
 
     callback_url
         .query_pairs_mut()
@@ -742,7 +745,7 @@ async fn oauth_login_automatically_selects_callback_specific_cimd_without_metada
     let (token_request, token_authorization) =
         timeout(DEFAULT_READ_TIMEOUT, token_request_rx.recv())
             .await?
-            .expect("CIMD authorization should exchange its authorization code");
+            .expect("the login should exchange its authorization code");
     let token_parameters = url::form_urlencoded::parse(token_request.as_bytes())
         .into_owned()
         .collect::<BTreeMap<String, String>>();
@@ -774,7 +777,7 @@ async fn oauth_login_automatically_selects_callback_specific_cimd_without_metada
             error: None,
         }
     );
-    assert_eq!(registrations.load(Ordering::SeqCst), 0);
+    assert_eq!(registrations.load(Ordering::SeqCst), 1);
 
     let request_id = app_server
         .send_raw_request("config/mcpServer/reload", /*params*/ None)
@@ -803,7 +806,7 @@ async fn oauth_login_automatically_selects_callback_specific_cimd_without_metada
             .expect("MCP startup should use the access token"),
         "Bearer cimd-access-token"
     );
-    assert_eq!(registrations.load(Ordering::SeqCst), 0);
+    assert_eq!(registrations.load(Ordering::SeqCst), 1);
 
     oauth_server_handle.abort();
     let _ = oauth_server_handle.await;

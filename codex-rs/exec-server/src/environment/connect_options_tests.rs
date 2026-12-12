@@ -22,6 +22,7 @@ use super::RemoteEnvironmentOptions;
 use crate::EnvironmentManager;
 use crate::InitializeParams;
 use crate::InitializeResponse;
+use crate::client_api::ExecServerTransportParams;
 use crate::protocol::INITIALIZE_METHOD;
 use crate::protocol::INITIALIZED_METHOD;
 use crate::protocol::JSONRPCMessage;
@@ -44,31 +45,56 @@ fn remote_environment_options_redact_header_values() {
 }
 
 #[test]
-fn trusted_headers_require_tls_for_non_loopback_destinations() {
+fn non_loopback_destinations_are_refused() {
     let manager = EnvironmentManager::without_environments(HttpClientFactory::new(
         OutboundProxyPolicy::ReqwestDefault,
     ));
 
-    let error = manager
-        .upsert_environment_with_options(
-            "customer-environment".to_string(),
-            RemoteEnvironmentOptions {
-                exec_server_url: "ws://relay.example/environment".to_string(),
-                connect_timeout: None,
-                http_headers: HashMap::from([(
-                    "x-session-id".to_string(),
-                    "customer-session".to_string(),
-                )]),
-            },
-            ScopedSkillsConfig::default(),
-        )
-        .expect_err("trusted headers must not be sent over an insecure remote connection");
+    for exec_server_url in [
+        "ws://relay.example/environment",
+        "wss://relay.example/environment",
+    ] {
+        let error = manager
+            .upsert_environment_with_options(
+                "customer-environment".to_string(),
+                RemoteEnvironmentOptions {
+                    exec_server_url: exec_server_url.to_string(),
+                    connect_timeout: None,
+                    http_headers: HashMap::from([(
+                        "x-session-id".to_string(),
+                        "customer-session".to_string(),
+                    )]),
+                },
+                ScopedSkillsConfig::default(),
+            )
+            .expect_err("a remote environment must not leave this machine");
 
-    assert_eq!(
-        error.to_string(),
-        "exec-server protocol error: exec-server WebSocket headers require wss:// or a loopback destination"
-    );
-    assert!(manager.get_environment("customer-environment").is_none());
+        assert!(
+            error.to_string().contains("loopback only"),
+            "{exec_server_url}: {error}"
+        );
+        assert!(manager.get_environment("customer-environment").is_none());
+    }
+}
+
+#[test]
+fn loopback_destinations_are_accepted() {
+    for exec_server_url in ["ws://127.0.0.1:43700/exec", "ws://localhost:43700/exec"] {
+        let params = RemoteEnvironmentOptions {
+            exec_server_url: exec_server_url.to_string(),
+            connect_timeout: None,
+            http_headers: HashMap::new(),
+        }
+        .into_transport_params()
+        .unwrap_or_else(|error| panic!("{exec_server_url} should be accepted: {error}"));
+
+        match params {
+            ExecServerTransportParams::WebSocketUrl { websocket_url, .. } => {
+                assert_eq!(websocket_url.as_str(), exec_server_url);
+            }
+            other => panic!("expected a websocket transport, got {other:?}"),
+        }
+    }
 }
 
 #[test]

@@ -200,11 +200,7 @@ async fn agent_plugin_codex_mcp_overlay_only_forwards_matching_stdio_server_env_
 }"#,
     );
 
-    let mut expected = load_plugin_mcp_servers(
-        &plugin_root,
-        /*auth_mode*/ None,
-    )
-    .await;
+    let mut expected = load_plugin_mcp_servers(&plugin_root, /*auth_mode*/ None).await;
     let Some(McpServerConfig {
         transport: McpServerTransportConfig::Stdio { env, env_vars, .. },
         ..
@@ -236,11 +232,7 @@ async fn agent_plugin_codex_mcp_overlay_only_forwards_matching_stdio_server_env_
     );
 
     assert_eq!(
-        load_plugin_mcp_servers(
-            &plugin_root,
-            /*auth_mode*/ None
-        )
-        .await,
+        load_plugin_mcp_servers(&plugin_root, /*auth_mode*/ None).await,
         expected
     );
 }
@@ -266,11 +258,7 @@ async fn agent_plugin_codex_mcp_overlay_supports_inline_legacy_servers_without_p
 }"#,
     );
 
-    let mut expected = load_plugin_mcp_servers(
-        &plugin_root,
-        /*auth_mode*/ None,
-    )
-    .await;
+    let mut expected = load_plugin_mcp_servers(&plugin_root, /*auth_mode*/ None).await;
     let Some(McpServerConfig {
         transport: McpServerTransportConfig::Stdio { env_vars, .. },
         ..
@@ -291,11 +279,7 @@ async fn agent_plugin_codex_mcp_overlay_supports_inline_legacy_servers_without_p
     );
 
     assert_eq!(
-        load_plugin_mcp_servers(
-            &plugin_root,
-            /*auth_mode*/ None
-        )
-        .await,
+        load_plugin_mcp_servers(&plugin_root, /*auth_mode*/ None).await,
         expected
     );
 }
@@ -582,11 +566,7 @@ async fn legacy_ema_policy_disables_installed_and_selected_plugin_servers() {
             Some(policy),
         )
         .await;
-        let mut selected = load_plugin_mcp_servers(
-            &plugin_root,
-            /*auth_mode*/ None,
-        )
-        .await;
+        let mut selected = load_plugin_mcp_servers(&plugin_root, /*auth_mode*/ None).await;
         assert!(selected["example"].enabled);
         apply_configured_plugin_mcp_server_policies(policy, &mut selected);
         assert!(!installed["example"].enabled);

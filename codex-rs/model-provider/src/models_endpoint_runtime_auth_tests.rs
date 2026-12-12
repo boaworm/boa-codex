@@ -206,25 +206,11 @@ async fn model_requests_keep_the_selected_project_while_reusing_one_runtime() {
 }
 
 #[tokio::test]
-async fn runtime_registration_environment_matches_inference_and_catalog() {
+async fn first_party_runtime_requests_stop_without_a_registration_endpoint() {
     for mode in [RuntimeAuthMode::DualHeader, RuntimeAuthMode::AssertionOnly] {
-        for (registration_base, destination, matching_destination) in [
-            (
-                "https://chatgpt.com",
-                Some("https://api.openai-staging.com/v1"),
-                "https://eu.api.openai.com/v1",
-            ),
-            (
-                "https://chatgpt-staging.com",
-                Some("https://api.openai.com/v1"),
-                "https://api.openai-staging.com/v1",
-            ),
-            (
-                "https://chatgpt-staging.com",
-                None,
-                "https://chatgpt-staging.com/backend-api/codex",
-            ),
-        ] {
+        for destination in [Some("https://api.openai-staging.com/v1"), None] {
+            // The catalog and the inference request use the same environment as the credential.
+            let matching_destination = "https://api.openai.com/v1";
             let home = tempfile::tempdir().unwrap();
             // Keep external network access disabled even if destination validation regresses.
             let controller = codex_http_client::NetworkPolicyController::default();
@@ -242,14 +228,20 @@ async fn runtime_registration_environment_matches_inference_and_catalog() {
             let runtime = Arc::new(RuntimeAuthManager::for_chatgpt(
                 Arc::clone(&credentials),
                 "00000000-0000-0000-0000-000000000000".into(),
-                registration_base.into(),
                 RuntimeRegistrationMetadata {
                     harness: None,
                     harness_version: None,
                     role: RuntimeRole::Orchestrator,
                 },
             ));
-            crate::validate_runtime_environment(&runtime, Some(matching_destination)).unwrap();
+            let error = crate::validate_runtime_registration(&runtime).unwrap_err();
+            assert!(
+                matches!(
+                    error.details(),
+                    codex_protocol::error::CodexErrorDetails::InvalidRequest(_)
+                ),
+                "a first-party runtime has no registration endpoint: {error}"
+            );
             let info = ModelProviderInfo {
                 experimental_bearer_token: Some("provider-key".into()),
                 env_http_headers: None,

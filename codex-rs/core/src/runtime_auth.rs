@@ -38,12 +38,11 @@ pub(crate) fn runtime_for_config(
     // installation id, so without one there is nothing to register and no runtime auth: the
     // feature stays off instead of registering an anonymous installation.
     uuid::Uuid::parse_str(installation_id.trim()).ok()?;
+    // Local patch: the ChatGPT base URL used to select this vendor's hosted registration
+    // service, which this build does not have. The owner is built without a registration
+    // endpoint, so a runtime-backed request fails with a clear error.
     Some(Arc::clone(slot.get_or_init(|| {
-        Arc::new(RuntimeAuthManager::for_codex(
-            credentials,
-            &config.chatgpt_base_url,
-            installation_id,
-        ))
+        Arc::new(RuntimeAuthManager::for_codex(credentials, installation_id))
     })))
 }
 

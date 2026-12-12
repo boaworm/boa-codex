@@ -49,6 +49,7 @@ use crate::protocol::EnvironmentInfo;
 use crate::remote::NoiseRendezvousEnvironmentConfig;
 use crate::remote_file_system::RemoteFileSystem;
 use crate::remote_process::RemoteProcess;
+use crate::transport_destination::require_loopback_destination;
 use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
 use tracing::Instrument;
@@ -679,6 +680,11 @@ fn noise_environment_config_from_values(
                 )));
             }
         };
+    // Local patch: the rendezvous registry is named by an environment variable and relays the
+    // whole session to whichever host it points at. This build has no hosted registry, so only a
+    // loopback registry is accepted.
+    require_loopback_destination(CODEX_EXEC_SERVER_NOISE_REGISTRY_URL_ENV_VAR, &registry_url)
+        .map_err(ExecServerError::EnvironmentRegistryConfig)?;
 
     NoiseRendezvousEnvironmentConfig::new(
         registry_url,
@@ -1292,7 +1298,7 @@ mod tests {
     #[tokio::test]
     async fn noise_environment_config_selects_remote_as_default() {
         let config = noise_environment_config_from_values(
-            Some("http://registry.example/api".to_string()),
+            Some("http://127.0.0.1:8765/api".to_string()),
             Some("environment-requested".to_string()),
             Some("registry-token".to_string()),
             Some("workspace-123".to_string()),
@@ -1322,6 +1328,19 @@ mod tests {
                 .is_remote()
         );
         assert_local_environment_unavailable(&manager);
+    }
+
+    #[test]
+    fn noise_environment_config_refuses_an_off_machine_registry() {
+        let error = noise_environment_config_from_values(
+            Some("https://registry.example/api".to_string()),
+            Some("environment-requested".to_string()),
+            Some("registry-token".to_string()),
+            /*chatgpt_account_id*/ None,
+        )
+        .expect_err("the rendezvous registry may not leave this machine");
+
+        assert!(error.to_string().contains("loopback only"), "{error}");
     }
 
     #[tokio::test]

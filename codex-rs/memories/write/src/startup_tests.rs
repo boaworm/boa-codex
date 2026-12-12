@@ -1626,6 +1626,9 @@ async fn memories_startup_phase2_v2_consolidates_without_a_handbook() -> anyhow:
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "boa-codex: runtime agent instances cannot start in this build (no installation id, \
+            cleanup 15; no hosted registration endpoint, cleanup 17), so no runtime-backed \
+            quota request is made"]
 async fn memories_startup_uses_thread_runtime_and_keeps_custom_destinations_independent()
 -> anyhow::Result<()> {
     use base64::Engine;

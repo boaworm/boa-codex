@@ -66,5 +66,5 @@ pub use runtime_auth::select_runtime_auth_for;
 pub(crate) use runtime_auth::select_runtime_auth_for_source;
 pub use runtime_auth::select_runtime_provider;
 pub use runtime_auth::validate_runtime_destination;
-pub use runtime_auth::validate_runtime_environment;
+pub use runtime_auth::validate_runtime_registration;
 pub use runtime_auth::validate_runtime_selectors;

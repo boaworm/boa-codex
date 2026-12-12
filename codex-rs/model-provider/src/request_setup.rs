@@ -42,7 +42,7 @@ pub(crate) async fn resolve_request_auth(
             async move {
                 if let Some((runtime, mode)) = runtime {
                     crate::validate_runtime_destination(destination.as_deref())?;
-                    crate::validate_runtime_environment(&runtime, destination.as_deref())?;
+                    crate::validate_runtime_registration(&runtime)?;
                     let runtime =
                         crate::select_runtime_provider(&info, manager.as_ref(), &runtime)?;
                     let headers = info.build_header_map()?;

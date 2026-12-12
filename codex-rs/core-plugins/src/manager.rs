@@ -164,11 +164,6 @@ impl PluginLoadAuthIdentity {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct PluginListBackgroundTaskOptions {
-    pub local_marketplaces: Vec<ConfiguredMarketplace>,
-}
-
 #[derive(Clone, PartialEq, Eq)]
 struct NonCuratedCacheRefreshRequest {
     roots: Vec<AbsolutePathBuf>,
@@ -847,14 +842,6 @@ impl PluginsManager {
             plugin_id: Some(plugin_id),
             capability_summary: Some(summary.clone()),
         })
-    }
-
-    pub fn maybe_start_plugin_list_background_tasks(
-        self: &Arc<Self>,
-        context: &PluginMarketplaceContext,
-        options: PluginListBackgroundTaskOptions,
-    ) {
-        self.maybe_start_non_curated_plugin_cache_refresh(context, &options.local_marketplaces);
     }
 
     pub async fn install_plugin(
@@ -1641,22 +1628,13 @@ impl PluginsManager {
         Ok(outcome)
     }
 
-    pub fn maybe_start_non_curated_plugin_cache_refresh(
-        self: &Arc<Self>,
-        context: &PluginMarketplaceContext,
-        marketplaces: &[ConfiguredMarketplace],
-    ) {
-        if let Some(request) = context.non_curated_cache_refresh_request(
-            self,
-            marketplaces,
-            NonCuratedCacheRefreshMode::IfVersionChanged,
-            PluginGitMode::Automatic,
-        ) {
-            self.schedule_non_curated_plugin_cache_refresh(request);
-        }
-    }
-
     /// Runs an explicitly requested refresh using the caller's normal Git configuration.
+    ///
+    /// Local patch: this is the only remaining cache-refresh entry point. Listing plugins no
+    /// longer schedules one, because an unattended refresh materialized every configured
+    /// Git/npm plugin source (`git clone`, `npm pack`) before the version check, so a config
+    /// file decided the destination of a background fetch and a process was started for it.
+    /// Callers must be acting on an explicit user request.
     pub async fn refresh_non_curated_plugin_cache_for_context(
         self: &Arc<Self>,
         context: &PluginMarketplaceContext,

@@ -477,9 +477,6 @@ impl GuardianV2Extension {
             probe_comparison,
             reservation,
             classification_started_at,
-            decisions_sampler: input
-                .thread_store
-                .get::<super::decisions::DecisionsSampler>(),
             guardian_config,
             score_progress,
             parent_model,

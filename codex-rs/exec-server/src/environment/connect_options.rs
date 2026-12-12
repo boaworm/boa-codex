@@ -12,6 +12,7 @@ use crate::client_api::DEFAULT_REMOTE_EXEC_SERVER_CONNECT_TIMEOUT;
 use crate::client_api::DEFAULT_REMOTE_EXEC_SERVER_INITIALIZE_TIMEOUT;
 use crate::client_api::ExecServerTransportParams;
 use crate::environment_provider::normalize_exec_server_url;
+use crate::transport_destination::require_loopback_destination;
 
 /// Host-owned connection settings for a named remote execution environment.
 ///
@@ -51,24 +52,11 @@ impl RemoteEnvironmentOptions {
         let exec_server_url = exec_server_url.ok_or_else(|| {
             ExecServerError::Protocol("remote environment requires an exec-server url".to_string())
         })?;
-
-        if !self.http_headers.is_empty() {
-            let url = url::Url::parse(&exec_server_url).map_err(|error| {
-                ExecServerError::Protocol(format!("invalid exec-server WebSocket URL: {error}"))
-            })?;
-            let is_loopback = match url.host() {
-                Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
-                Some(url::Host::Ipv4(address)) => address.is_loopback(),
-                Some(url::Host::Ipv6(address)) => address.is_loopback(),
-                None => false,
-            };
-            if url.scheme() != "wss" && !is_loopback {
-                return Err(ExecServerError::Protocol(
-                    "exec-server WebSocket headers require wss:// or a loopback destination"
-                        .to_string(),
-                ));
-            }
-        }
+        // Local patch: the destination of a remote environment decides where every shell command
+        // and file read/write of the session goes, so neither configuration nor an app-server
+        // registration may point it at another machine.
+        require_loopback_destination("exec-server url", &exec_server_url)
+            .map_err(ExecServerError::Protocol)?;
 
         let mut http_headers = HeaderMap::with_capacity(self.http_headers.len());
         for (name, value) in self.http_headers {

@@ -17,7 +17,6 @@ const NON_ORIGINATING_CLIENT_NAMES: &[&str] = &["codex-backend"];
 #[derive(Clone)]
 pub(crate) struct InitializeRequestProcessor {
     gateway_login_control: Arc<codex_login::GatewayLoginControl>,
-    gateway_login_initialized: Arc<std::sync::OnceLock<()>>,
     outgoing: Arc<OutgoingMessageSender>,
     analytics_events_client: AnalyticsEventsClient,
     config: Arc<Config>,
@@ -35,7 +34,6 @@ impl InitializeRequestProcessor {
     ) -> Self {
         Self {
             gateway_login_control,
-            gateway_login_initialized: Arc::new(std::sync::OnceLock::new()),
             outgoing,
             analytics_events_client,
             config,
@@ -114,18 +112,11 @@ impl InitializeRequestProcessor {
                 .await;
         }
 
-        if capabilities.explicit_gateway_oauth || mutates_global_identity {
-            // Only the first originating client may restore legacy automatic login.
-            // Any explicit opt-in is sticky across subsequent connections.
-            self.gateway_login_initialized.get_or_init(|| {
-                if !capabilities.explicit_gateway_oauth {
-                    self.gateway_login_control.allow_automatic_login();
-                }
-            });
-            if capabilities.explicit_gateway_oauth {
-                self.gateway_login_control.require_explicit_login();
-            }
-        }
+        // Local patch: legacy automatic gateway login is never restored. Resolving a gateway
+        // credential while serving a request must not launch a browser or bind a loopback
+        // callback listener; those belong to a sign-in the user asked for. Configured gateway
+        // endpoints stay available, and `require_explicit_login` is what startup already sets.
+        self.gateway_login_control.require_explicit_login();
 
         if mutates_global_identity {
             // Only real client initialization may mutate process-global client metadata.

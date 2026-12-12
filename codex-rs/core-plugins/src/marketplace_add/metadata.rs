@@ -268,5 +268,4 @@ mod tests {
 
         assert_eq!(root, Some(source_root));
     }
-
 }

@@ -34,6 +34,9 @@ use crate::bundle::TraceBundleManifest;
 use crate::model::AgentThreadId;
 use crate::payload::RawPayloadKind;
 use crate::payload::RawPayloadRef;
+use crate::private::create_private_dir;
+use crate::private::create_private_file;
+use crate::private::write_private_file;
 use crate::raw_event::RAW_TRACE_EVENT_SCHEMA_VERSION;
 use crate::raw_event::RawTraceEvent;
 use crate::raw_event::RawTraceEventContext;
@@ -339,7 +342,7 @@ impl TraceWriter {
         limits: TraceCaptureLimits,
     ) -> Result<Self> {
         let payloads_dir = bundle_dir.join(PAYLOADS_DIR_NAME);
-        std::fs::create_dir_all(&payloads_dir)
+        create_private_dir(&payloads_dir)
             .with_context(|| format!("create trace payload dir {}", payloads_dir.display()))?;
 
         let started_at_unix_ms = unix_time_ms();
@@ -352,10 +355,10 @@ impl TraceWriter {
             "manifest exceeds trace byte limit"
         );
         let event_log_path = bundle_dir.join(RAW_EVENT_LOG_FILE_NAME);
-        let event_log = File::create_new(&event_log_path)
+        let event_log = create_private_file(&event_log_path)
             .with_context(|| format!("open trace event log {}", event_log_path.display()))?;
         let manifest_path = bundle_dir.join(MANIFEST_FILE_NAME);
-        std::fs::write(&manifest_path, &manifest_bytes)
+        write_private_file(&manifest_path, &manifest_bytes)
             .with_context(|| format!("write trace manifest {}", manifest_path.display()))?;
 
         let failure = Arc::new(OnceLock::new());

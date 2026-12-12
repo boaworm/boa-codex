@@ -22,6 +22,7 @@ use crate::environment::LOCAL_ENVIRONMENT_ID;
 use crate::environment_provider::EnvironmentDefault;
 use crate::environment_provider::EnvironmentProviderEntry;
 use crate::environment_provider::EnvironmentProviderSnapshot;
+use crate::transport_destination::require_loopback_destination;
 
 const ENVIRONMENTS_TOML_FILE: &str = "environments.toml";
 const MAX_ENVIRONMENT_ID_LEN: usize = 64;
@@ -324,6 +325,10 @@ fn validate_websocket_url(url: String) -> Result<String, ExecServerError> {
     url.into_client_request().map_err(|err| {
         ExecServerError::Protocol(format!("environment url `{url}` is invalid: {err}"))
     })?;
+    // Local patch: an environment in `environments.toml` receives every shell command and
+    // file read/write of the session, so the file cannot point the session at another machine.
+    // A loopback destination still reaches an exec-server started on this machine.
+    require_loopback_destination("environment url", url).map_err(ExecServerError::Protocol)?;
     Ok(url.to_string())
 }
 
@@ -383,7 +388,7 @@ mod tests {
             r#"
             [[environments]]
             id = "remote"
-            url = "wss://executor.example"
+            url = "wss://127.0.0.1:8765"
             auth_bearer_token = "private-token"
             initialize_timeout_sec = 17
         "#,

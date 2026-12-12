@@ -19,7 +19,8 @@ async fn capability_roots_follow_attachments_through_configuration_changes() {
     manager
         .upsert_environment(
             "other".to_string(),
-            "http://example.com".to_string(),
+            // boa-codex (cleanup 17): exec environments are reached over loopback only.
+            "http://127.0.0.1:9".to_string(),
             /*connect_timeout*/ None,
         )
         .expect("register other environment");
@@ -201,7 +202,8 @@ async fn updating_another_environment_retries_the_executor_without_canceling_pen
     manager
         .upsert_environment(
             "failing".to_string(),
-            "http://example.com".to_string(),
+            // boa-codex (cleanup 17): exec environments are reached over loopback only.
+            "http://127.0.0.1:9".to_string(),
             /*connect_timeout*/ None,
         )
         .unwrap();

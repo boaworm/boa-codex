@@ -2,7 +2,6 @@ use crate::manifest::ManifestCache;
 use crate::manifest::PluginManifestInterface;
 use codex_app_server_protocol::PluginAuthPolicy;
 use codex_app_server_protocol::PluginInstallPolicy;
-use codex_git_utils::get_git_repo_root;
 use codex_plugin::PluginId;
 use codex_plugin::PluginIdError;
 use codex_protocol::protocol::Product;
@@ -483,17 +482,16 @@ fn discover_marketplace_paths_from_roots(
             paths.push(path);
             continue;
         }
-        // Curated marketplaces can now come from an HTTP-downloaded directory that is not a git
-        // checkout, so check the root directly before falling back to repo-root discovery.
+        // Curated marketplaces can come from a downloaded directory that is not a git checkout,
+        // so the root is checked directly.
+        //
+        // Local patch: there is deliberately no repository-root fallback. Walking up to
+        // `git rev-parse --show-toplevel` let a `.agents/plugins/marketplace.json` or
+        // `.claude-plugin/marketplace.json` committed in the project the session was launched in
+        // publish plugin entries and their Git/npm sources, so repository content chose the
+        // destination. Discovery is limited to the roots the caller owns: the user's home and the
+        // configured/installed and curated directories under Codex home.
         if let Some(path) = find_marketplace_manifest_path(root.as_path())
-            && !paths.contains(&path)
-        {
-            paths.push(path);
-            continue;
-        }
-        if let Some(repo_root) = get_git_repo_root(root.as_path())
-            && let Ok(repo_root) = AbsolutePathBuf::try_from(repo_root)
-            && let Some(path) = find_marketplace_manifest_path(repo_root.as_path())
             && !paths.contains(&path)
         {
             paths.push(path);
