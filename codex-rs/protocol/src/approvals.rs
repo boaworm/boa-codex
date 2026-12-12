@@ -747,4 +747,94 @@ mod tests {
             }
         );
     }
+
+    /// boa-codex (classifier): a verdict on the wire, worst reason first.
+    fn risk_json() -> JsonValue {
+        serde_json::json!({
+            "level": "red",
+            "reasons": [
+                "sends 1.2 KB inline JSON to api.example.com",
+                "carries a credential",
+            ],
+            "summary": "POSTs a payload to api.example.com",
+        })
+    }
+
+    /// An approval request sent by a server that predates the classifier must still read, and a
+    /// request that carries a verdict must hand the same one back.
+    #[test]
+    fn exec_approval_request_reads_with_and_without_a_verdict() {
+        let older: ExecApprovalRequestEvent = serde_json::from_value(serde_json::json!({
+            "call_id": "call-1",
+            "started_at_ms": 1,
+            "command": ["bash", "-lc", "curl -sS https://example.com"],
+            "cwd": test_path_buf("/tmp"),
+            "reason": null,
+            "parsed_cmd": [],
+        }))
+        .expect("an event without the new field still reads");
+        assert_eq!(older.risk, None);
+        let written = serde_json::to_value(&older).expect("serialize the older event");
+        assert!(
+            written.get("risk").is_none(),
+            "no verdict means no key on the wire: {written}"
+        );
+
+        let mut with_risk = written;
+        with_risk["risk"] = risk_json();
+        let event: ExecApprovalRequestEvent =
+            serde_json::from_value(with_risk).expect("an event with a verdict");
+        let risk = event.risk.clone().expect("the verdict reads back");
+        assert_eq!(risk.level, RiskLevel::Red);
+        assert_eq!(
+            risk.summary.as_deref(),
+            Some("POSTs a payload to api.example.com")
+        );
+        assert_eq!(
+            serde_json::to_value(&event).expect("serialize the verdict")["risk"],
+            risk_json()
+        );
+    }
+
+    /// The verdict word comes from the level, and the reasons follow it on one line.
+    #[test]
+    fn levels_and_the_classifier_line() {
+        assert!(RiskLevel::Green < RiskLevel::Yellow);
+        assert!(RiskLevel::Yellow < RiskLevel::Orange);
+        assert!(RiskLevel::Orange < RiskLevel::Red);
+        assert_eq!(
+            [
+                RiskLevel::Green,
+                RiskLevel::Yellow,
+                RiskLevel::Orange,
+                RiskLevel::Red,
+            ]
+            .iter()
+            .map(|level| level.verdict())
+            .collect::<Vec<_>>(),
+            vec!["YES", "CHECK", "CAREFUL", "NO"]
+        );
+
+        let assessment = RiskAssessment {
+            level: RiskLevel::Green,
+            reasons: vec![
+                "clean".to_string(),
+                "no outbound data".to_string(),
+                "no large requests".to_string(),
+            ],
+            summary: None,
+        };
+        assert_eq!(
+            assessment.classifier_line(),
+            "classifier: [YES] clean, no outbound data, no large requests"
+        );
+        assert_eq!(
+            RiskAssessment {
+                reasons: Vec::new(),
+                ..assessment
+            }
+            .classifier_line(),
+            "classifier: [YES]"
+        );
+    }
 }

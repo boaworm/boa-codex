@@ -4,6 +4,7 @@
 import type { LegacyAppPathString } from "../LegacyAppPathString";
 import type { CommandAction } from "./CommandAction";
 import type { CommandExecutionApprovalKind } from "./CommandExecutionApprovalKind";
+import type { CommandRiskAssessment } from "./CommandRiskAssessment";
 import type { ExecPolicyAmendment } from "./ExecPolicyAmendment";
 import type { NetworkApprovalContext } from "./NetworkApprovalContext";
 import type { NetworkPolicyAmendment } from "./NetworkPolicyAmendment";
@@ -48,4 +49,7 @@ commandActions?: Array<CommandAction> | null, /**
 proposedExecpolicyAmendment?: ExecPolicyAmendment | null, /**
  * Optional proposed network policy amendments (allow/deny host) for future requests.
  */
-proposedNetworkPolicyAmendments?: Array<NetworkPolicyAmendment> | null};
+proposedNetworkPolicyAmendments?: Array<NetworkPolicyAmendment> | null, /**
+ * boa-codex (classifier): the advisory verdict shown on one line before the prompt.
+ */
+risk?: CommandRiskAssessment | null};

@@ -480,6 +480,17 @@
             "null"
           ]
         },
+        "risk": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CommandRiskAssessment"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "boa-codex (classifier): the advisory verdict shown on one line before the prompt."
+        },
         "startedAtMs": {
           "description": "Unix timestamp (in milliseconds) when this approval request started.",
           "format": "int64",
@@ -499,6 +510,43 @@
         "turnId"
       ],
       "type": "object"
+    },
+    "CommandRiskAssessment": {
+      "description": "boa-codex (classifier): the advisory assessment shown on one line before an approval prompt. Advisory only: nothing decides anything from it.",
+      "properties": {
+        "level": {
+          "$ref": "#/definitions/CommandRiskLevel"
+        },
+        "reasons": {
+          "default": [],
+          "description": "At most three reasons of a few words each, worst first.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "summary": {
+          "description": "A one-line plain-language summary of what the command does.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "level"
+      ],
+      "type": "object"
+    },
+    "CommandRiskLevel": {
+      "description": "boa-codex (classifier): the advisory verdict of the command classifier, lowest first: `green` is shown as `[YES]`, `yellow` as `[CHECK]`, `orange` as `[CAREFUL]`, `red` as `[NO]`.",
+      "enum": [
+        "green",
+        "yellow",
+        "orange",
+        "red"
+      ],
+      "type": "string"
     },
     "DynamicToolCallParams": {
       "properties": {

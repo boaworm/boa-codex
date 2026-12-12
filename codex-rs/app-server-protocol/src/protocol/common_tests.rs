@@ -1,5 +1,7 @@
 use super::*;
 use anyhow::Result;
+use codex_protocol::approvals::RiskAssessment;
+use codex_protocol::approvals::RiskLevel;
 use codex_protocol::protocol::TurnAbortReason;
 use pretty_assertions::assert_eq;
 use serde_json::json;
@@ -146,4 +148,59 @@ fn client_response_jsonrpc_parts_preserve_serialization_errors() {
         describe(payload.into_jsonrpc_parts(request_id).unwrap_err()),
         expected
     );
+}
+
+fn approval_request_params(
+    risk: Option<v2::CommandRiskAssessment>,
+) -> v2::CommandExecutionRequestApprovalParams {
+    v2::CommandExecutionRequestApprovalParams {
+        kind: Default::default(),
+        thread_id: "thr_123".to_string(),
+        turn_id: "turn_123".to_string(),
+        item_id: "call_123".to_string(),
+        started_at_ms: 0,
+        approval_id: None,
+        environment_id: None,
+        reason: None,
+        network_approval_context: None,
+        command: Some("curl -sS https://example.com".to_string()),
+        cwd: None,
+        command_actions: None,
+        permission_origins: None,
+        additional_permissions: None,
+        proposed_execpolicy_amendment: None,
+        proposed_network_policy_amendments: None,
+        risk,
+        available_decisions: None,
+    }
+}
+
+/// boa-codex (classifier): the advisory verdict travels with the approval request, in the
+/// client's spelling, and both ways between the core type and the wire type.
+#[test]
+fn command_execution_request_approval_carries_the_classifier_verdict() -> Result<()> {
+    let assessment = RiskAssessment {
+        level: RiskLevel::Orange,
+        reasons: vec!["overwrites tracked README.md".to_string()],
+        summary: Some("rewrites README.md".to_string()),
+    };
+    let params = approval_request_params(Some(assessment.clone().into()));
+
+    assert_eq!(
+        serde_json::to_value(&params)?["risk"],
+        json!({
+            "level": "orange",
+            "reasons": ["overwrites tracked README.md"],
+            "summary": "rewrites README.md",
+        })
+    );
+    let mapped = params.risk.clone().expect("the verdict reaches the client");
+    assert_eq!(RiskAssessment::from(mapped), assessment);
+
+    let without = serde_json::to_value(approval_request_params(/*risk*/ None))?;
+    assert!(
+        without.get("risk").is_none(),
+        "no verdict means no key on the wire: {without}"
+    );
+    Ok(())
 }

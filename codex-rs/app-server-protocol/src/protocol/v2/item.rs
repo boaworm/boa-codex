@@ -647,7 +647,7 @@ pub struct CommandRiskAssessment {
     pub reasons: Vec<String>,
     /// A one-line plain-language summary of what the command does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional = nullable)]
+    #[ts(optional)]
     pub summary: Option<String>,
 }
 

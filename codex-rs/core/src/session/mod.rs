@@ -117,6 +117,7 @@ use codex_protocol::approvals::ElicitationRequestEvent;
 use codex_protocol::approvals::ExecPolicyAmendment;
 use codex_protocol::approvals::NetworkPolicyAmendment;
 use codex_protocol::approvals::NetworkPolicyRuleAction;
+use codex_protocol::approvals::RiskAssessment;
 use codex_protocol::capabilities::SelectedCapabilityRoot;
 use codex_protocol::config_types::ApprovalsReviewer;
 use codex_protocol::config_types::AutoCompactTokenLimitScope;
@@ -3220,6 +3221,34 @@ impl Session {
         )
     }
 
+    /// boa-codex (classifier): the advisory verdict for a command that is about to be put up
+    /// for approval, or `None` when there is nothing to assess.
+    ///
+    /// Advisory only: nothing here approves, skips, remembers or weakens anything, and a failure
+    /// of any kind - an unusable working directory, a panic inside the analyzers - leaves the
+    /// prompt without a line rather than changing or losing the approval. The only thing
+    /// awaited is the session context, so classification cannot hold a prompt up.
+    async fn command_risk(
+        &self,
+        turn_context: &TurnContext,
+        kind: ExecApprovalKind,
+        command: &[String],
+        cwd: &PathUri,
+    ) -> Option<RiskAssessment> {
+        // A stdin write approves text sent to a running process. The argv on that event is a
+        // carrier for the text (`write_stdin --session-id <id> <input>`), not a command line,
+        // so assessing it would say the wrong thing about the wrong subject.
+        if matches!(kind, ExecApprovalKind::WriteStdin) || command.is_empty() {
+            return None;
+        }
+        // The analyzers only know about paths on the machine this session runs on.
+        let Ok(cwd) = cwd.to_abs_path() else {
+            return None;
+        };
+        let context = crate::risk_context::risk_context(self, turn_context, cwd.as_path()).await;
+        assessed_or_nothing(|| codex_shell_command::risk::assess_command(command, &context))
+    }
+
     /// Emit an exec approval request event and await the user's decision.
     ///
     /// The request is keyed by `call_id` + `approval_id` so matching responses
@@ -3333,8 +3362,11 @@ impl Session {
             .as_ref()
             .map(PluginCommandAttribution::serialized_fields)
             .unzip();
+        // boa-codex (classifier): the last thing computed before the prompt goes out, so it can
+        // only ever add a field to the event.
+        let risk = self.command_risk(turn_context, kind, &command, &cwd).await;
         let event = EventMsg::ExecApprovalRequest(ExecApprovalRequestEvent {
-            risk: None,
+            risk,
             model_context: Some(model_context),
             kind,
             call_id,
@@ -6125,9 +6157,26 @@ async fn build_hooks_config(
     }
 }
 
+/// boa-codex (classifier): run the analyzers for one approval prompt so that a panic inside
+/// them costs the verdict and nothing else - not the prompt, not the approval, not the command.
+/// The panic prints its own report; nothing about the command belongs in this log line.
+fn assessed_or_nothing(assess: impl FnOnce() -> RiskAssessment) -> Option<RiskAssessment> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(assess)) {
+        Ok(risk) => Some(risk),
+        Err(_) => {
+            warn!("classifier: the assessment panicked, prompting without a verdict");
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "elicitation_holders_tests.rs"]
 mod elicitation_holders_tests;
+
+#[cfg(test)]
+#[path = "command_risk_tests.rs"]
+mod command_risk_tests;
 
 #[cfg(test)]
 pub(crate) mod tests;
