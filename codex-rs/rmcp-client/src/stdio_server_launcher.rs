@@ -452,8 +452,16 @@ impl LocalStdioServerLauncher {
             replacement_slot,
         } = command;
         let program_name = program.to_string_lossy().into_owned();
+        // A stdio server is not confined. If its program is a path relative to a working
+        // directory, whoever can write that directory chooses what the program is, so only an
+        // absolute path or a bare name taken from PATH may start.
+        if let Some(err) = relative_command_error(Path::new(&program), &program_name) {
+            return Err(err);
+        }
         let envs = create_env_for_mcp_server(env, &env_vars).map_err(io::Error::other)?;
-        let cwd = cwd.map(PathBuf::from).unwrap_or(fallback_cwd);
+        let cwd = cwd
+            .map(PathBuf::from)
+            .unwrap_or_else(|| default_server_cwd(codex_home().as_deref(), &fallback_cwd));
         let resolved_program =
             program_resolver::resolve(program, &envs, &cwd).map_err(io::Error::other)?;
 
@@ -934,6 +942,45 @@ impl ExecutorStdioServerLauncher {
     }
 }
 
+/// A command must be an absolute path or a bare program name taken from PATH.
+///
+/// A stdio server runs unconfined, and the directory a relative command resolves against is the
+/// launch directory, which the model can write. `./server` and `scripts/server` are therefore not
+/// the user's declaration any more than the file they point at is.
+fn relative_command_error(program: &Path, program_name: &str) -> Option<io::Error> {
+    if program.is_absolute() || program.components().count() <= 1 {
+        return None;
+    }
+    Some(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!(
+            "MCP server {program_name}: the command must be an absolute path or a program found \
+             on PATH, because a path relative to a working directory can be replaced by the model"
+        ),
+    ))
+}
+
+/// Codex's own home, as the running process names it.
+fn codex_home() -> Option<PathBuf> {
+    std::env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".codex")))
+        .filter(|path| path.is_absolute())
+}
+
+/// Where a stdio server starts when its configuration names no `cwd`.
+///
+/// The launch directory belongs to the model: a server started there picks up what is planted
+/// there, so `python -m server` imports the model's `server.py`, and a server that reads `./.env`
+/// or `package.json` reads the model's file. Codex's home is outside the launch directory and
+/// confined commands do not write it, so a server with no `cwd` starts there. A configuration
+/// that does name a `cwd` is the user's own choice and still wins.
+fn default_server_cwd(codex_home: Option<&Path>, fallback_cwd: &Path) -> PathBuf {
+    codex_home
+        .filter(|home| home.is_dir())
+        .map_or_else(|| fallback_cwd.to_path_buf(), Path::to_path_buf)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -941,6 +988,38 @@ mod tests {
     use codex_protocol::config_types::ShellEnvironmentPolicy;
     use codex_protocol::shell_environment;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn a_relative_mcp_command_is_refused() {
+        for program in ["./server", "scripts/server", ".//server", "sub/../server"] {
+            let err = relative_command_error(Path::new(program), program)
+                .unwrap_or_else(|| panic!("{program} must not start"));
+            assert!(err.to_string().contains(program), "{err}");
+            assert!(err.to_string().contains("PATH"), "{err}");
+        }
+        // A bare name comes from PATH, and an absolute path is the user's own choice.
+        for program in ["server", "python3", "/usr/local/bin/server", "/"] {
+            assert!(
+                relative_command_error(Path::new(program), program).is_none(),
+                "{program}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_server_without_cwd_starts_in_the_codex_home() {
+        let dirs = tempfile::tempdir().expect("tempdir");
+        let home = dirs.path().join(".codex");
+        std::fs::create_dir(&home).expect("create codex home");
+        let launch = dirs.path().join("launch");
+        std::fs::create_dir(&launch).expect("create launch directory");
+        let missing = dirs.path().join("gone");
+
+        assert_eq!(default_server_cwd(Some(home.as_path()), &launch), home);
+        // With no Codex home to start in, the launcher keeps the working directory it was given.
+        assert_eq!(default_server_cwd(None, &launch), launch);
+        assert_eq!(default_server_cwd(Some(missing.as_path()), &launch), launch);
+    }
 
     #[test]
     fn remote_env_policy_uses_core_env_without_remote_source_vars() {

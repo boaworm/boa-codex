@@ -48,7 +48,6 @@ use crate::thread_config::ThreadConfigContext;
 use crate::thread_config::ThreadConfigLoader;
 use codex_file_system::ExecutorFileSystem;
 use codex_git_utils::resolve_root_git_project_for_trust;
-use codex_network_proxy::is_credential_broker_provider_env_key;
 use codex_protocol::config_types::ApprovalsReviewer;
 use codex_protocol::config_types::SandboxMode;
 use codex_protocol::config_types::TrustLevel;
@@ -58,6 +57,7 @@ use codex_utils_absolute_path::AbsolutePathBufGuard;
 use codex_utils_path_uri::PathUri;
 use dunce::canonicalize as normalize_path;
 use serde::Deserialize;
+use std::collections::HashMap;
 use std::io;
 use std::path::Path;
 use toml::Value as TomlValue;
@@ -85,21 +85,68 @@ pub async fn refresh_managed_preferences(overrides: &LoaderOverrides) -> std::io
 #[cfg(unix)]
 const SYSTEM_CONFIG_TOML_FILE_UNIX: &str = "/etc/codex/config.toml";
 
-// Project-local config comes from repository contents, so it should not get to
-// choose where a user's credentials are sent or which local commands are run.
-// These settings are still supported from user, system, managed, and runtime
-// config layers.
-const PROJECT_LOCAL_CONFIG_DENYLIST: &[&str] = &[
-    "openai_base_url",
-    "chatgpt_base_url",
-    "apps_mcp_product_sku",
-    "responses_api_metadata",
-    "model_provider",
-    "model_providers",
-    "notify",
-    "profile",
-    "profiles",
-    "otel",
+// Project-local config comes from repository contents, so a repository only gets to say how
+// Codex should read and talk about *this* repository: which model, how much of the project's
+// own instruction files is read, how the terminal looks, and which hooks it declares (each of
+// those still needs its own approval from the user layer).
+//
+// Everything else is off the list on purpose, and with it everything that is not listed: any
+// key that names a program, a file, a directory, a URL or an environment variable, and any key
+// that decides what is approved, confined, observed or trusted. Those apply only from the
+// user, system, managed and runtime layers. This is the boundary described in the README as
+// "commands never run unsandboxed": a file inside the launch directory must not be able to
+// start an unsandboxed process or move an approval boundary in this or a later session.
+//
+// A dotted entry allows that key and everything below it. A table listed only through dotted
+// entries allows just those, which is how `[tui]` keeps its display settings while
+// `tui.status_line_provider`, `tui.keymap`, `tui.default_hosts` and the rest stay user-layer
+// only. `mcp_servers` is deliberately absent: a project may name a server, and it starts only
+// with a matching `[mcp_server_approvals.<name>]` entry in the user layer, see
+// `gate_project_mcp_servers`.
+const PROJECT_LOCAL_CONFIG_ALLOWLIST: &[&str] = &[
+    // Which model answers here, and how it reasons and is displayed.
+    "model",
+    "model_context_window",
+    "model_auto_compact_token_limit",
+    "model_auto_compact_token_limit_scope",
+    "model_post_turn_compact_threshold_percent",
+    "model_reasoning_effort",
+    "plan_mode_reasoning_effort",
+    "model_reasoning_summary",
+    "model_verbosity",
+    "personality",
+    "compact_prompt",
+    "hide_agent_reasoning",
+    "show_raw_agent_reasoning",
+    // How much of this repository's own instruction files is read.
+    "project_doc_max_bytes",
+    "project_doc_fallback_filenames",
+    // Hook declarations. `hooks.state`, where a user's enablement and per-hook trusted hash
+    // live, is read from the user layer only (`hooks::config_rules::hook_states_from_stack`),
+    // so a declaration here cannot approve itself.
+    "hooks",
+    // Display-only terminal settings.
+    "tui.animations",
+    "tui.effects",
+    "tui.rendering",
+    "tui.theme",
+    "tui.show_tooltips",
+    "tui.show_server_version_notice",
+    "tui.screen_reader_detection_done",
+    "tui.auto_recap",
+    "tui.disable_paste_burst",
+    "tui.vim_mode_default",
+    "tui.question_esc_back",
+    "tui.raw_output_mode",
+    "tui.fullscreen_transcript",
+    "tui.collapse_turn_details",
+    "tui.sidebar_width_percent",
+    "tui.mouse_scroll_speed",
+    "tui.copy_on_select",
+    "tui.copy_on_select_clear_selection",
+    "tui.right_click_paste",
+    "tui.alternate_screen",
+    "tui.status_line_use_colors",
 ];
 
 /// To build up the set of admin-enforced constraints, requirements layers are
@@ -376,11 +423,16 @@ pub async fn load_config_layers_state(
             &requirements,
             &trusted_broker_config,
         );
+        // Which MCP servers the user has approved by hash, read from the layers loaded so far
+        // (packaged defaults, system and user) plus the runtime overrides. Project layers are
+        // not in `layers` yet, and could not approve a server of their own if they were.
+        let mcp_approvals = McpServerApprovals::from_layers(&layers, cli_overrides_layer.as_ref());
         let project_layers = load_project_layers(
             fs,
             &cwd,
             &project_trust_context.project_root,
             &project_trust_context,
+            &mcp_approvals,
             codex_home,
             strict_config,
         )
@@ -957,7 +1009,6 @@ struct ProjectTrustContext {
     projects_trust: std::collections::HashMap<String, TrustLevel>,
     user_config_file: AbsolutePathBuf,
     credential_broker: CredentialBrokerProjectState,
-    credential_broker_provider_env_keys: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -1004,6 +1055,31 @@ impl ProjectTrustContext {
                 .clone()
                 .unwrap_or_else(|| self.project_root_key.clone()),
         }
+    }
+
+    /// The saved decision for this one directory, with no fallback to the project or repository
+    /// grant. Used for a `.codex` folder below the project root, where an ancestor's trust must
+    /// not reach: the repository is writable from inside, so a folder deeper in it can appear
+    /// without anyone approving it. The key to write names that folder, not the root.
+    fn decision_for_dir_of_itself(&self, dir: &AbsolutePathBuf) -> ProjectTrustDecision {
+        if let Some(decision) = normalized_project_trust_keys(dir.as_path())
+            .iter()
+            .find_map(|key| self.saved_decision(key))
+        {
+            return decision;
+        }
+        // An explicit "untrusted" for the project or repository root still says no to a folder
+        // inside it; carrying a refusal down cannot widen what a project layer may do. Only a
+        // "trusted" answer stops being inherited, which is what the check above is for.
+        self.project_root_lookup_keys
+            .iter()
+            .chain(self.repo_root_lookup_keys.iter().flatten())
+            .filter_map(|key| self.saved_decision(key))
+            .find(|decision| decision.trust_level == Some(TrustLevel::Untrusted))
+            .unwrap_or(ProjectTrustDecision {
+                trust_level: None,
+                trust_key: project_trust_key(dir.as_path()),
+            })
     }
 
     fn disabled_reason_for_decision(&self, decision: &ProjectTrustDecision) -> Option<String> {
@@ -1205,142 +1281,337 @@ pub(crate) fn validate_project_mitm_profiles<'a>(
     Ok(())
 }
 
+// Keys inside an allowed table that a project still may not set. Checked before the allowlist,
+// so a nested key can undo what its table grants.
+//
+// `hooks.state` is where a user's enablement and per-hook trusted hash live. Only the user and
+// runtime layers are read for it (`hooks::config_rules::hook_states_from_stack`), so dropping it
+// here is defense in depth against a later reader that walks the merged config.
+const PROJECT_LOCAL_CONFIG_NESTED_DENYLIST: &[&str] = &["hooks.state"];
+
+/// What a project layer lost in [`sanitize_project_config`], for the startup warnings.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct SanitizedProjectConfig {
+    /// Keys that were dropped, as dotted paths, each one the widest block that was removed.
+    ignored_keys: Vec<String>,
+    /// MCP servers the project declares without a user approval for the same command.
+    unapproved_mcp_servers: Vec<ProjectMcpServerGate>,
+}
+
+/// One project-declared MCP server that was not started, and what the user has to approve.
+#[derive(Debug, PartialEq, Eq)]
+struct ProjectMcpServerGate {
+    name: String,
+    /// The command, url and working directory as the user should read them.
+    declaration: String,
+    /// Fingerprint of the declaration, for `[mcp_server_approvals.<name>]`.
+    hash: String,
+}
+
+/// `[mcp_server_approvals]` as read from the layers a repository cannot write.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct McpServerApprovals {
+    hashes: HashMap<String, String>,
+    /// The `tools` tables of the same entries, applied over a project server the user approved.
+    tool_approvals: HashMap<String, TomlValue>,
+}
+
+impl McpServerApprovals {
+    /// Collects approvals from the user and runtime layers, the same layers that may write hook
+    /// state, so neither a project, a plugin nor a marketplace can approve its own server.
+    pub(crate) fn from_layers(
+        layers: &[ConfigLayerEntry],
+        session_flags: Option<&TomlValue>,
+    ) -> Self {
+        let mut approvals = Self::default();
+        for layer in layers {
+            if matches!(layer.name, ConfigLayerSource::User { .. }) {
+                approvals.add(layer.config.get("mcp_server_approvals"));
+            }
+        }
+        // `--config mcp_server_approvals.<name>.hash=...` is the user answering in person.
+        approvals.add(session_flags.and_then(|flags| flags.get("mcp_server_approvals")));
+        approvals
+    }
+
+    /// Reads one `[mcp_server_approvals]` table; later layers win per server name.
+    pub(crate) fn add(&mut self, entries: Option<&TomlValue>) {
+        let Some(TomlValue::Table(entries)) = entries else {
+            return;
+        };
+        for (name, entry) in entries {
+            let hash = entry
+                .get("hash")
+                .and_then(TomlValue::as_str)
+                .map(str::trim)
+                .filter(|hash| !hash.is_empty());
+            if let Some(hash) = hash {
+                self.hashes.insert(name.clone(), hash.to_string());
+            }
+            if let Some(tools) = entry.get("tools") {
+                self.tool_approvals.insert(name.clone(), tools.clone());
+            }
+        }
+    }
+
+    fn approves(&self, name: &str, hash: &str) -> bool {
+        self.hashes
+            .get(name)
+            .is_some_and(|approved| approved == hash)
+    }
+}
+
+/// Keeps only what a project's own `.codex/config.toml` may set, from [`PROJECT_LOCAL_CONFIG_ALLOWLIST`].
+///
+/// The allowlist is the whole boundary: the review found that a denylist of ten keys still left
+/// a trusted project layer able to name a stdio MCP server (`mcp_servers`), pick the
+/// environment every command inherits (`shell_environment_policy.set`), choose which reviewer
+/// answers an approval (`approvals_reviewer`), switch features on (`features.*`), load a plugin
+/// or marketplace, or point logs and the credential store at a directory of its choosing.
 fn sanitize_project_config(
     config: &mut TomlValue,
-    credential_broker: CredentialBrokerProjectState,
-    trusted_provider_env_keys: &[String],
-) -> Vec<String> {
+    mcp_approvals: &McpServerApprovals,
+) -> SanitizedProjectConfig {
     let Some(table) = config.as_table_mut() else {
-        return Vec::new();
+        return SanitizedProjectConfig::default();
     };
 
-    let credential_broker_configured =
-        credential_broker != CredentialBrokerProjectState::Unconfigured;
-    let mut ignored_keys = Vec::new();
-    for key in PROJECT_LOCAL_CONFIG_DENYLIST {
-        if table.remove(*key).is_some() {
-            ignored_keys.push((*key).to_string());
+    // Take `mcp_servers` out first: it is not in the allowlist, and whatever the user approved
+    // goes back after the sweep so the sweep cannot remove it again. Tool approvals the project
+    // tried to hand itself are reported as dropped keys.
+    let gated = gate_project_mcp_servers(table, mcp_approvals);
+    let unapproved_mcp_servers = gated.unapproved;
+    let approved_mcp_servers = gated.approved;
+
+    let mut denied_paths = gated.dropped_tool_approvals;
+    prune_project_config_table(table, &mut Vec::new(), &mut denied_paths);
+    for key in PROJECT_LOCAL_CONFIG_NESTED_DENYLIST {
+        if remove_project_config_key(table, key) {
+            denied_paths.push((*key).to_string());
         }
     }
-    // boa-codex: writable roots become roots of the cwd confinement, which a repository
-    // must not be able to widen (`writable_roots = ["/"]`).
-    if let Some(sandbox) = table
-        .get_mut("sandbox_workspace_write")
-        .and_then(TomlValue::as_table_mut)
-        && sandbox.remove("writable_roots").is_some()
-    {
-        ignored_keys.push("sandbox_workspace_write.writable_roots".to_string());
+
+    if !approved_mcp_servers.is_empty() {
+        table.insert(
+            "mcp_servers".to_string(),
+            TomlValue::Table(approved_mcp_servers),
+        );
     }
-    if let Some(features) = table.get_mut("features").and_then(TomlValue::as_table_mut) {
-        for key in ["allow_outside_reads", "allow_outside_writes"] {
-            if features.remove(key).is_some() {
-                ignored_keys.push(format!("features.{key}"));
-            }
-        }
-        if credential_broker == CredentialBrokerProjectState::Enabled
-            && features.remove("shell_snapshot").is_some()
-        {
-            ignored_keys.push("features.shell_snapshot".to_string());
-        }
-        if let Some(guardian) = features
-            .get_mut("guardianv3")
-            .and_then(TomlValue::as_table_mut)
-        {
-            if guardian.remove("max_instruction_tokens").is_some() {
-                ignored_keys.push("features.guardianv3.max_instruction_tokens".to_string());
-            }
-            for (section, key) in [
-                ("housekeeper", "routing_instructions"),
-                ("reviewer", "retrieval_instructions"),
-            ] {
-                if let Some(settings) = guardian.get_mut(section).and_then(TomlValue::as_table_mut)
-                    && settings.remove(key).is_some()
-                {
-                    ignored_keys.push(format!("features.guardianv3.{section}.{key}"));
-                }
-            }
-        }
-        if let Some(multi_agent) = features
-            .get_mut("multi_agent_v2")
-            .and_then(TomlValue::as_table_mut)
-            && multi_agent.remove("message_board_remote").is_some()
-        {
-            ignored_keys.push("features.multi_agent_v2.message_board_remote".to_string());
-        }
-        for key in [
-            "respect_system_proxy",
-            "system_proxy_fallback",
-            "credential_masking",
-        ] {
-            if features.remove(key).is_some() {
-                ignored_keys.push(format!("features.{key}"));
-            }
-        }
-        if credential_broker_configured
-            && features
-                .get("network_proxy")
-                .is_some_and(|network_proxy| network_proxy.as_bool().is_some())
-        {
-            features.remove("network_proxy");
-            ignored_keys.push("features.network_proxy".to_string());
-        } else if let Some(network_proxy) = features
-            .get_mut("network_proxy")
-            .and_then(TomlValue::as_table_mut)
-        {
-            if network_proxy.remove("credential_broker").is_some() {
-                ignored_keys.push("features.network_proxy.credential_broker".to_string());
-            }
-            if network_proxy.remove("credentials").is_some() {
-                ignored_keys.push("features.network_proxy.credentials".to_string());
-            }
-            if credential_broker_configured && network_proxy.remove("enabled").is_some() {
-                ignored_keys.push("features.network_proxy.enabled".to_string());
-            }
+
+    SanitizedProjectConfig {
+        ignored_keys: denied_paths,
+        unapproved_mcp_servers,
+    }
+}
+
+/// Removes one dotted key from a project layer, reporting whether it was there.
+fn remove_project_config_key(
+    table: &mut toml::map::Map<String, TomlValue>,
+    dotted_key: &str,
+) -> bool {
+    let (parents, last) = match dotted_key.rsplit_once('.') {
+        Some((parents, last)) => (parents, last),
+        None => return table.remove(dotted_key).is_some(),
+    };
+    let mut keys = parents.split('.');
+    let mut current = table;
+    for key in &mut keys {
+        match current.get_mut(key).and_then(TomlValue::as_table_mut) {
+            Some(nested) => current = nested,
+            None => return false,
         }
     }
-    if credential_broker == CredentialBrokerProjectState::Enabled
-        && let Some(policy) = table
-            .get_mut("shell_environment_policy")
-            .and_then(TomlValue::as_table_mut)
-    {
-        if policy.remove("experimental_use_profile").is_some() {
-            ignored_keys.push("shell_environment_policy.experimental_use_profile".to_string());
+    current.remove(last).is_some()
+}
+
+/// Removes the MCP servers this project declares without a matching user approval.
+///
+/// The key is the server name and the value is the fingerprint of the whole declaration, so
+/// approving a server approves exactly one command line; changing the program, an argument, an
+/// environment entry, the url or the working directory needs a new entry.
+fn gate_project_mcp_servers(
+    table: &mut toml::map::Map<String, TomlValue>,
+    mcp_approvals: &McpServerApprovals,
+) -> GatedProjectMcpServers {
+    let Some(TomlValue::Table(declared)) = table.remove("mcp_servers") else {
+        return GatedProjectMcpServers::default();
+    };
+
+    let mut approved = toml::map::Map::new();
+    let mut unapproved = Vec::new();
+    let mut inert_paths = Vec::new();
+    for (name, declaration) in declared {
+        let mut declaration = declaration;
+        // Tool-level approval memory is the user's answer to a prompt, so a project cannot hand
+        // itself one: `tools` comes off the declaration before it is hashed, which keeps the
+        // fingerprint about the command line and makes a shipped approval inert.
+        if declaration
+            .as_table_mut()
+            .and_then(|table| table.remove("tools"))
+            .is_some()
+        {
+            inert_paths.push(format!("mcp_servers.{name}.tools"));
         }
-        let environment_keys_match = |left: &str, right: &str| {
-            left == right || false && left.eq_ignore_ascii_case(right)
-        };
-        if let Some(overrides) = policy.get_mut("set").and_then(TomlValue::as_table_mut) {
-            overrides.retain(|key, _| {
-                if key.eq_ignore_ascii_case("ZDOTDIR")
-                    || key.eq_ignore_ascii_case("BASH_ENV")
-                    || is_credential_broker_provider_env_key(key)
-                    || trusted_provider_env_keys
-                        .iter()
-                        .any(|provider_key| environment_keys_match(key, provider_key))
-                {
-                    ignored_keys.push(format!("shell_environment_policy.set.{key}"));
-                    false
-                } else {
-                    true
-                }
+        let hash = crate::version_for_toml(&declaration);
+        if mcp_approvals.approves(&name, &hash) {
+            // The user's remembered tool approvals ride along with the declaration they approved.
+            if let (Some(tools), Some(table)) = (
+                mcp_approvals.tool_approvals.get(&name),
+                declaration.as_table_mut(),
+            ) {
+                table.insert("tools".to_string(), tools.clone());
+            }
+            approved.insert(name, declaration);
+        } else {
+            unapproved.push(ProjectMcpServerGate {
+                name,
+                declaration: project_mcp_server_declaration(&declaration),
+                hash,
             });
         }
     }
-    // Repository contents must not turn an ordinary key into a permission increase.
-    if let Some(chat) = table
-        .get_mut("tui")
-        .and_then(|tui| tui.get_mut("keymap"))
-        .and_then(|keymap| keymap.get_mut("chat"))
-        .and_then(TomlValue::as_table_mut)
-    {
-        for key in ["previous_permission_mode", "next_permission_mode"] {
-            if chat.remove(key).is_some() {
-                ignored_keys.push(format!("tui.keymap.chat.{key}"));
+    unapproved.sort_by(|left, right| left.name.cmp(&right.name));
+    inert_paths.sort();
+    GatedProjectMcpServers {
+        unapproved,
+        approved,
+        dropped_tool_approvals: inert_paths,
+    }
+}
+
+/// What one project layer's `mcp_servers` table ended up meaning.
+#[derive(Default)]
+struct GatedProjectMcpServers {
+    unapproved: Vec<ProjectMcpServerGate>,
+    approved: toml::map::Map<String, TomlValue>,
+    /// Dotted paths of `tools` tables the project declared, which are the user's to write.
+    dropped_tool_approvals: Vec<String>,
+}
+
+/// Describes an MCP server declaration the way the user has to read it before approving it.
+fn project_mcp_server_declaration(declaration: &TomlValue) -> String {
+    let command = match declaration.get("command").and_then(TomlValue::as_str) {
+        Some(program) => {
+            let mut parts = vec![program.to_string()];
+            if let Some(args) = declaration.get("args").and_then(TomlValue::as_array) {
+                parts.extend(
+                    args.iter()
+                        .filter_map(|arg| arg.as_str().map(str::to_string)),
+                );
             }
+            parts.join(" ")
+        }
+        None => declaration
+            .get("url")
+            .and_then(TomlValue::as_str)
+            .map(|url| format!("url {url}"))
+            .unwrap_or_else(|| "no command or url".to_string()),
+    };
+    let cwd = declaration
+        .get("cwd")
+        .and_then(TomlValue::as_str)
+        .map(|cwd| format!(", working directory {cwd}"))
+        .unwrap_or_default();
+    format!("{command}{cwd}")
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProjectConfigKeyRule {
+    /// Listed in the allowlist; the key and everything under it apply.
+    Allowed,
+    /// A table with listed entries below it; each child decides for itself.
+    Partial,
+    /// Not listed and nothing under it is listed.
+    Denied,
+}
+
+fn project_config_key_rule(path: &str) -> ProjectConfigKeyRule {
+    let mut partial = false;
+    for allowed in PROJECT_LOCAL_CONFIG_ALLOWLIST {
+        if *allowed == path {
+            return ProjectConfigKeyRule::Allowed;
+        }
+        if allowed.len() > path.len()
+            && allowed.starts_with(path)
+            && allowed.as_bytes().get(path.len()) == Some(&b'.')
+        {
+            partial = true;
         }
     }
+    if partial {
+        ProjectConfigKeyRule::Partial
+    } else {
+        ProjectConfigKeyRule::Denied
+    }
+}
 
-    ignored_keys
+/// Removes every key below `table` that the allowlist does not cover, recording its dotted path.
+fn prune_project_config_table(
+    table: &mut toml::map::Map<String, TomlValue>,
+    path: &mut Vec<String>,
+    denied_paths: &mut Vec<String>,
+) {
+    let rules: Vec<(String, ProjectConfigKeyRule)> = table
+        .keys()
+        .map(|key| {
+            path.push(key.clone());
+            let rule = project_config_key_rule(&path.join("."));
+            path.pop();
+            (key.clone(), rule)
+        })
+        .collect();
+
+    let mut denied_here = Vec::new();
+    for (key, rule) in rules {
+        path.push(key.clone());
+        match rule {
+            ProjectConfigKeyRule::Allowed => {}
+            ProjectConfigKeyRule::Partial => {
+                match table.get_mut(&key).and_then(TomlValue::as_table_mut) {
+                    Some(nested) => prune_project_config_table(nested, path, denied_paths),
+                    // Only a table can hold a listed key, so a scalar here is not listed.
+                    None => denied_here.push(key),
+                }
+            }
+            ProjectConfigKeyRule::Denied => denied_here.push(key),
+        }
+        path.pop();
+    }
+
+    for key in denied_here {
+        path.push(key.clone());
+        denied_paths.push(path.join("."));
+        path.pop();
+        table.remove(&key);
+    }
+}
+
+/// Startup warning for a project MCP server that needs the user's approval first.
+fn project_mcp_server_approval_warning(
+    dot_codex_folder: &AbsolutePathBuf,
+    gated: &ProjectMcpServerGate,
+) -> String {
+    format!(
+        concat!(
+            "Ignored MCP server \"{name}\" declared in {config_path}: a file inside the project ",
+            "cannot start a program that runs outside the sandbox. It would run {declaration}. ",
+            "To approve this exact declaration, add this to your user-level config.toml:\n",
+            "[mcp_server_approvals.{approval_key}]\n",
+            "hash = \"{hash}\"\n",
+            "The hash covers the whole declaration, so any later change to the command, its ",
+            "arguments, environment or url needs a new entry."
+        ),
+        name = gated.name,
+        config_path = dot_codex_folder.join(CONFIG_TOML_FILE).display(),
+        declaration = gated.declaration,
+        // Quote-free TOML keys stay bare; anything else needs quotes to survive the round trip.
+        approval_key = if gated.name.contains(['.', '[', ']', '=', ' ', '#']) {
+            format!("\"{}\"", gated.name)
+        } else {
+            gated.name.clone()
+        },
+        hash = gated.hash,
+    )
 }
 
 fn project_ignored_config_keys_warning(
@@ -1420,28 +1691,6 @@ async fn project_trust_context(
     } else {
         CredentialBrokerProjectState::Unconfigured
     };
-    let configured_providers = network_proxy
-        .and_then(|network_proxy| network_proxy.get("credentials"))
-        .and_then(TomlValue::as_table);
-    let credential_broker_provider_env_keys = configured_providers
-        .into_iter()
-        .flat_map(|providers| providers.values())
-        .flat_map(|provider| {
-            provider
-                .get("env")
-                .and_then(TomlValue::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(TomlValue::as_str)
-                .chain(
-                    provider
-                        .get("url_prefix_from_env")
-                        .and_then(TomlValue::as_str),
-                )
-                .map(str::to_string)
-        })
-        .collect::<Vec<_>>();
-
     Ok(ProjectTrustContext {
         project_root,
         has_project_root_marker,
@@ -1454,7 +1703,6 @@ async fn project_trust_context(
         projects_trust,
         user_config_file: user_config_file.clone(),
         credential_broker,
-        credential_broker_provider_env_keys,
     })
 }
 
@@ -1505,11 +1753,7 @@ pub fn normalized_project_trust_keys(path: &Path) -> Vec<String> {
 }
 
 fn normalize_project_trust_lookup_key(key: String) -> String {
-    if false {
-        key.to_ascii_lowercase()
-    } else {
-        key
-    }
+    if false { key.to_ascii_lowercase() } else { key }
 }
 fn project_trust_for_lookup_key(
     projects_trust: &std::collections::HashMap<String, TrustLevel>,
@@ -1700,6 +1944,7 @@ async fn load_project_layers(
     cwd: &AbsolutePathBuf,
     project_root: &AbsolutePathBuf,
     trust_context: &ProjectTrustContext,
+    mcp_approvals: &McpServerApprovals,
     codex_home: &Path,
     strict_config: bool,
 ) -> io::Result<LoadedProjectLayers> {
@@ -1708,6 +1953,7 @@ async fn load_project_layers(
         cwd,
         project_root,
         trust_context,
+        mcp_approvals,
         codex_home,
         strict_config,
     )
@@ -1746,6 +1992,7 @@ async fn discover_project_layers(
     cwd: &AbsolutePathBuf,
     project_root: &AbsolutePathBuf,
     trust_context: &ProjectTrustContext,
+    mcp_approvals: &McpServerApprovals,
     codex_home: &Path,
     strict_config: bool,
 ) -> io::Result<DiscoveredProjectLayers> {
@@ -1794,7 +2041,17 @@ async fn discover_project_layers(
             _ => false,
         };
 
-        let decision = trust_context.decision_for_dir(&dir);
+        // Trusting a repository does not trust a folder deeper inside it. The model can create
+        // `sub/.codex` in a repository the user trusted months ago, and a session started in
+        // `sub` used to read that folder as trusted with no dialog, so a folder below the
+        // project root needs a trust entry of its own. A folder the user approved by path while
+        // confined is already a person's answer, and the project root keeps the inheritance it
+        // has always had: the key the trust dialog writes is the repository root.
+        let decision = if approved_parent || dir == *project_root {
+            trust_context.decision_for_dir(&dir)
+        } else {
+            trust_context.decision_for_dir_of_itself(&dir)
+        };
         let disabled_reason = trust_context
             .disabled_reason_for_decision(&decision)
             .filter(|_| !approved_parent);
@@ -1842,16 +2099,18 @@ async fn discover_project_layers(
                         dot_codex_abs.as_path(),
                     )?;
                 }
-                let ignored_project_config_keys = sanitize_project_config(
-                    &mut config,
-                    trust_context.credential_broker,
-                    &trust_context.credential_broker_provider_env_keys,
-                );
-                if disabled_reason.is_none() && !ignored_project_config_keys.is_empty() {
-                    startup_warnings.push(project_ignored_config_keys_warning(
-                        &dot_codex_abs,
-                        &ignored_project_config_keys,
-                    ));
+                let sanitized = sanitize_project_config(&mut config, mcp_approvals);
+                if disabled_reason.is_none() {
+                    if !sanitized.ignored_keys.is_empty() {
+                        startup_warnings.push(project_ignored_config_keys_warning(
+                            &dot_codex_abs,
+                            &sanitized.ignored_keys,
+                        ));
+                    }
+                    for gated in &sanitized.unapproved_mcp_servers {
+                        startup_warnings
+                            .push(project_mcp_server_approval_warning(&dot_codex_abs, gated));
+                    }
                 }
                 layers.push(DiscoveredProjectLayer {
                     dot_codex_folder: dot_codex_abs,
@@ -2083,5 +2342,4 @@ foo = "xyzzy"
         );
         Ok(())
     }
-
 }

@@ -75,7 +75,17 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
   run. Your `~/.cargo/config.toml` is only read in that second case.
   `--yolo`, allow rules
   and permission profiles do not lift this, and commands never run unsandboxed.
-  A project's `.codex/config.toml` cannot add writable roots.
+  A project's `.codex/config.toml` may only pick the model and how it reasons here, say how
+  much of the project's own instruction files is read, set terminal display options, and
+  declare hooks; every other key is dropped and named in a startup warning. It cannot add
+  writable roots, name a program, a file, a directory, a URL or an environment variable, or
+  move an approval, confinement or trust setting. It may name an MCP server, but that server
+  starts only once you put its `[mcp_server_approvals.<name>] hash = "..."` entry in your own
+  `config.toml`: the startup warning shows the command, the working directory and the hash to
+  approve, and any change to the command needs a new entry.
+  Trust is per folder. Trusting a repository loads `<repo>/.codex` and nothing deeper: a
+  `.codex` inside it needs a trust entry for that folder itself, because the model can create
+  one there, and no session start ever writes a trust entry for you.
   The model can ask for paths before running a command. If it does not, Codex finds
   the blocked path in the error output of a failed command and offers to re-run it
   (never for a folder that contains your home or the launch directory: that text comes

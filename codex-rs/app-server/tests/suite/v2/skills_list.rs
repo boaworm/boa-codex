@@ -169,17 +169,17 @@ async fn skills_list_disabled_bundled_skills_preserves_shared_system_skill_cache
 }
 
 #[tokio::test]
-async fn skills_list_uses_each_cwds_bundled_skills_configuration() -> Result<()> {
+async fn skills_list_ignores_a_projects_bundled_skills_switch() -> Result<()> {
     let codex_home = TempDir::new()?;
-    let disabled_cwd = TempDir::new()?;
-    let enabled_cwd = TempDir::new()?;
+    let first_cwd = TempDir::new()?;
+    let second_cwd = TempDir::new()?;
 
-    for (cwd, enabled) in [(disabled_cwd.path(), false), (enabled_cwd.path(), true)] {
+    for cwd in [first_cwd.path(), second_cwd.path()] {
         std::fs::create_dir_all(cwd.join(".git"))?;
         std::fs::create_dir_all(cwd.join(".codex"))?;
         std::fs::write(
             cwd.join(".codex/config.toml"),
-            format!("[skills.bundled]\nenabled = {enabled}\n"),
+            "[skills.bundled]\nenabled = false\n",
         )?;
         set_project_trust_level(codex_home.path(), cwd, TrustLevel::Trusted)?;
     }
@@ -192,8 +192,8 @@ async fn skills_list_uses_each_cwds_bundled_skills_configuration() -> Result<()>
     let request_id = app_server
         .send_skills_list_request(SkillsListParams {
             cwds: vec![
-                disabled_cwd.path().to_path_buf(),
-                enabled_cwd.path().to_path_buf(),
+                first_cwd.path().to_path_buf(),
+                second_cwd.path().to_path_buf(),
             ],
             force_reload: true,
         })
@@ -202,18 +202,16 @@ async fn skills_list_uses_each_cwds_bundled_skills_configuration() -> Result<()>
         timeout(DEFAULT_TIMEOUT, app_server.read_response(request_id)).await??;
 
     assert_eq!(data.len(), 2);
-    for (entry, (cwd, enabled)) in data
-        .iter()
-        .zip([(disabled_cwd.path(), false), (enabled_cwd.path(), true)])
-    {
+    for (entry, cwd) in data.iter().zip([first_cwd.path(), second_cwd.path()]) {
         assert_eq!(entry.cwd, cwd);
         assert_eq!(entry.errors, Vec::new());
-        assert_eq!(
+        // `[skills]` is not a key a project's own `.codex/config.toml` may set, so neither folder
+        // can switch bundled skills off: both report the user's default, which is on.
+        assert!(
             entry
                 .skills
                 .iter()
-                .any(|skill| skill.scope == SkillScope::System),
-            enabled
+                .any(|skill| skill.scope == SkillScope::System)
         );
     }
 
@@ -540,10 +538,12 @@ enabled = false
                 .collect::<Vec<_>>(),
             vec![first_cwd.path(), second_cwd.path(), third_cwd.path()],
         );
-        for (entry, (project_skill, plugin_enabled)) in data.iter().zip([
-            ("first-project-skill", true),
-            ("second-project-skill", false),
-            ("third-project-skill", false),
+        // `[features]` and `[plugins]` in a project's own `.codex/config.toml` are dropped, so no
+        // folder can enable the plugin's skill; the user layer above decides and keeps it off.
+        for (entry, project_skill) in data.iter().zip([
+            "first-project-skill",
+            "second-project-skill",
+            "third-project-skill",
         ]) {
             assert_eq!(entry.errors, Vec::new());
             assert!(
@@ -552,10 +552,7 @@ enabled = false
                     .iter()
                     .any(|skill| skill.name == "shared-skill")
             );
-            let mut expected_skills = vec![project_skill];
-            if plugin_enabled {
-                expected_skills.push("google-calendar:meeting-prep");
-            }
+            let expected_skills = vec![project_skill];
             assert_eq!(
                 entry
                     .skills

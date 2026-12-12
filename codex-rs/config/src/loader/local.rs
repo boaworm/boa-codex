@@ -177,11 +177,16 @@ pub(super) async fn load_local_config_layers_with_overrides(
         &ConfigRequirements::try_from(effective_requirements)?,
         &trusted_broker_config,
     );
+    // A project layer may name an MCP server, but only the user layer approves the program, so
+    // this projection reads the approvals out of the user layer it loaded above.
+    let mut mcp_approvals = super::McpServerApprovals::default();
+    mcp_approvals.add(user.toml.get("mcp_server_approvals"));
     let project_layers = discover_project_layers(
         fs,
         cwd,
         &trust_context.project_root,
         &trust_context,
+        &mcp_approvals,
         codex_home.as_path(),
         /*strict_config*/ false,
     )

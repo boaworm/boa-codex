@@ -190,7 +190,17 @@ fast_default_opt_out = true
             .cli_overrides(cli_overrides.clone())
             .build()
             .await?;
-        assert_eq!(config.startup_warnings, Vec::<String>::new());
+        // A project's own status line and default hosts are dropped, which the loader reports once.
+        assert_eq!(config.startup_warnings.len(), 1);
+        let warning = &config.startup_warnings[0];
+        assert!(
+            warning.contains("Ignored unsupported project-local config keys"),
+            "{warning}"
+        );
+        assert!(
+            warning.contains("tui.status_line_provider") && warning.contains("tui.default_hosts"),
+            "{warning}"
+        );
         assert_eq!(config.tui_mouse_scroll_speed, Some(1.5));
         assert!(config.tui_fullscreen_transcript);
         let bootstrap = crate::legacy_core::config::load_config_toml_with_layer_stack(
@@ -236,7 +246,7 @@ fast_default_opt_out = true
 }
 
 #[tokio::test]
-async fn malformed_status_line_provider_uses_project_and_user_validation_rules()
+async fn malformed_status_line_provider_is_dropped_in_a_project_and_validated_in_the_user_layer()
 -> anyhow::Result<()> {
     use codex_config::ConfigLayerSource;
 
@@ -287,13 +297,21 @@ async fn malformed_status_line_provider_uses_project_and_user_validation_rules()
         project_layer.version,
         codex_config::version_for_toml(&project_layer.config)
     );
-    assert_eq!(
-        project_layer.config["tui"]["status_line_provider"].as_integer(),
-        Some(42)
+    // A key that names a file, and a status line that names a command, are both off the allowlist,
+    // so they leave the project layer and never reach the effective config.
+    assert!(
+        project_layer
+            .config
+            .get("model_instructions_file")
+            .is_none()
     );
-    assert_eq!(
-        project_layer.config["model_instructions_file"].as_str(),
-        project_config.join("instructions.md").to_str()
+    assert!(
+        project_layer
+            .config
+            .get("tui")
+            .and_then(|tui| tui.get("status_line_provider"))
+            .is_none(),
+        "a status line provider is not a display-only setting"
     );
     assert_eq!(
         layers.effective_config()["tui"]["status_line_provider"].as_str(),
@@ -323,6 +341,8 @@ async fn malformed_status_line_provider_uses_project_and_user_validation_rules()
             (path, line)
         );
     };
+    // Strict mode reads the file as written, so a malformed value is still reported where it is
+    // written, even in a key a project may not set.
     let error = build(/*strict*/ true)
         .await
         .expect_err("malformed project preference");

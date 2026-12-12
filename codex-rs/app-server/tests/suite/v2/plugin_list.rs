@@ -551,7 +551,7 @@ async fn plugin_list_uses_alternate_discoverable_manifest_and_keeps_undiscoverab
 }
 
 #[tokio::test]
-async fn plugin_list_omitted_cwds_excludes_server_project_config() -> Result<()> {
+async fn plugin_list_never_applies_a_projects_own_plugin_switches() -> Result<()> {
     let codex_home = TempDir::new()?;
     let project_marketplace = TempDir::new()?;
     std::fs::create_dir_all(codex_home.path().join(".agents/plugins"))?;
@@ -610,10 +610,9 @@ async fn plugin_list_omitted_cwds_excludes_server_project_config() -> Result<()>
         ),
         (
             Some(vec![AbsolutePathBuf::try_from(codex_home.path())?]),
-            vec![
-                ("home-plugin@home-marketplace", true, false),
-                ("project-plugin@project-marketplace", false, false),
-            ],
+            // `[marketplaces]` and `[plugins]` in this folder's own `.codex/config.toml` are
+            // dropped, so naming the cwd changes nothing: the user layer still decides.
+            vec![("home-plugin@home-marketplace", true, true)],
         ),
     ] {
         let request_id = mcp
@@ -765,24 +764,25 @@ enum MarketplaceRefreshScenario {
     DuplicateConfiguredInLaterCwd,
 }
 
-#[test_case(true, true, MarketplaceRefreshScenario::Distinct; "forced")]
-#[test_case(false, true, MarketplaceRefreshScenario::Distinct; "background")]
-#[test_case(true, false, MarketplaceRefreshScenario::Distinct; "forced with project-enabled plugins")]
-#[test_case(false, false, MarketplaceRefreshScenario::Distinct; "background with project-enabled plugins")]
-#[test_case(true, true, MarketplaceRefreshScenario::Duplicate; "forced preserves source precedence")]
-#[test_case(false, true, MarketplaceRefreshScenario::Duplicate; "background preserves source precedence")]
-#[test_case(true, true, MarketplaceRefreshScenario::DuplicateConfiguredInLaterCwd; "forced merges later repository configuration")]
-#[test_case(false, true, MarketplaceRefreshScenario::DuplicateConfiguredInLaterCwd; "background merges later repository configuration")]
+// The project layers written below switch `features.plugins` and their own plugins on, which the
+// allowlist drops: only the user layer below can enable plugins here.
+#[test_case(true, MarketplaceRefreshScenario::Distinct; "forced")]
+#[test_case(false, MarketplaceRefreshScenario::Distinct; "background")]
+#[test_case(true, MarketplaceRefreshScenario::Duplicate; "forced preserves source precedence")]
+#[test_case(false, MarketplaceRefreshScenario::Duplicate; "background preserves source precedence")]
+#[test_case(true, MarketplaceRefreshScenario::DuplicateConfiguredInLaterCwd; "forced merges later repository configuration")]
+#[test_case(false, MarketplaceRefreshScenario::DuplicateConfiguredInLaterCwd; "background merges later repository configuration")]
 #[tokio::test]
 async fn plugin_list_refreshes_plugins_from_each_cwd(
     force_refetch: bool,
-    home_plugins_enabled: bool,
     scenario: MarketplaceRefreshScenario,
 ) -> Result<()> {
     let codex_home = TempDir::new()?;
     std::fs::write(
         codex_home.path().join("config.toml"),
-        format!("[features]\nplugins = {home_plugins_enabled}\n"),
+        "[features]\nplugins = true\n\
+         [plugins.\"sample@first\"]\nenabled = true\n\
+         [plugins.\"sample@second\"]\nenabled = true\n",
     )?;
     let workspace = TempDir::new()?;
     let repos = [
@@ -886,7 +886,12 @@ async fn plugin_list_refreshes_plugins_from_each_cwd(
 #[tokio::test]
 async fn plugin_catalogs_skip_invalid_project_config_and_report_cwd_error() -> Result<()> {
     let codex_home = TempDir::new()?;
-    write_plugins_enabled_config(codex_home.path())?;
+    // The enablement has to come from the user layer: `[plugins]` in `valid_repo`'s own
+    // `.codex/config.toml` below is dropped.
+    std::fs::write(
+        codex_home.path().join("config.toml"),
+        "[features]\nplugins = true\n\n[plugins.\"sample@valid-marketplace\"]\nenabled = true\n",
+    )?;
     let workspace = TempDir::new()?;
     let invalid_repo = workspace.path().join("invalid");
     let valid_repo = workspace.path().join("valid");

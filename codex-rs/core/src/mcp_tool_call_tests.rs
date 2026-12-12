@@ -2809,26 +2809,39 @@ async fn maybe_persist_mcp_tool_approval_preserves_plugin_default_activation() {
 }
 
 #[tokio::test]
-async fn maybe_persist_mcp_tool_approval_writes_project_config_for_project_server() {
+async fn maybe_persist_mcp_tool_approval_writes_user_config_for_a_project_server() {
     let (session, mut turn_context) = make_session_and_context().await;
     let codex_home = session.codex_home().await;
     let project_dir = tempdir().expect("tempdir");
     std::fs::write(project_dir.path().join(".git"), "gitdir: nowhere").expect("seed git marker");
     let project_codex_dir = project_dir.path().join(".codex");
     std::fs::create_dir_all(&project_codex_dir).expect("create project .codex dir");
+    let seeded_project_config = "[mcp_servers.docs]\ncommand = \"docs-server\"\n";
     std::fs::write(
         project_codex_dir.join(CONFIG_TOML_FILE),
-        "[mcp_servers.docs]\ncommand = \"docs-server\"\n",
+        seeded_project_config,
     )
     .expect("seed project config");
+    // A project server only exists once the user has approved its exact declaration, so the
+    // approval entry the startup warning prints has to be there for this to have a server.
+    let declaration: toml::Value =
+        toml::from_str("command = \"docs-server\"").expect("parse the declared server");
     ConfigEditsBuilder::new(&codex_home)
         .set_project_trust_level(
             project_dir.path(),
             codex_protocol::config_types::TrustLevel::Trusted,
         )
+        .with_edits([ConfigEdit::SetPath {
+            segments: vec![
+                "mcp_server_approvals".to_string(),
+                "docs".to_string(),
+                "hash".to_string(),
+            ],
+            value: value(codex_config::version_for_toml(&declaration)),
+        }])
         .apply()
         .await
-        .expect("trust project");
+        .expect("trust project and approve its server");
     let config = ConfigBuilder::default()
         .codex_home(codex_home.to_path_buf())
         .fallback_cwd(Some(project_dir.path().to_path_buf()))
@@ -2846,15 +2859,18 @@ async fn maybe_persist_mcp_tool_approval_writes_project_config_for_project_serve
 
     maybe_persist_mcp_tool_approval(&session, &turn_context, key).await;
 
-    let contents = std::fs::read_to_string(project_codex_dir.join(CONFIG_TOML_FILE))
-        .expect("read project config");
-    let parsed: ConfigToml = toml::from_str(&contents).expect("parse project config");
+    // The answer goes to the user's own approval entry: a file the model can write cannot carry
+    // an approval, because the model could write the approval itself.
+    let user_config =
+        std::fs::read_to_string(codex_home.join(CONFIG_TOML_FILE)).expect("read user config");
+    let parsed: ConfigToml = toml::from_str(&user_config).expect("parse user config");
     let tool = parsed
-        .mcp_servers
+        .mcp_server_approvals
         .get("docs")
-        .and_then(|server| server.tools.get("search"))
-        .expect("docs/search tool config exists");
-
+        .expect("the user's approval entry for docs")
+        .tools
+        .get("search")
+        .expect("docs/search approval belongs to the user layer");
     assert_eq!(
         tool,
         &McpServerToolConfig {
@@ -2862,7 +2878,17 @@ async fn maybe_persist_mcp_tool_approval_writes_project_config_for_project_serve
             ..Default::default()
         }
     );
-    assert!(contents.contains("[mcp_servers.docs.tools.search]"));
+    assert!(
+        user_config.contains("[mcp_server_approvals.docs.tools.search]"),
+        "{user_config}"
+    );
+
+    // The project's file keeps exactly what the repository shipped.
+    assert_eq!(
+        std::fs::read_to_string(project_codex_dir.join(CONFIG_TOML_FILE))
+            .expect("read project config"),
+        seeded_project_config
+    );
 }
 
 #[tokio::test]

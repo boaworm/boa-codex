@@ -273,6 +273,28 @@ pub(crate) async fn run_command(
         };
     }
 
+    // A hook runs outside the sandbox in the session directory, and a confined command can write
+    // that directory, so `./scripts/hook.sh` is not only the program the user approved: whoever
+    // can write the session directory chooses what it runs. This is checked here rather than in
+    // the trust step, because the trusted hash covers the command text, not the file behind it.
+    if let Some(program) = relative_hook_program(command_line) {
+        return finish_command_run(
+            started_at,
+            started,
+            CommandRunCompletion {
+                exit_code: None,
+                stdout: String::new(),
+                stderr: String::new(),
+                error: Some(format!(
+                    "hook command `{program}` names a program by a path inside the session \
+                     directory, which the model can write; use an absolute path or a program on \
+                     PATH"
+                )),
+                outcome: "relative_command",
+            },
+        );
+    }
+
     let mut command = build_command(&runtime.shell, command_line, &runtime.environment, env);
     command.current_dir(cwd);
 
@@ -463,6 +485,27 @@ fn default_shell_program(environment: &[(OsString, OsString)]) -> OsString {
         })
         .map(|(_, value)| value.clone())
         .unwrap_or_else(|| OsString::from(fallback_program))
+}
+
+/// The program of a hook command line, when it points inside the working directory.
+///
+/// Only the first word is judged: a bare name is taken from PATH, a leading `/` is a path the
+/// user chose, and `$VAR/...` or `~/...` is resolved by the shell against a directory the model
+/// does not control. Anything else with a `/` in it is relative to the session directory, so the
+/// model can replace the file behind it.
+fn relative_hook_program(command_line: &str) -> Option<&str> {
+    let program = command_line
+        .split_whitespace()
+        .next()?
+        .trim_matches(['"', '\'']);
+    if program.is_empty()
+        || program.starts_with('/')
+        || program.starts_with(['$', '~'])
+        || !program.contains('/')
+    {
+        return None;
+    }
+    Some(program)
 }
 
 #[cfg(test)]

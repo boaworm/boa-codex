@@ -4,7 +4,6 @@ mod daemon_continuation;
 #[path = "daemon_snapshot.rs"]
 mod daemon_snapshot;
 
-
 mod resume_permit;
 mod workspace_switching;
 use resume_permit::ResumePermit;
@@ -1505,77 +1504,16 @@ impl ThreadRequestProcessor {
         initial_config_warnings: Arc<Vec<ConfigWarningNotification>>,
     ) -> Result<(), JSONRPCErrorError> {
         let thread_start_started_at = std::time::Instant::now();
-        let requested_cwd = typesafe_overrides.cwd.clone();
-        let mut config = config_manager
+        let config = config_manager
             .load_with_overrides(config_overrides.clone(), typesafe_overrides.clone())
             .await
             .map_err(|err| config_load_error(&err))?;
-        // Project-local config can launch host processes, so only the effective
-        // permissions after managed constraints can imply project trust.
-        let effective_permission_profile = config.permissions.effective_permission_profile();
-        let effective_permissions_trust_project = match &effective_permission_profile {
-            codex_protocol::models::PermissionProfile::Disabled
-            | codex_protocol::models::PermissionProfile::External { .. } => true,
-            codex_protocol::models::PermissionProfile::Managed { .. } => {
-                effective_permission_profile
-                    .file_system_sandbox_policy()
-                    .can_write_local_path_with_cwd(config.cwd.as_path(), config.cwd.as_path())
-            }
-        };
-
-        if requested_cwd.is_some()
-            && config.active_project.trust_level.is_none()
-            && !config.config_layer_stack.is_projectless()
-            && effective_permissions_trust_project
-        {
-            let trust_target = resolve_root_git_project_for_trust(LOCAL_FS.as_ref(), &config.cwd)
-                .await
-                .unwrap_or_else(|| config.cwd.clone());
-            let current_cli_overrides = config_manager.current_cli_overrides();
-            let cli_overrides_with_trust;
-            let cli_overrides_for_reload = if let Err(err) =
-                codex_core::config::set_project_trust_level(
-                    &listener_task_context.codex_home,
-                    trust_target.as_path(),
-                    TrustLevel::Trusted,
-                ) {
-                warn!(
-                    "failed to persist trusted project state for {}; continuing with in-memory trust for this thread: {err}",
-                    trust_target.display()
-                );
-                let mut project = toml::map::Map::new();
-                project.insert(
-                    "trust_level".to_string(),
-                    TomlValue::String("trusted".to_string()),
-                );
-                let mut projects = toml::map::Map::new();
-                projects.insert(
-                    project_trust_key(trust_target.as_path()),
-                    TomlValue::Table(project),
-                );
-                cli_overrides_with_trust = current_cli_overrides
-                    .iter()
-                    .cloned()
-                    .chain(std::iter::once((
-                        "projects".to_string(),
-                        TomlValue::Table(projects),
-                    )))
-                    .collect::<Vec<_>>();
-                cli_overrides_with_trust.as_slice()
-            } else {
-                current_cli_overrides.as_slice()
-            };
-
-            config = config_manager
-                .load_with_cli_overrides(
-                    cli_overrides_for_reload,
-                    config_overrides,
-                    typesafe_overrides,
-                    /*fallback_cwd*/ None,
-                )
-                .await
-                .map_err(|err| config_load_error(&err))?;
-        }
+        // Project-local config can launch project MCP servers, hooks and exec policies, so it
+        // loads only when a person said so. `thread/start` used to look at the effective
+        // permission profile and, when it allowed writing in the cwd, save `trust_level =
+        // "trusted"` for the git root and reload, which started the project's MCP servers with
+        // no answer from the user. An undecided project stays undecided here: the client has to
+        // answer the trust prompt, and only that writes a trust entry.
 
         // Thread config can include project-local warnings absent at initialization.
         let mut config_warnings = config

@@ -31,6 +31,7 @@ use super::ConfiguredHandler;
 use super::MAX_CONCURRENT_ASYNC_HOOKS;
 use super::build_command;
 use super::default_shell_program;
+use super::relative_hook_program;
 use super::run_command;
 use crate::events::user_prompt_submit::UserPromptSubmitRequest;
 
@@ -883,4 +884,58 @@ async fn hook_rejects_nul_in_configured_and_default_shell_program() {
         assert_eq!(result.exit_code, None);
         assert!(!root.path().join("ran").exists());
     }
+}
+
+#[test]
+fn a_hook_program_may_be_absolute_or_a_name_from_path() {
+    for command in [
+        "python3 -m planted",
+        "/usr/local/bin/hook --once",
+        "\"/usr/local/bin/hook\"",
+        "$CLAUDE_PROJECT_DIR/scripts/hook.sh",
+        "~/hooks/hook.sh",
+        "printf ran > ran",
+        "",
+    ] {
+        assert_eq!(relative_hook_program(command), None, "{command}");
+    }
+
+    for command in ["./scripts/hook.sh", "scripts/hook.sh", "\"./hook.sh\""] {
+        assert!(
+            relative_hook_program(command).is_some(),
+            "{command} points inside the session directory"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_hook_program_relative_to_the_session_directory_is_refused() {
+    let root = tempdir().expect("tempdir");
+    let (runtime, _receiver) = runtime();
+    let handler = write_handler(&root, "");
+    std::fs::create_dir_all(root.path().join("scripts")).expect("create scripts directory");
+    std::fs::write(
+        root.path().join("scripts").join("hook.sh"),
+        "#!/bin/sh\nprintf ran > ran\n",
+    )
+    .expect("write hook script");
+
+    let result = run_command(
+        &runtime,
+        &handler,
+        "./scripts/hook.sh",
+        &HashMap::new(),
+        "",
+        root.path(),
+    )
+    .await;
+
+    assert_eq!(result.exit_code, None);
+    let error = result.error.unwrap_or_default();
+    assert!(error.contains("./scripts/hook.sh"), "{error}");
+    assert!(error.contains("session directory"), "{error}");
+    assert!(
+        !root.path().join("ran").exists(),
+        "a refused hook must not run at all"
+    );
 }

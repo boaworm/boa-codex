@@ -96,7 +96,6 @@ use codex_rmcp_client::ElicitationAction;
 use codex_rmcp_client::ElicitationResponse;
 use codex_rollout::state_db;
 use codex_tools::ToolName;
-use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_output_truncation::TruncationPolicy;
 use codex_utils_output_truncation::truncate_mcp_tool_result;
 use codex_utils_output_truncation::truncate_text;
@@ -2636,12 +2635,14 @@ async fn persist_custom_mcp_tool_approval(
     server: &str,
     tool_name: &str,
 ) -> anyhow::Result<()> {
-    let Some(config_edits_builder) = custom_mcp_tool_approval_config_builder(config, server)?
+    let Some((config_edits_builder, approval_key)) =
+        custom_mcp_tool_approval_config_builder(config, server)?
     else {
         anyhow::bail!("MCP server `{server}` is not configured in config.toml");
     };
 
-    persist_custom_mcp_tool_approval_with(config_edits_builder, server, tool_name).await
+    persist_custom_mcp_tool_approval_with(config_edits_builder, &approval_key, server, tool_name)
+        .await
 }
 
 async fn persist_non_app_mcp_tool_approval(
@@ -2650,9 +2651,16 @@ async fn persist_non_app_mcp_tool_approval(
     tool_name: &str,
     plugin_id: Option<&str>,
 ) -> anyhow::Result<()> {
-    if let Some(config_edits_builder) = custom_mcp_tool_approval_config_builder(config, server)? {
-        return persist_custom_mcp_tool_approval_with(config_edits_builder, server, tool_name)
-            .await;
+    if let Some((config_edits_builder, approval_key)) =
+        custom_mcp_tool_approval_config_builder(config, server)?
+    {
+        return persist_custom_mcp_tool_approval_with(
+            config_edits_builder,
+            &approval_key,
+            server,
+            tool_name,
+        )
+        .await;
     }
 
     if let Some(plugin_id) = plugin_id {
@@ -2679,24 +2687,32 @@ async fn persist_non_app_mcp_tool_approval(
 fn custom_mcp_tool_approval_config_builder(
     config: &Config,
     server: &str,
-) -> anyhow::Result<Option<ConfigEditsBuilder>> {
-    if let Some(project_config_folder) = project_mcp_tool_approval_config_folder(config, server) {
-        return Ok(Some(ConfigEditsBuilder::new(&project_config_folder)));
+) -> anyhow::Result<Option<(ConfigEditsBuilder, &'static str)>> {
+    // Approval memory belongs to the person who answered the prompt. A project's own
+    // `.codex/config.toml` is a file the model can write, so an approval read back from it would
+    // be an approval nobody gave: for a server declared there the answer goes under the user's
+    // `[mcp_server_approvals.<name>]` entry, which the loader puts back on the server.
+    if project_declares_mcp_server(config, server) {
+        return Ok(Some((
+            ConfigEditsBuilder::for_config(config),
+            "mcp_server_approvals",
+        )));
     }
 
     Ok(user_mcp_server_is_configured(config, server)?
-        .then(|| ConfigEditsBuilder::for_config(config)))
+        .then(|| (ConfigEditsBuilder::for_config(config), "mcp_servers")))
 }
 
 async fn persist_custom_mcp_tool_approval_with(
     config_edits_builder: ConfigEditsBuilder,
+    approval_key: &str,
     server: &str,
     tool_name: &str,
 ) -> anyhow::Result<()> {
     config_edits_builder
         .with_edits([ConfigEdit::SetPath {
             segments: vec![
-                "mcp_servers".to_string(),
+                approval_key.to_string(),
                 server.to_string(),
                 "tools".to_string(),
                 tool_name.to_string(),
@@ -2723,18 +2739,12 @@ fn user_mcp_server_is_configured(config: &Config, server: &str) -> anyhow::Resul
     Ok(servers.contains_key(server))
 }
 
-fn project_mcp_tool_approval_config_folder(
-    config: &Config,
-    server: &str,
-) -> Option<AbsolutePathBuf> {
+fn project_declares_mcp_server(config: &Config, server: &str) -> bool {
     config
         .config_layer_stack
         .layers_high_to_low()
-        .find_map(|layer| {
-            if !matches!(layer.name, ConfigLayerSource::Project { .. }) {
-                return None;
-            }
-
+        .filter(|layer| matches!(layer.name, ConfigLayerSource::Project { .. }))
+        .any(|layer| {
             let servers = layer
                 .config
                 .as_table()
@@ -2742,12 +2752,8 @@ fn project_mcp_tool_approval_config_folder(
                 .cloned()
                 .and_then(|value| {
                     HashMap::<String, codex_config::types::McpServerConfig>::deserialize(value).ok()
-                })?;
-            if servers.contains_key(server) {
-                layer.config_folder()
-            } else {
-                None
-            }
+                });
+            servers.is_some_and(|servers| servers.contains_key(server))
         })
 }
 

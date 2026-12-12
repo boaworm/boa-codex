@@ -1006,13 +1006,13 @@ async fn hooks_list_shows_plugin_hook_load_warnings() -> Result<()> {
 }
 
 #[tokio::test]
-async fn hooks_list_uses_each_cwds_effective_feature_enablement() -> Result<()> {
+async fn hooks_list_uses_the_users_feature_enablement_not_the_projects() -> Result<()> {
     let codex_home = TempDir::new()?;
     let workspace = TempDir::new()?;
     std::fs::write(
         codex_home.path().join("config.toml"),
         r#"[features]
-hooks = false
+hooks = true
 "#,
     )?;
     std::fs::create_dir_all(workspace.path().join(".git"))?;
@@ -1020,7 +1020,7 @@ hooks = false
     std::fs::write(
         workspace.path().join(".codex/config.toml"),
         r#"[features]
-hooks = true
+hooks = false
 
 [hooks]
 

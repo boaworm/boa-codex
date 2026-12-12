@@ -94,7 +94,7 @@ async fn experimental_feature_list_returns_feature_metadata_with_stage() -> Resu
 }
 
 #[tokio::test]
-async fn experimental_feature_list_resolves_thread_project_config() -> Result<()> {
+async fn experimental_feature_list_ignores_a_projects_feature_switch() -> Result<()> {
     let server = create_mock_responses_server_repeating_assistant("Done").await;
     let codex_home = TempDir::new()?;
     let workspace = TempDir::new()?;
@@ -176,7 +176,9 @@ memories = true
         .iter()
         .find(|feature| feature.name == "memories")
         .expect("memories feature should be present");
-    assert!(memories.enabled);
+    // `features` is not something a project's own `.codex/config.toml` may set, so the thread's
+    // layer cannot switch it on: the user's answer is what the list reports.
+    assert!(!memories.enabled);
 
     Ok(())
 }

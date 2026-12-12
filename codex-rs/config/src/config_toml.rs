@@ -20,6 +20,7 @@ use crate::types::History;
 use crate::types::MarketplaceConfig;
 use crate::types::McpEnterpriseManagedAuthConfig;
 use crate::types::McpServerConfig;
+use crate::types::McpServerToolConfig;
 use crate::types::MemoriesToml;
 use crate::types::Notice;
 use crate::types::OAuthCredentialsStoreMode;
@@ -310,6 +311,14 @@ pub struct ConfigToml {
     // Uses the raw MCP input shape (custom deserialization) rather than `McpServerConfig`.
     #[schemars(schema_with = "crate::schema::mcp_servers_schema")]
     pub mcp_servers: HashMap<String, McpServerConfig>,
+
+    /// Approvals for MCP servers that a project's own `.codex/config.toml` declares.
+    ///
+    /// A project layer can name a server, but the loader only starts it when this map (read from
+    /// the user layer only, never from the project) has an entry for the same server name whose
+    /// `hash` matches the declaration. See [`McpServerApproval`].
+    #[serde(default)]
+    pub mcp_server_approvals: HashMap<String, McpServerApproval>,
 
     /// Trusted enterprise IdP shared by EMA-enabled MCP servers and plugins.
     #[serde(default)]
@@ -617,6 +626,33 @@ impl ProjectConfig {
     pub fn is_untrusted(&self) -> bool {
         matches!(self.trust_level, Some(TrustLevel::Untrusted))
     }
+}
+
+/// One user approval for an MCP server declared in a project's own `.codex/config.toml`.
+///
+/// A repository can name a server, but it cannot start one: the loader keeps a project-declared
+/// server only when the user layer carries an entry for the same server name whose `hash` is the
+/// fingerprint of that exact declaration. The fingerprint is printed in the startup warning that
+/// names the program, its arguments and the working directory, so the command is always shown
+/// before a user approves it, and any later change to the declaration (program, arguments,
+/// environment, url) needs a new entry.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct McpServerApproval {
+    /// Fingerprint of the approved declaration, as printed by the startup warning.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hash: Option<String>,
+
+    /// The command as the user read it, kept for review; matching uses `hash`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+
+    /// Tool approvals this user gave for the server's tools, remembered here because the entry
+    /// that declares the server sits inside the project and the model can write that file. The
+    /// loader applies these over a project-declared server; a `tools` table the project wrote
+    /// for itself is dropped.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub tools: HashMap<String, McpServerToolConfig>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, JsonSchema)]

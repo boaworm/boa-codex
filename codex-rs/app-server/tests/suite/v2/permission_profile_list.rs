@@ -90,7 +90,7 @@ description = "Inspect without writes."
 }
 
 #[tokio::test]
-async fn permission_profile_list_resolves_project_profiles_and_paginates() -> Result<()> {
+async fn permission_profile_list_resolves_configured_profiles_and_paginates() -> Result<()> {
     let codex_home = TempDir::new()?;
     let workspace = TempDir::new()?;
     let project_config_dir = workspace.path().join(".codex");
@@ -99,11 +99,7 @@ async fn permission_profile_list_resolves_project_profiles_and_paginates() -> Re
         codex_home.path().join("config.toml"),
         r#"
 default_permissions = ":workspace"
-"#,
-    )?;
-    std::fs::write(
-        project_config_dir.join("config.toml"),
-        r#"
+
 [permissions.project]
 description = "Project-scoped profile."
 
@@ -175,14 +171,14 @@ description = "Project-scoped profile."
 }
 
 #[tokio::test]
-async fn permission_profile_list_discovers_project_profiles_without_default_selection() -> Result<()>
-{
+async fn permission_profile_list_discovers_configured_profiles_without_default_selection()
+-> Result<()> {
     let codex_home = TempDir::new()?;
     let workspace = TempDir::new()?;
     let project_config_dir = workspace.path().join(".codex");
     std::fs::create_dir_all(&project_config_dir)?;
     std::fs::write(
-        project_config_dir.join("config.toml"),
+        codex_home.path().join("config.toml"),
         r#"
 [permissions.project]
 description = "Project-scoped profile."

@@ -9704,15 +9704,17 @@ async fn discovers_multiple_standalone_agent_role_files() -> std::io::Result<()>
     std::fs::write(repo_root.path().join(".git/HEAD"), "ref: refs/heads/main\n")?;
     std::fs::create_dir_all(&nested_cwd)?;
 
-    let workspace_key = repo_root.path().to_string_lossy().replace('\\', "\\\\");
-    std::fs::write(
-        codex_home.path().join(CONFIG_TOML_FILE),
-        format!(
-            r#"[projects."{workspace_key}"]
-trust_level = "trusted"
-"#
-        ),
-    )?;
+    let write_trust = |folders: &[&std::path::Path]| {
+        let entries = folders
+            .iter()
+            .map(|folder| {
+                let key = folder.to_string_lossy().replace('\\', "\\\\");
+                format!("[projects.\"{key}\"]\ntrust_level = \"trusted\"\n\n")
+            })
+            .collect::<String>();
+        std::fs::write(codex_home.path().join(CONFIG_TOML_FILE), entries)
+    };
+    write_trust(&[repo_root.path()])?;
 
     let root_agent = repo_root
         .path()
@@ -9776,10 +9778,37 @@ developer_instructions = "Write carefully"
 "#,
     )?;
 
+    // Only the repository root is trusted so far. A `.codex` folder deeper inside it stays
+    // disabled, because the model can create one there, so its roles do not load.
+    let nested_untrusted = ConfigBuilder::without_managed_config_for_tests()
+        .codex_home(codex_home.path().to_path_buf())
+        .harness_overrides(ConfigOverrides {
+            cwd: Some(nested_cwd.clone()),
+            ..Default::default()
+        })
+        .build()
+        .await?;
+    assert_eq!(
+        nested_untrusted
+            .agent_roles
+            .get("researcher")
+            .and_then(|role| role.description.as_deref()),
+        Some("from root")
+    );
+    assert!(
+        !nested_untrusted.agent_roles.contains_key("reviewer")
+            && !nested_untrusted.agent_roles.contains_key("writer"),
+        "roles below the project root need a trust entry for their own folder, got {:?}",
+        nested_untrusted.agent_roles.keys().collect::<Vec<_>>()
+    );
+
+    // `packages` is the folder those roles live under, so it is the folder to trust.
+    write_trust(&[repo_root.path(), &repo_root.path().join("packages")])?;
+
     let config = ConfigBuilder::without_managed_config_for_tests()
         .codex_home(codex_home.path().to_path_buf())
         .harness_overrides(ConfigOverrides {
-            cwd: Some(nested_cwd),
+            cwd: Some(nested_cwd.clone()),
             ..Default::default()
         })
         .build()

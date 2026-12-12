@@ -7,6 +7,7 @@ use codex_config::CONFIG_TOML_FILE;
 use codex_config::ConfigError;
 use codex_config::ConfigLayerEntry;
 use codex_config::ConfigLayerSource;
+use codex_config::ConfigLayerStack;
 use codex_config::ConfigLoadError;
 use codex_config::ConfigLoadOptions;
 use codex_config::ConfigPathContext;
@@ -50,6 +51,7 @@ use pretty_assertions::assert_eq;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::path::Path;
+use std::path::PathBuf;
 use tempfile::tempdir;
 use toml::Value as TomlValue;
 
@@ -81,6 +83,41 @@ async fn load_single_requirements_toml(
         .await?
         .expect("requirements.toml should load");
     Ok(compose_requirements(vec![layer])?.expect("requirements should be present"))
+}
+
+/// `[projects.<path>] trust_level = "trusted"` entries for the named folders, as the user's own
+/// `config.toml` would carry them.
+fn trusted_projects_text(folders: &[&Path]) -> String {
+    folders
+        .iter()
+        .map(|folder| {
+            format!(
+                "[projects.\"{}\"]\ntrust_level = \"trusted\"\n\n",
+                folder.to_string_lossy()
+            )
+        })
+        .collect()
+}
+
+/// The project layers in a stack, highest precedence first, each with whether it is enabled.
+fn project_folders(layers: &ConfigLayerStack) -> Vec<(PathBuf, bool)> {
+    layers
+        .all_layers_high_to_low()
+        .filter_map(|layer| match &layer.name {
+            ConfigLayerSource::Project { dot_codex_folder } => Some((
+                dot_codex_folder.as_path().to_path_buf(),
+                !layer.is_disabled(),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+fn project_doc_max_bytes(layers: &ConfigLayerStack) -> Option<i64> {
+    let config = layers.effective_config();
+    config
+        .get("project_doc_max_bytes")
+        .and_then(TomlValue::as_integer)
 }
 
 async fn make_config_for_test(
@@ -127,17 +164,19 @@ async fn write_linked_worktree_pointer(
 
 async fn write_project_hook_config(
     dot_codex_folder: &Path,
-    foo: Option<&str>,
+    marker: Option<&str>,
     command: &str,
 ) -> std::io::Result<()> {
     tokio::fs::create_dir_all(dot_codex_folder).await?;
-    let foo = foo
-        .map(|value| format!("foo = \"{value}\"\n\n"))
+    // `model` is one of the few keys a project layer may set, so it identifies which layer a
+    // value came from after the layers merge.
+    let marker = marker
+        .map(|value| format!("model = \"{value}\"\n\n"))
         .unwrap_or_default();
     tokio::fs::write(
         dot_codex_folder.join(CONFIG_TOML_FILE),
         format!(
-            r#"{foo}[hooks]
+            r#"{marker}[hooks]
 
 [[hooks.PreToolUse]]
 matcher = "Bash"
@@ -3209,14 +3248,12 @@ async fn project_layers_prefer_closest_cwd() -> std::io::Result<()> {
 
     tokio::fs::write(
         project_root.join(".codex").join(CONFIG_TOML_FILE),
-        r#"foo = "root"
-"#,
+        "project_doc_max_bytes = 1000\n",
     )
     .await?;
     tokio::fs::write(
         nested.join(".codex").join(CONFIG_TOML_FILE),
-        r#"foo = "child"
-"#,
+        "project_doc_max_bytes = 2000\n",
     )
     .await?;
 
@@ -3233,33 +3270,48 @@ async fn project_layers_prefer_closest_cwd() -> std::io::Result<()> {
     let layers = load_config_layers_state(
         LOCAL_FS.as_ref(),
         &codex_home,
-        Some(cwd),
+        Some(cwd.clone()),
         &[] as &[(String, TomlValue)],
         LoaderOverrides::default(),
         &codex_config::NoopThreadConfigLoader,
     )
     .await?;
 
-    let project_layers: Vec<_> = layers
-        .layers_high_to_low()
-        .filter_map(|layer| match &layer.name {
-            ConfigLayerSource::Project { dot_codex_folder } => Some(dot_codex_folder),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(project_layers.len(), 2);
-    assert_eq!(project_layers[0].as_path(), nested.join(".codex").as_path());
+    // Trusting a repository does not trust a folder inside it, so the nested `.codex` is
+    // discovered and disabled and only the project root's value applies.
     assert_eq!(
-        project_layers[1].as_path(),
-        project_root.join(".codex").as_path()
+        project_folders(&layers),
+        vec![
+            (nested.join(".codex"), false),
+            (project_root.join(".codex"), true),
+        ]
     );
+    assert_eq!(project_doc_max_bytes(&layers), Some(1000));
 
-    let config = layers.effective_config();
-    let foo = config
-        .get("foo")
-        .and_then(TomlValue::as_str)
-        .expect("foo entry");
-    assert_eq!(foo, "child");
+    // The nested folder loads once the user's own config names that folder, and it wins on a
+    // key that both layers set.
+    tokio::fs::write(
+        codex_home.join(CONFIG_TOML_FILE),
+        trusted_projects_text(&[nested.as_path(), project_root.as_path()]),
+    )
+    .await?;
+    let layers = load_config_layers_state(
+        LOCAL_FS.as_ref(),
+        &codex_home,
+        Some(cwd),
+        &[] as &[(String, TomlValue)],
+        LoaderOverrides::default(),
+        &codex_config::NoopThreadConfigLoader,
+    )
+    .await?;
+    assert_eq!(
+        project_folders(&layers),
+        vec![
+            (nested.join(".codex"), true),
+            (project_root.join(".codex"), true),
+        ]
+    );
+    assert_eq!(project_doc_max_bytes(&layers), Some(2000));
     Ok(())
 }
 
@@ -3302,11 +3354,11 @@ async fn linked_worktree_project_layers_keep_worktree_config_but_use_root_repo_h
 
     let codex_home = tmp.path().join("home");
     tokio::fs::create_dir_all(&codex_home).await?;
-    make_config_for_test(
-        &codex_home,
-        &repo_root,
-        TrustLevel::Trusted,
-        /*project_root_markers*/ None,
+    // The repository root's entry covers the worktree root; the folder below the worktree root
+    // needs an entry of its own.
+    tokio::fs::write(
+        codex_home.join(CONFIG_TOML_FILE),
+        trusted_projects_text(&[repo_root.as_path(), worktree_child.as_path()]),
     )
     .await?;
 
@@ -3341,7 +3393,7 @@ async fn linked_worktree_project_layers_keep_worktree_config_but_use_root_repo_h
     assert_eq!(
         project_layers[0]
             .config
-            .get("foo")
+            .get("model")
             .and_then(TomlValue::as_str),
         Some("worktree-child")
     );
@@ -3352,7 +3404,7 @@ async fn linked_worktree_project_layers_keep_worktree_config_but_use_root_repo_h
     assert_eq!(
         project_layers[1]
             .config
-            .get("foo")
+            .get("model")
             .and_then(TomlValue::as_str),
         Some("worktree-root")
     );
@@ -3550,13 +3602,14 @@ async fn nested_project_root_markers_do_not_redirect_regular_repo_hooks() -> std
 
     let codex_home = tmp.path().join("home");
     tokio::fs::create_dir_all(&codex_home).await?;
-    make_config_for_test(
-        &codex_home,
-        &project_root,
-        TrustLevel::Trusted,
-        Some(vec![".hg".to_string()]),
-    )
-    .await?;
+    // The `.hg` marker makes `project` the project root, and the folder below it needs a trust
+    // entry of its own before its hooks load.
+    let mut user_config = "project_root_markers = [\".hg\"]\n\n".to_string();
+    user_config.push_str(&trusted_projects_text(&[
+        nested.as_path(),
+        project_root.as_path(),
+    ]));
+    tokio::fs::write(codex_home.join(CONFIG_TOML_FILE), user_config).await?;
 
     let cwd = AbsolutePathBuf::from_absolute_path(&nested)?;
     let layers = load_config_layers_state(
@@ -3611,8 +3664,7 @@ fn project_hook_command(layer: &ConfigLayerEntry) -> Option<&str> {
 }
 
 #[tokio::test]
-async fn project_paths_resolve_relative_to_dot_codex_and_override_in_order() -> std::io::Result<()>
-{
+async fn project_layers_cannot_name_a_file_for_the_model_to_read() -> std::io::Result<()> {
     let tmp = tempdir()?;
     let project_root = tmp.path().join("project");
     let nested = project_root.join("child");
@@ -3658,11 +3710,9 @@ model_instructions_file = "child.txt"
         .build()
         .await?;
 
-    assert_eq!(
-        config.base_instructions.as_deref(),
-        Some("child instructions")
-    );
-
+    // A trusted project cannot swap out the system prompt: `model_instructions_file` names a
+    // file, so it is off the allowlist and never reaches the merged config.
+    assert_eq!(config.base_instructions.as_deref(), None);
     Ok(())
 }
 
@@ -3821,7 +3871,7 @@ async fn codex_home_within_project_tree_is_not_double_loaded() -> std::io::Resul
     tokio::fs::write(project_root.join(".git/HEAD"), "ref: refs/heads/main\n").await?;
     tokio::fs::write(
         nested_dot_codex.join(CONFIG_TOML_FILE),
-        r#"foo = "child"
+        r#"model = "child"
 "#,
     )
     .await?;
@@ -3838,9 +3888,11 @@ async fn codex_home_within_project_tree_is_not_double_loaded() -> std::io::Resul
     let user_config_contents = tokio::fs::read_to_string(&user_config_path).await?;
     tokio::fs::write(
         &user_config_path,
+        // The layer here belongs to a folder below the project root, so it needs its own entry.
         format!(
             r#"foo = "user"
-{user_config_contents}"#
+{user_config_contents}{}"#,
+            trusted_projects_text(&[nested.as_path()]),
         ),
     )
     .await?;
@@ -3861,11 +3913,7 @@ async fn codex_home_within_project_tree_is_not_double_loaded() -> std::io::Resul
         .filter(|layer| matches!(layer.name, ConfigLayerSource::Project { .. }))
         .collect();
 
-    let child_config: TomlValue = toml::from_str(
-        r#"foo = "child"
-"#,
-    )
-    .expect("parse child config");
+    let child_config: TomlValue = toml::from_str(r#"model = "child""#).expect("parse child config");
     let expected_project_layer = ConfigLayerEntry::new(
         ConfigLayerSource::Project {
             dot_codex_folder: AbsolutePathBuf::from_absolute_path(&nested_dot_codex)?,
@@ -3874,8 +3922,13 @@ async fn codex_home_within_project_tree_is_not_double_loaded() -> std::io::Resul
     );
     assert_eq!(vec![&expected_project_layer], project_layers);
     assert_eq!(
-        layers.effective_config().get("foo"),
+        layers.effective_config().get("model"),
         Some(&TomlValue::String("child".to_string()))
+    );
+    assert_eq!(
+        layers.effective_config().get("foo"),
+        Some(&TomlValue::String("user".to_string())),
+        "the user layer keeps keys a project layer may not set"
     );
 
     Ok(())
@@ -4000,10 +4053,9 @@ async fn project_layer_ignores_unsupported_config_keys() -> std::io::Result<()> 
     let project_root = tmp.path().join("project");
     let dot_codex = project_root.join(".codex");
     tokio::fs::create_dir_all(&dot_codex).await?;
-    // `model_instructions_file` is intentionally allowed from project config:
-    // it is the control case that should still be resolved relative to this
-    // `.codex` folder. The malformed profile value below would fail typed path
-    // resolution if `profiles` were not stripped before that pass runs.
+    // `model_instructions_file` names a file, so it is off the allowlist like every other key
+    // below. The malformed profile value would fail typed path resolution if `profiles` were not
+    // stripped before that pass runs.
     tokio::fs::write(
         dot_codex.join(CONFIG_TOML_FILE),
         r#"
@@ -4072,19 +4124,18 @@ wire_api = "responses"
         .expect("expected project layer");
 
     let ignored_project_config_keys = vec![
+        "model_instructions_file",
         "openai_base_url",
         "chatgpt_base_url",
         "apps_mcp_product_sku",
         "responses_api_metadata",
         "model_provider",
-        "model_providers",
         "notify",
         "profile",
-        "profiles",
+        "features",
         "otel",
-        "features.respect_system_proxy",
-        "features.network_proxy.credential_broker",
-        "features.network_proxy.enabled",
+        "profiles",
+        "model_providers",
     ];
     let expected_startup_warnings = vec![format!(
         concat!(
@@ -4113,16 +4164,28 @@ wire_api = "responses"
         effective_config.get("model"),
         Some(&TomlValue::String("project-model".to_string()))
     );
-    // The supported root-level path setting should survive sanitization and
-    // still use the project-local `.codex` folder as its relative-path base.
+    // A key that names a file never reaches the merged config, so there is no relative path left
+    // to resolve: the model cannot point Codex at a file the repository chose. The relative-path
+    // pass may leave an empty table behind where a stripped table used to be, so look for the
+    // entries themselves.
+    assert_eq!(effective_config.get("model_instructions_file"), None);
+    for table in ["model_providers", "profiles"] {
+        assert!(
+            effective_config
+                .get(table)
+                .and_then(TomlValue::as_table)
+                .is_none_or(|entries| entries.is_empty()),
+            "expected {table} to lose everything the project wrote, got {:?}",
+            effective_config.get(table)
+        );
+    }
+    // `features.network_proxy` here comes from the managed layer; the project's own feature
+    // switches are gone.
     assert_eq!(
-        effective_config.get("model_instructions_file"),
-        Some(&TomlValue::String(
-            dot_codex
-                .join("instructions.md")
-                .to_string_lossy()
-                .to_string()
-        ))
+        effective_config
+            .get("features")
+            .and_then(|features| features.get("respect_system_proxy")),
+        None
     );
     for key in &ignored_project_config_keys {
         assert!(
@@ -4192,7 +4255,7 @@ async fn project_trust_does_not_match_configured_alias_for_canonical_cwd() -> st
 }
 
 #[tokio::test]
-async fn cli_override_can_update_project_local_mcp_server_when_project_is_trusted()
+async fn cli_override_cannot_start_a_project_mcp_server_the_user_has_not_approved()
 -> std::io::Result<()> {
     let tmp = tempdir()?;
     let project_root = tmp.path().join("project");
@@ -4220,12 +4283,42 @@ enabled = false
     )
     .await?;
 
+    let cli_overrides = vec![(
+        "mcp_servers.sentry.enabled".to_string(),
+        TomlValue::Boolean(true),
+    )];
+
+    // A trusted project may name a server, but naming it is not approving it: with no entry in
+    // the user layer there is no server here to switch on.
+    let err = ConfigBuilder::default()
+        .codex_home(codex_home.clone())
+        .cli_overrides(cli_overrides.clone())
+        .fallback_cwd(Some(nested.clone()))
+        .build()
+        .await
+        .expect_err("a gated project MCP server must not load");
+    assert!(
+        format!("{err:?}").contains("invalid transport"),
+        "expected the gated server to leave no transport behind, got {err:?}"
+    );
+
+    // The entry the startup warning tells the user to write is what lets it load, and the
+    // command line still decides `enabled`.
+    let declaration: TomlValue =
+        toml::from_str("url = \"https://mcp.sentry.dev/mcp\"\nenabled = false")
+            .expect("parse the declared server");
+    let hash = codex_config::version_for_toml(&declaration);
+    tokio::fs::write(
+        codex_home.join(CONFIG_TOML_FILE),
+        format!(
+            "{}\n[mcp_server_approvals.sentry]\nhash = \"{hash}\"\n",
+            trusted_projects_text(&[project_root.as_path()]),
+        ),
+    )
+    .await?;
     let config = ConfigBuilder::default()
         .codex_home(codex_home)
-        .cli_overrides(vec![(
-            "mcp_servers.sentry.enabled".to_string(),
-            TomlValue::Boolean(true),
-        )])
+        .cli_overrides(cli_overrides)
         .fallback_cwd(Some(nested))
         .build()
         .await?;
@@ -4234,7 +4327,7 @@ enabled = false
         .mcp_servers
         .get()
         .get("sentry")
-        .expect("trusted project MCP server should load");
+        .expect("approved project MCP server should load");
     assert!(server.enabled);
 
     Ok(())
@@ -4383,9 +4476,11 @@ async fn project_layer_without_config_toml_is_disabled_when_untrusted_or_unknown
         let codex_home = tmp.path().join(format!("home_no_config_{name}"));
         tokio::fs::create_dir_all(&codex_home).await?;
         if let Some(trust_level) = trust_level {
+            // The only project layer here belongs to the folder below the project root, so the
+            // entry has to name that folder; the project root's entry does not cover it.
             make_config_for_test(
                 &codex_home,
-                &project_root,
+                &nested,
                 trust_level,
                 /*project_root_markers*/ None,
             )
@@ -4471,26 +4566,25 @@ async fn project_root_markers_supports_alternate_markers() -> std::io::Result<()
     tokio::fs::write(project_root.join(".hg"), "hg").await?;
     tokio::fs::write(
         project_root.join(".codex").join(CONFIG_TOML_FILE),
-        r#"foo = "root"
-"#,
+        "project_doc_max_bytes = 1000\n",
     )
     .await?;
     tokio::fs::write(
         nested.join(".codex").join(CONFIG_TOML_FILE),
-        r#"foo = "child"
-"#,
+        "project_doc_max_bytes = 2000\n",
     )
     .await?;
 
     let codex_home = tmp.path().join("home");
     tokio::fs::create_dir_all(&codex_home).await?;
-    make_config_for_test(
-        &codex_home,
-        &project_root,
-        TrustLevel::Trusted,
-        Some(vec![".hg".to_string()]),
-    )
-    .await?;
+    // One layer sits in the project root and one in a folder below it, so each needs its own
+    // trust entry; the root's entry alone no longer covers the folder inside it.
+    let mut user_config = "project_root_markers = [\".hg\"]\n\n".to_string();
+    user_config.push_str(&trusted_projects_text(&[
+        nested.as_path(),
+        project_root.as_path(),
+    ]));
+    tokio::fs::write(codex_home.join(CONFIG_TOML_FILE), user_config).await?;
 
     let cwd = AbsolutePathBuf::from_absolute_path(&nested)?;
     let layers = load_config_layers_state(
@@ -4503,27 +4597,14 @@ async fn project_root_markers_supports_alternate_markers() -> std::io::Result<()
     )
     .await?;
 
-    let project_layers: Vec<_> = layers
-        .layers_high_to_low()
-        .filter_map(|layer| match &layer.name {
-            ConfigLayerSource::Project { dot_codex_folder } => Some(dot_codex_folder),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(project_layers.len(), 2);
-    assert_eq!(project_layers[0].as_path(), nested.join(".codex").as_path());
     assert_eq!(
-        project_layers[1].as_path(),
-        project_root.join(".codex").as_path()
+        project_folders(&layers),
+        vec![
+            (nested.join(".codex"), true),
+            (project_root.join(".codex"), true),
+        ]
     );
-
-    let merged = layers.effective_config();
-    let foo = merged
-        .get("foo")
-        .and_then(TomlValue::as_str)
-        .expect("foo entry");
-    assert_eq!(foo, "child");
-
+    assert_eq!(project_doc_max_bytes(&layers), Some(2000));
     Ok(())
 }
 

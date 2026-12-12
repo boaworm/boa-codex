@@ -88,7 +88,7 @@ async fn remote_project_trust_guards_thread_start_and_preserves_repository_decis
         Some(RemoteProjectTrust {
             trust_level: None,
             cwd: project_cwd.clone(),
-            trust_target: PathBuf::from(project_trust_key(&project_root)),
+            trust_target: project_cwd.clone(),
         })
     );
     assert_eq!(
@@ -116,7 +116,13 @@ async fn remote_project_trust_guards_thread_start_and_preserves_repository_decis
         .await?;
     assert_eq!(
         read_trust(&project_cwd, ProjectTrustHost::Remote).await?,
-        None
+        // Trusting the repository root does not cover the `.codex` folder inside it: the folder
+        // that starts a session needs an entry of its own, so it is still undecided here.
+        Some(RemoteProjectTrust {
+            trust_level: None,
+            cwd: project_cwd.clone(),
+            trust_target: project_cwd.clone(),
+        })
     );
 
     let mut untrusted_project = trusted_project_edit(&project_root);

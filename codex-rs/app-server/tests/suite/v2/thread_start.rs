@@ -32,10 +32,7 @@ use codex_app_server_protocol::ThreadStatusChangedNotification;
 use codex_app_server_protocol::TurnEnvironmentParams;
 use codex_app_server_protocol::TurnStartParams;
 use codex_app_server_protocol::UserInput as V2UserInput;
-use codex_config::loader::project_trust_key;
 use codex_core::config::set_project_trust_level;
-use codex_exec_server::LOCAL_FS;
-use codex_git_utils::resolve_root_git_project_for_trust;
 use codex_protocol::config_types::SERVICE_TIER_DEFAULT_REQUEST_VALUE;
 use codex_protocol::config_types::TrustLevel;
 use codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_WORKSPACE;
@@ -1271,8 +1268,7 @@ async fn thread_start_does_not_wait_for_optional_http_mcp_auth_discovery() -> Re
 }
 
 #[tokio::test]
-async fn thread_start_workspace_write_respects_effective_permissions_for_project_trust()
--> Result<()> {
+async fn thread_start_workspace_write_does_not_trust_an_undecided_project() -> Result<()> {
     let server = create_mock_responses_server_repeating_assistant("Done").await;
 
     let codex_home = TempDir::new()?;
@@ -1294,7 +1290,10 @@ model_reasoning_effort = "high"
         .await?;
     let config_before = std::fs::read_to_string(codex_home.path().join("config.toml"))?;
 
-    let first_response = mcp
+    let ThreadStartResponse {
+        reasoning_effort: first_reasoning_effort,
+        ..
+    } = mcp
         .start_thread(ThreadStartParams {
             cwd: Some(workspace.path().display().to_string()),
             sandbox: Some(SandboxMode::WorkspaceWrite),
@@ -1314,26 +1313,14 @@ model_reasoning_effort = "high"
         .await?;
 
     let config_toml = std::fs::read_to_string(codex_home.path().join("config.toml"))?;
-    if false {
-        assert_eq!(
-            first_response.sandbox,
-            codex_app_server_protocol::SandboxPolicy::ReadOnly {
-                network_access: false,
-            }
-        );
-        assert_eq!(reasoning_effort, None);
-        assert_eq!(config_toml, config_before);
-    } else {
-        assert_eq!(approval_policy, AskForApproval::OnRequest);
-        assert_eq!(reasoning_effort, Some(ReasoningEffort::High));
-        let workspace_abs = workspace.path().to_path_buf().abs();
-        let trusted_root = resolve_root_git_project_for_trust(LOCAL_FS.as_ref(), &workspace_abs)
-            .await
-            .unwrap_or(workspace_abs);
-        let trusted_root_key = project_trust_key(trusted_root.as_path());
-        assert!(config_toml.contains(&trusted_root_key));
-        assert!(config_toml.contains("trust_level = \"trusted\""));
-    }
+    // A writable sandbox is not an answer to the trust prompt. `thread/start` writes no trust
+    // entry, so the project layer stays disabled and its own `model_reasoning_effort` has no
+    // effect, on the first start or on any later one.
+    assert_eq!(config_toml, config_before);
+    assert!(!config_toml.contains("trust_level"));
+    assert_eq!(approval_policy, AskForApproval::OnRequest);
+    assert_eq!(first_reasoning_effort, None);
+    assert_eq!(reasoning_effort, None);
 
     Ok(())
 }
@@ -1418,8 +1405,7 @@ required = true
 }
 
 #[tokio::test]
-async fn thread_start_with_nested_git_cwd_respects_effective_permissions_for_project_trust()
--> Result<()> {
+async fn thread_start_with_nested_git_cwd_does_not_trust_the_repository_root() -> Result<()> {
     let server = create_mock_responses_server_repeating_assistant("Done").await;
 
     let codex_home = TempDir::new()?;
@@ -1437,7 +1423,7 @@ async fn thread_start_with_nested_git_cwd_respects_effective_permissions_for_pro
         .await?;
     let config_before = std::fs::read_to_string(codex_home.path().join("config.toml"))?;
 
-    let ThreadStartResponse { sandbox, .. } = mcp
+    let response = mcp
         .start_thread(ThreadStartParams {
             cwd: Some(nested.display().to_string()),
             sandbox: Some(SandboxMode::WorkspaceWrite),
@@ -1446,24 +1432,11 @@ async fn thread_start_with_nested_git_cwd_respects_effective_permissions_for_pro
         .await?;
 
     let config_toml = std::fs::read_to_string(codex_home.path().join("config.toml"))?;
-    if false {
-        assert_eq!(
-            sandbox,
-            codex_app_server_protocol::SandboxPolicy::ReadOnly {
-                network_access: false,
-            }
-        );
-        assert_eq!(config_toml, config_before);
-    } else {
-        let nested_abs = nested.abs();
-        let trusted_root = resolve_root_git_project_for_trust(LOCAL_FS.as_ref(), &nested_abs)
-            .await
-            .expect("git root should resolve");
-        let trusted_root_key = project_trust_key(trusted_root.as_path());
-        let nested_key = project_trust_key(&nested);
-        assert!(config_toml.contains(&trusted_root_key));
-        assert!(!config_toml.contains(&nested_key));
-    }
+    // Starting a thread in a folder of a repository nobody trusted is not a reason to trust the
+    // repository root either: `thread/start` writes no trust entry at any level.
+    assert!(!response.thread.id.is_empty());
+    assert_eq!(config_toml, config_before);
+    assert!(!config_toml.contains("trust_level"));
 
     Ok(())
 }

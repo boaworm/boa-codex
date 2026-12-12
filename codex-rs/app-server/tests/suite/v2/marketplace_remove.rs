@@ -133,6 +133,9 @@ async fn marketplace_remove_ignores_startup_project_config() -> Result<()> {
     let project_config_path = codex_home.path().join(".codex/config.toml");
     let project_config = "[marketplaces.debug]\nsource_type = \"git\"\nsource = \"https://github.com/owner/repo.git\"\n";
     std::fs::write(&project_config_path, project_config)?;
+    // A project's `[marketplaces]` table is dropped, so the same entry has to come from the user's
+    // own config for the marketplace to be configured at all.
+    std::fs::write(codex_home.path().join("config.toml"), project_config)?;
     set_project_trust_level(codex_home.path(), codex_home.path(), TrustLevel::Trusted)?;
     write_installed_marketplace(codex_home.path(), "debug")?;
     let snapshot_path =

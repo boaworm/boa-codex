@@ -4211,7 +4211,10 @@ mod tests {
                 true,
                 [Some("auto"), Some("medium"), Some("live")],
             ),
-            (true, true, false, [None, None, None]),
+            // A project's `web_search` is off the allowlist, so the project line below cannot
+            // cover the selected profile's value: the profile's `cached` is the explicit setting
+            // that stands out from the user's own config.
+            (true, true, false, [None, None, Some("cached")]),
             (
                 true,
                 true,
