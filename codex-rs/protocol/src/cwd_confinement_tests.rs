@@ -1102,3 +1102,56 @@ fn folder_grants_widen_every_entry_or_none() {
     );
     assert_eq!(folder_grants(&mixed), None);
 }
+
+/// boa-codex: a Codex home reached through a symlink. A denial written only at the name
+/// the secret was built from is missed by anything that matches the location the name
+/// opens, which is what a sandbox enforces a read grant at; then `auth.json` reads as
+/// allowed while the profile looks denied. Both locations are denied.
+#[cfg(unix)]
+#[test]
+fn secrets_behind_a_symlinked_codex_home_are_denied_at_both_locations() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let base = dir.path().canonicalize().expect("canonical");
+    let real_home = base.join("real-home");
+    std::fs::create_dir_all(real_home.join("sessions")).expect("sessions");
+    std::fs::write(real_home.join("auth.json"), "{}").expect("auth");
+    let link = base.join("codex-home");
+    std::os::unix::fs::symlink(&real_home, &link).expect("symlinked codex home");
+    let link = AbsolutePathBuf::from_absolute_path(&link).expect("absolute path");
+    let real_home = AbsolutePathBuf::from_absolute_path(real_home).expect("absolute path");
+    let root = abs("/work/project");
+    let confinement =
+        CwdConfinement::new(vec![root.clone()], vec![link.clone()], false, false)
+            .expect("confined");
+
+    let profile = confinement.apply(&PermissionProfile::workspace_write(), None);
+    let denied_at = |path: &AbsolutePathBuf| {
+        profile
+            .file_system_sandbox_policy()
+            .entries
+            .iter()
+            .any(|entry| {
+                entry.access == FileSystemAccessMode::Deny
+                    && matches!(&entry.path, FileSystemPath::Path { path: entry_path }
+                        if entry_path.to_abs_path().is_ok_and(|entry_path| entry_path == *path))
+            })
+    };
+    for name in CODEX_HOME_SECRETS {
+        assert!(denied_at(&link.join(name)), "the name it was built from: {name}");
+        assert!(denied_at(&real_home.join(name)), "the location it opens: {name}");
+    }
+
+    // The ordinary files of the home keep what the runtime root granted them; only the
+    // secrets follow the link.
+    assert_eq!(
+        access_in(&profile, &root, link.join("config.toml").as_path()),
+        (true, false)
+    );
+    // Confining the result again changes nothing, the extra denials included: a restored
+    // session compares equal to the profile that was saved.
+    assert_eq!(
+        confinement.apply(&profile, None),
+        profile,
+        "the confinement is stable with the extra denials"
+    );
+}

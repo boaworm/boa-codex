@@ -1333,6 +1333,21 @@ impl FileSystemSandboxPolicy {
                         |subpath| resolve_scoped_workspace_path(root, subpath),
                     )
                 };
+                // boa-codex: a default read-only entry is enforced where its name opens, so
+                // a link that a cloned repository shipped (`<root>/.agents -> /`) would have
+                // the sandbox show the folder behind it, and the link sits in the folder a
+                // command may write and repoint it. No entry is safer than a wrong one: the
+                // location has to be asked for by its own name. `.git` is not here, because
+                // a symlinked `.git` is refused by the sandbox rather than left unprotected.
+                if entry.access == FileSystemAccessMode::Read
+                    && is_default_metadata_subpath(subpath)
+                    && path.as_ref().is_some_and(|path| {
+                        path.to_abs_path()
+                            .is_ok_and(|path| is_symlinked(path.as_path()))
+                    })
+                {
+                    return None;
+                }
                 let (path, access) = match path {
                     Some(path) if is_glob => (
                         FileSystemPath::GlobPattern {
@@ -2415,7 +2430,7 @@ pub(crate) fn default_read_only_subpaths_for_writable_root(
     }
 
     let top_level_agents = writable_root.join(PROTECTED_METADATA_AGENTS_PATH_NAME);
-    if top_level_agents.as_path().is_dir() {
+    if top_level_agents.as_path().is_dir() && !is_symlinked(top_level_agents.as_path()) {
         subpaths.push(top_level_agents);
     }
 
@@ -2424,17 +2439,42 @@ pub(crate) fn default_read_only_subpaths_for_writable_root(
     // directory exists so first-time creation still goes through the
     // protected-path approval flow.
     let top_level_codex = writable_root.join(PROTECTED_METADATA_CODEX_PATH_NAME);
-    if protect_missing_dot_codex || top_level_codex.as_path().is_dir() {
+    if (protect_missing_dot_codex || top_level_codex.as_path().is_dir())
+        && !is_symlinked(top_level_codex.as_path())
+    {
         subpaths.push(top_level_codex);
     }
 
     // AWS profiles can select credential helpers that the application executes.
     let top_level_aws = writable_root.join(PROTECTED_METADATA_AWS_PATH_NAME);
-    if top_level_aws.as_path().is_dir() {
+    if top_level_aws.as_path().is_dir() && !is_symlinked(top_level_aws.as_path()) {
         subpaths.push(top_level_aws);
     }
 
     dedup_absolute_paths(subpaths, /*normalize_effective_paths*/ false)
+}
+
+/// True when `path` is itself a symlink.
+///
+/// A default read-only carveout is mounted or bound at the location its name opens,
+/// so a link shipped in a repository (`<root>/.agents -> /`) would make the sandbox
+/// show whatever it points at, without a prompt naming it. `.git` keeps its
+/// protection whatever the link points at: the sandbox cannot enforce a read-only
+/// carveout across a symlink a command could retarget, so it refuses the command
+/// instead of letting the link decide what is protected.
+fn is_symlinked(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink())
+}
+
+/// The project metadata folders the workspace-write profile protects with a read-only
+/// entry of its own, as a path under a workspace root.
+fn is_default_metadata_subpath(subpath: Option<&str>) -> bool {
+    matches!(
+        subpath,
+        Some(PROTECTED_METADATA_AGENTS_PATH_NAME)
+            | Some(PROTECTED_METADATA_CODEX_PATH_NAME)
+            | Some(PROTECTED_METADATA_AWS_PATH_NAME)
+    )
 }
 
 /// Resolves the compatibility writable roots for a permission profile.

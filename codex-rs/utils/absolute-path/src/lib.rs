@@ -226,6 +226,69 @@ fn should_preserve_logical_path(logical: &Path) -> bool {
     })
 }
 
+/// The first component of `path` that is a symlink below the top-level system aliases
+/// (on macOS `/tmp`, `/var` and `/etc`), walking from the root down, or `None` when
+/// `path` has no such component.
+///
+/// This is the rule [`canonicalize_preserving_symlinks`] uses: a top-level alias is
+/// the system's own and every sandbox has to keep reading it, while a deeper link
+/// belongs to whoever can write the folder holding it, so the location its name
+/// reaches is not part of the name and can be changed under the reader.
+pub fn first_nested_symlink_component(path: &Path) -> Option<PathBuf> {
+    let logical = AbsolutePathBuf::from_absolute_path(path)
+        .ok()?
+        .into_path_buf();
+    let mut current = PathBuf::new();
+    for component in logical.components() {
+        match component {
+            std::path::Component::RootDir => current.push(Path::new("/")),
+            std::path::Component::CurDir => continue,
+            std::path::Component::ParentDir => {
+                current.pop();
+            }
+            std::path::Component::Normal(part) => current.push(part),
+            std::path::Component::Prefix(_) => continue,
+        }
+        if current.parent().and_then(Path::parent).is_none() {
+            // A top-level alias, which the rule above keeps.
+            continue;
+        }
+        if std::fs::symlink_metadata(&current)
+            .is_ok_and(|metadata| metadata.file_type().is_symlink())
+        {
+            return Some(current);
+        }
+    }
+    None
+}
+
+/// The location `path` really opens, when a nested symlink in it points somewhere
+/// else; `None` when no component of it is a nested symlink, or when the target
+/// cannot be resolved.
+///
+/// The other half of [`canonicalize_preserving_symlinks`], which keeps the name that
+/// was asked for: this is for callers that must decide or tell the user what that
+/// name reaches, so that a grant is never wider than the path shown for it.
+pub fn symlinked_target(path: &Path) -> Option<PathBuf> {
+    first_nested_symlink_component(path)?;
+    let logical = AbsolutePathBuf::from_absolute_path(path)
+        .ok()?
+        .into_path_buf();
+    // The end of the name does not have to exist yet: a secret is denied before the
+    // first turn writes it, and a request can name a file that is not there. Resolve the
+    // deepest ancestor that is there and keep the rest of the name, so the answer does
+    // not depend on what has been written so far.
+    for ancestor in logical.ancestors() {
+        let Ok(canonical) = dunce::canonicalize(ancestor) else {
+            continue;
+        };
+        let relative = logical.strip_prefix(ancestor).ok()?;
+        let target = canonical.join(relative);
+        return (target != logical).then_some(target);
+    }
+    None
+}
+
 impl AsRef<Path> for AbsolutePathBuf {
     fn as_ref(&self) -> &Path {
         &self.0
@@ -720,6 +783,38 @@ mod tests {
             canonicalize_preserving_symlinks(&missing).expect("canonicalize preserving symlinks");
 
         assert_eq!(canonicalized, missing);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_target_reports_the_location_a_link_opens() {
+        let temp_dir = tempdir().expect("temp dir");
+        let outside = temp_dir.path().join("outside");
+        std::fs::create_dir_all(&outside).expect("create outside dir");
+        let link = temp_dir.path().join("keys");
+        std::os::unix::fs::symlink(&outside, &link).expect("create symlink");
+
+        assert_eq!(
+            first_nested_symlink_component(&link),
+            Some(link.clone()),
+            "the link itself is the component that leaves the folder"
+        );
+        assert_eq!(symlinked_target(&link), Some(outside.clone()));
+        assert_eq!(
+            symlinked_target(&link.join("id_rsa")),
+            Some(outside.join("id_rsa"))
+        );
+        assert_eq!(
+            symlinked_target(&link.join("sub/key.pub")),
+            Some(outside.join("sub/key.pub")),
+            "the end of the name does not have to exist for the link to open its target"
+        );
+        assert_eq!(
+            symlinked_target(&outside),
+            None,
+            "an ordinary path has no target to report"
+        );
+        assert_eq!(symlinked_target(&outside.join("gone")), None);
     }
 
     #[test]

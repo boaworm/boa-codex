@@ -981,13 +981,6 @@ fn writable_roots_preserve_symlinked_protected_subpaths() {
     symlink_dir(&decoy, &dot_codex).expect("create .codex symlink");
 
     let root = AbsolutePathBuf::from_absolute_path(&root).expect("absolute root");
-    let expected_dot_codex = AbsolutePathBuf::from_absolute_path(
-        root.as_path()
-            .canonicalize()
-            .expect("canonicalize root")
-            .join(".codex"),
-    )
-    .expect("absolute .codex symlink");
     let unexpected_decoy =
         AbsolutePathBuf::from_absolute_path(decoy.canonicalize().expect("canonicalize decoy"))
             .expect("absolute canonical decoy");
@@ -1000,14 +993,43 @@ fn writable_roots_preserve_symlinked_protected_subpaths() {
 
     let writable_roots = policy.get_writable_roots_with_cwd(cwd.path());
     assert_eq!(writable_roots.len(), 1);
-    assert_eq!(
-        writable_roots[0].read_only_subpaths,
-        vec![expected_dot_codex]
-    );
+    // boa-codex: a metadata folder that is a symlink the command can retarget carries no
+    // protection, so it gets no read-only carveout at all. The carveout used to stay at
+    // the logical name, which the sandbox either enforces at the location the name opens
+    // (a read grant for the decoy) or refuses to enforce at all.
+    assert_eq!(writable_roots[0].read_only_subpaths, Vec::new());
     assert!(
         !writable_roots[0]
             .read_only_subpaths
             .contains(&unexpected_decoy)
+    );
+}
+
+/// boa-codex: an ordinary `.codex` directory keeps its carveout, at the name that was
+/// asked for rather than a canonicalized location.
+#[cfg(unix)]
+#[test]
+fn writable_roots_keep_the_carveout_of_an_ordinary_metadata_folder() {
+    let cwd = TempDir::new().expect("tempdir");
+    let root = cwd.path().join("root");
+    fs::create_dir_all(root.join(".codex")).expect("create .codex");
+    let root = AbsolutePathBuf::from_absolute_path(&root).expect("absolute root");
+    let expected_dot_codex = root.join(".codex");
+
+    let policy = FileSystemSandboxPolicy::restricted(vec![FileSystemSandboxEntry {
+        path: root.into(),
+        access: FileSystemAccessMode::Write,
+        missing_path_behavior: None,
+    }]);
+
+    let writable_roots = policy.get_writable_roots_with_cwd(cwd.path());
+    assert_eq!(writable_roots.len(), 1);
+    assert!(
+        writable_roots[0]
+            .read_only_subpaths
+            .contains(&expected_dot_codex),
+        "{:?}",
+        writable_roots[0].read_only_subpaths
     );
 }
 
@@ -1987,4 +2009,105 @@ fn unclosed_character_classes_match_literal_brackets() {
 
     assert!(is_read_denied(&bracket_file, &policy, temp.path()));
     assert!(!is_read_denied(&other, &policy, temp.path()));
+}
+
+/// The concrete paths `policy` has a plain read entry for.
+#[cfg(unix)]
+fn read_entry_paths(policy: &FileSystemSandboxPolicy) -> Vec<std::path::PathBuf> {
+    policy
+        .entries
+        .iter()
+        .filter(|entry| entry.access == FileSystemAccessMode::Read)
+        .filter_map(|entry| match &entry.path {
+            FileSystemPath::Path { path } => Some(path.to_abs_path().ok()?.into_path_buf()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// boa-codex: a cloned repository can ship `<root>/.agents`, `.codex` or `.aws` as a link
+/// to anywhere, and a read entry is enforced where its name opens. The default entries are
+/// dropped when the path is a link, so the location behind it is readable only once it is
+/// asked for by its own name. `.git` keeps its entry: a read-only carveout cannot be
+/// enforced across a link the command could retarget, so the sandbox refuses the command
+/// instead of leaving the protection to the link.
+#[cfg(unix)]
+#[test]
+fn symlinked_project_metadata_folders_get_no_default_read_entry() {
+    let temp = TempDir::new().expect("tempdir");
+    let base = temp.path().canonicalize().expect("canonical tempdir");
+    let outside = base.join("outside");
+    fs::create_dir_all(&outside).expect("create outside");
+    let linked = base.join("linked");
+    let plain = base.join("plain");
+    fs::create_dir_all(&linked).expect("create linked root");
+    for name in [".git", ".agents", ".codex", ".aws"] {
+        symlink_dir(&outside, &linked.join(name)).expect("link metadata folder");
+        fs::create_dir_all(plain.join(name)).expect("create metadata folder");
+    }
+
+    let entries_for = |root: &Path| -> Vec<std::path::PathBuf> {
+        let root = AbsolutePathBuf::from_absolute_path(root).expect("absolute root");
+        read_entry_paths(&FileSystemSandboxPolicy::workspace_write(
+            std::slice::from_ref(&root),
+            /*exclude_tmpdir_env_var*/ true,
+            /*exclude_slash_tmp*/ true,
+        ))
+    };
+    let linked_entries = entries_for(&linked);
+    for name in [".agents", ".codex", ".aws"] {
+        assert!(
+            !linked_entries.contains(&linked.join(name)),
+            "`{name}` is a link, so it gets no default read entry: {linked_entries:?}"
+        );
+    }
+    assert!(
+        linked_entries.contains(&linked.join(".git")),
+        "`.git` stays protected whatever its link opens: {linked_entries:?}"
+    );
+
+    let plain_entries = entries_for(&plain);
+    for name in [".git", ".agents", ".codex", ".aws"] {
+        assert!(
+            plain_entries.contains(&plain.join(name)),
+            "an ordinary `{name}` keeps its default read entry: {plain_entries:?}"
+        );
+    }
+}
+
+/// boa-codex: the same rule on the route that turns `ProjectRoots` entries into concrete
+/// paths, which is how a session's profile and an approval answer are built.
+#[cfg(unix)]
+#[test]
+fn materialized_metadata_read_entries_skip_symlinked_folders() {
+    let temp = TempDir::new().expect("tempdir");
+    let base = temp.path().canonicalize().expect("canonical tempdir");
+    let outside = base.join("outside");
+    fs::create_dir_all(&outside).expect("create outside");
+    let root = base.join("repo");
+    fs::create_dir_all(&root).expect("create repo");
+    for name in [".git", ".agents", ".codex", ".aws"] {
+        symlink_dir(&outside, &root.join(name)).expect("link metadata folder");
+    }
+    let root = AbsolutePathBuf::from_absolute_path(&root).expect("absolute root");
+    let root_uri = PathUri::from_abs_path(&root);
+
+    let policy = FileSystemSandboxPolicy::workspace_write_template(
+        std::slice::from_ref(&root),
+        /*exclude_tmpdir_env_var*/ true,
+        /*exclude_slash_tmp*/ true,
+    )
+    .materialize_project_roots_with_path_uris(std::slice::from_ref(&root_uri));
+    let entries = read_entry_paths(&policy);
+
+    for name in [".agents", ".codex", ".aws"] {
+        assert!(
+            !entries.contains(&root.join(name).as_path().to_path_buf()),
+            "`{name}` is a link, so it gets no materialized read entry: {entries:?}"
+        );
+    }
+    assert!(
+        entries.contains(&root.join(".git").as_path().to_path_buf()),
+        "`.git` stays protected whatever its link opens: {entries:?}"
+    );
 }

@@ -135,8 +135,11 @@ fn full_network_without_managed_proxy_skips_network_seccomp_mode() {
     );
 }
 
-#[cfg(target_arch = "x86_64")]
 fn syscall_result(nr: i64, arg0: i64) -> std::result::Result<i64, i32> {
+    // Not gated on an architecture: the probe uses the native `syscall` number space
+    // (`libc::SYS_*`), so every platform that installs a seccomp filter can run it.
+    // Only the x32 probes below need `target_arch = "x86_64"`, because they name x32
+    // syscall numbers.
     // Invalid remaining arguments keep the probes from accessing another process
     // or opening a connection. Seccomp must reject denied calls before dispatch.
     let result = unsafe { libc::syscall(nr, arg0, -1_i64, 0_i64, 0_i64, 0_i64, 0_i64) };

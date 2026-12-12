@@ -379,11 +379,7 @@ fn normalize_writable_root_for_sandbox(
     root: AbsolutePathBuf,
     allowed_symlinked_codex_home: Option<&AbsolutePathBuf>,
 ) -> Result<NormalizedWritableRoot, SeatbeltPreparationError> {
-    let allow_symlinks = allowed_symlinked_codex_home.is_some_and(|home| {
-        root.as_path().starts_with(home.as_path())
-            || normalize_path_for_sandbox(home.as_path())
-                .is_some_and(|target| root.as_path().starts_with(target.as_path()))
-    });
+    let allow_symlinks = symlinked_root_is_allowed(root.as_path(), allowed_symlinked_codex_home);
     if !allow_symlinks && let Some(symlink) = nested_symlink_component(root.as_path()) {
         return Err(SeatbeltPreparationError::FileSystem(format!(
             "writable root {} contains symlink component {}; symlinked writable roots are not supported.\n\
@@ -425,6 +421,50 @@ fn normalize_writable_root_for_sandbox(
     Ok(NormalizedWritableRoot::Literal(normalized))
 }
 
+/// True when the user said this root's symlinks are theirs to trust, by turning on
+/// `allow_symlinked_codex_home` for a root inside (or below the target of) CODEX_HOME.
+fn symlinked_root_is_allowed(
+    root: &Path,
+    allowed_symlinked_codex_home: Option<&AbsolutePathBuf>,
+) -> bool {
+    allowed_symlinked_codex_home.is_some_and(|home| {
+        root.starts_with(home.as_path())
+            || normalize_path_for_sandbox(home.as_path())
+                .is_some_and(|target| root.starts_with(target.as_path()))
+    })
+}
+
+/// boa-codex: the location a read root is granted at, or `None` when it must not be
+/// granted at all.
+///
+/// Seatbelt matches a read against the location the path opens, so the grant follows
+/// every symlink in the root: `<launch directory>/.agents -> /` would read the whole
+/// machine from the first turn, and `keys -> ~/.ssh` reads the keys the prompt never
+/// named. A link below the top-level system aliases can also be repointed by the
+/// confined command, because it lives where that command may write. So a read root with
+/// such a component grants nothing, the same rule
+/// [`normalize_writable_root_for_sandbox`] applies to writable roots; the answer is to
+/// grant the location by its own name, which the user was shown.
+fn normalize_readable_root_for_sandbox(
+    root: AbsolutePathBuf,
+    allowed_symlinked_codex_home: Option<&AbsolutePathBuf>,
+) -> Option<AbsolutePathBuf> {
+    if !symlinked_root_is_allowed(root.as_path(), allowed_symlinked_codex_home)
+        && let Some(symlink) = nested_symlink_component(root.as_path())
+    {
+        warn!(
+            "not granting Seatbelt read root {}: it is opened through symlink {}, which a \
+             confined command can change; the location behind the link is granted only when \
+             it is asked for by its own name",
+            root.display(),
+            symlink.display()
+        );
+        return None;
+    }
+
+    Some(normalize_path_for_sandbox(root.as_path()).unwrap_or(root))
+}
+
 fn build_seatbelt_access_policy(
     access_kind: SeatbeltAccessKind,
     roots: Vec<SeatbeltAccessRoot>,
@@ -441,8 +481,12 @@ fn build_seatbelt_access_policy(
     for (index, access_root) in roots.into_iter().enumerate() {
         let (root, path_match) = match access_kind {
             SeatbeltAccessKind::Read => {
-                let root = normalize_path_for_sandbox(access_root.root.as_path())
-                    .unwrap_or(access_root.root);
+                let Some(root) = normalize_readable_root_for_sandbox(
+                    access_root.root,
+                    allowed_symlinked_codex_home,
+                ) else {
+                    continue;
+                };
                 (root, SeatbeltPathMatch::Subpath)
             }
             SeatbeltAccessKind::Write => {

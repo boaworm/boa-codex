@@ -563,17 +563,14 @@ fn create_filesystem_args(
                 if !root.exists() {
                     continue;
                 }
-                // Writable roots are rebound by real target below; mirror that
-                // for their restricted-read bootstrap mount. Plain read-only
-                // roots must stay logical because callers may execute those
-                // paths inside bwrap, such as Bazel runfiles helper binaries.
-                let mount_root = if writable_roots
+                let containing_writable_root = writable_roots
                     .iter()
-                    .any(|writable_root| root.starts_with(writable_root.root.as_path()))
-                {
-                    canonical_target_if_symlinked_path(&root).unwrap_or(root)
-                } else {
-                    root
+                    .map(|writable_root| writable_root.root.as_path())
+                    .filter(|writable_root| root.starts_with(writable_root))
+                    .max_by_key(|writable_root| path_depth(writable_root));
+                let Some(mount_root) = readable_root_mount_root(root, containing_writable_root)
+                else {
+                    continue;
                 };
                 args.push("--ro-bind".to_string());
                 args.push(path_to_string(&mount_root));
@@ -1046,6 +1043,49 @@ fn path_to_string(path: &Path) -> String {
 
 fn path_depth(path: &Path) -> usize {
     path.components().count()
+}
+
+/// The location a readable root is bound at, or `None` when nothing is bound for it.
+///
+/// Writable roots are rebound by real target below, and a restricted-read bootstrap mount
+/// under one follows them to the same location. Plain read-only roots stay logical, because
+/// callers may execute those paths inside bwrap, such as Bazel runfiles helper binaries.
+///
+/// boa-codex: inside a writable root that rule hands over whatever the name opens, and a
+/// readable root there can be a symlink the command made (`keys -> ~/.ssh`) or one a cloned
+/// repository shipped (`.agents -> /`). The folder behind the name is not what the policy or
+/// the prompt named, and the command can repoint the link at any time from the folder it may
+/// write, so such a root is bound nowhere: reading through the link finds nothing mounted
+/// where it opens. The real location is granted by its own entry, approved under its own name.
+///
+/// Only a link *below* the writable root counts: one in the writable root's own path (a
+/// project opened through `~/proj -> /data/proj`) was chosen by the user, not by a command,
+/// and the writable root itself is rebound at its real target the same way.
+fn readable_root_mount_root(root: PathBuf, writable_root: Option<&Path>) -> Option<PathBuf> {
+    let Some(writable_root) = writable_root else {
+        return Some(root);
+    };
+    if symlink_below(&root, writable_root) {
+        return None;
+    }
+    Some(canonical_target_if_symlinked_path(&root).unwrap_or(root))
+}
+
+/// Whether a component of `path` strictly below `base` is a symlink.
+fn symlink_below(path: &Path, base: &Path) -> bool {
+    let Ok(relative) = path.strip_prefix(base) else {
+        return false;
+    };
+    let mut current = base.to_path_buf();
+    for component in relative.components() {
+        current.push(component);
+        if std::fs::symlink_metadata(&current)
+            .is_ok_and(|metadata| metadata.file_type().is_symlink())
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn canonical_target_if_symlinked_path(path: &Path) -> Option<PathBuf> {

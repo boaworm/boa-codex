@@ -305,3 +305,35 @@ fn classifying_does_not_change_what_is_granted() {
         shown.file_system.as_ref().expect("file system").entries.len()
     );
 }
+
+/// boa-codex: a link in the launch directory reads the folder it opens, which is not the
+/// path the prompt named. The request is new even though its name sits in a folder that is
+/// readable anyway, and stops being new once the location itself has been granted.
+#[cfg(unix)]
+#[test]
+fn a_read_that_crosses_a_symlink_out_of_the_launch_directory_is_new() {
+    let l = layout();
+    let ssh = l.home.join(".ssh");
+    let keys = l.launch.join("keys");
+    std::os::unix::fs::symlink(&ssh, &keys).expect("symlinked keys");
+    let requested = permissions(&[&keys], &[], /*network*/ false);
+
+    assert_eq!(
+        classify(&l.baseline, &l.launch, None, None, &requested),
+        PermissionOrigins {
+            network: None,
+            file_system: vec![origin(&keys, false, PermissionOrigin::New)],
+        },
+        "the name is inside the launch directory, the read is not"
+    );
+
+    let granted = permissions(&[&ssh], &[], /*network*/ false);
+    assert_eq!(
+        classify(&l.baseline, &l.launch, Some(&granted), None, &requested),
+        PermissionOrigins {
+            network: None,
+            file_system: vec![origin(&keys, false, PermissionOrigin::Session)],
+        },
+        "the location the link opens was granted earlier in the session"
+    );
+}

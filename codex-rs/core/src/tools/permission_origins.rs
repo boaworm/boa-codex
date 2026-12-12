@@ -17,6 +17,7 @@ use codex_protocol::models::PermissionProfile;
 use codex_protocol::permissions::FileSystemAccessMode;
 use codex_protocol::permissions::FileSystemPath;
 use codex_sandboxing::policy_transforms::effective_permission_profile;
+use codex_utils_absolute_path::symlinked_target;
 use codex_utils_path_uri::LegacyAppPathString;
 
 use crate::session::turn_context::TurnContext;
@@ -81,7 +82,12 @@ pub(crate) fn classify(
                 if write {
                     policy.can_write_local_path_with_cwd(path.as_path(), cwd)
                 } else {
+                    // A read reaches wherever the path opens, so a link out of the launch
+                    // directory is new even though its name is already allowed: decide on
+                    // the location as well as the name.
                     policy.can_read_local_path_with_cwd(path.as_path(), cwd)
+                        && symlinked_target(path.as_path())
+                            .is_none_or(|target| policy.can_read_local_path_with_cwd(&target, cwd))
                 }
             };
             let origin = if allowed(&baseline_policy) {

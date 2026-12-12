@@ -407,6 +407,139 @@ fn protected_symlinked_directory_subpaths_fail_closed() {
     assert!(message.contains(&agents_link_str), "{message}");
 }
 
+/// boa-codex: a readable root inside a writable root can be a symlink the command made, or
+/// one a cloned repository shipped. Binding what it opens hands the command the folder
+/// behind the name, which is not the path the policy or the prompt named, and the command
+/// could repoint the link at any time. Nothing is bound for such a root; the real location
+/// is granted by its own entry, approved under its own name.
+#[cfg(unix)]
+#[test]
+fn symlinked_readable_roots_under_a_writable_root_bind_nothing() {
+    let temp_dir = TempDir::new().expect("temp dir");
+    let base = temp_dir.path().canonicalize().expect("canonical temp dir");
+    let root = base.join("root");
+    let outside = base.join("outside");
+    let ordinary = base.join("ordinary");
+    std::fs::create_dir_all(&root).expect("create root");
+    std::fs::create_dir_all(&outside).expect("create outside dir");
+    std::fs::create_dir_all(&ordinary).expect("create ordinary read dir");
+    let keys = root.join("keys");
+    std::os::unix::fs::symlink(&outside, &keys).expect("create symlinked keys");
+
+    let entry = |path: &Path, access| FileSystemSandboxEntry {
+        path: AbsolutePathBuf::from_absolute_path(path)
+            .expect("absolute path")
+            .into(),
+        access,
+        missing_path_behavior: None,
+    };
+    let policy = FileSystemSandboxPolicy::restricted(vec![
+        entry(&root, FileSystemAccessMode::Write),
+        entry(&keys, FileSystemAccessMode::Read),
+        entry(&ordinary, FileSystemAccessMode::Read),
+    ]);
+
+    // Today the read-only carveout check refuses this policy outright, because the read
+    // entry crosses a symlink the command may write. Either way nothing behind the link
+    // may be mounted: a refusal that names the link, or arguments that bind nothing for it.
+    let args = match create_filesystem_args(&policy, temp_dir.path(), BwrapOptions::default()) {
+        Err(err) => {
+            let message = format!("{err:?}");
+            assert!(
+                message.contains(&path_to_string(&keys)),
+                "the refusal names the link: {message}"
+            );
+            return;
+        }
+        Ok(args) => args,
+    };
+
+    let root_str = path_to_string(&root);
+    assert!(
+        args.args
+            .windows(3)
+            .any(|window| window == ["--bind", root_str.as_str(), root_str.as_str()]),
+        "the writable root is still bound: {:?}",
+        args.args
+    );
+    let outside_str = path_to_string(&outside);
+    assert!(
+        !args.args.iter().any(|arg| arg == &outside_str),
+        "the folder the link opens is not mounted under its own name: {:?}",
+        args.args
+    );
+    let keys_str = path_to_string(&keys);
+    assert!(
+        !args
+            .args
+            .windows(3)
+            .any(|window| window == ["--ro-bind", keys_str.as_str(), keys_str.as_str()]),
+        "nothing is granted through the link either: {:?}",
+        args.args
+    );
+    let ordinary_str = path_to_string(&ordinary);
+    assert!(
+        args.args
+            .windows(3)
+            .any(|window| window == ["--ro-bind", ordinary_str.as_str(), ordinary_str.as_str()]),
+        "an ordinary read root is unaffected: {:?}",
+        args.args
+    );
+}
+
+/// boa-codex: the same rule, on the decision for one readable root. This needs no daemon
+/// socket directory, so it runs wherever the crate builds.
+#[cfg(unix)]
+#[test]
+fn readable_root_mount_root_binds_nothing_opened_through_a_symlink() {
+    let temp_dir = TempDir::new().expect("temp dir");
+    let base = temp_dir.path().canonicalize().expect("canonical temp dir");
+    let outside = base.join("outside");
+    let ordinary = base.join("ordinary");
+    std::fs::create_dir_all(&outside).expect("create outside dir");
+    std::fs::create_dir_all(&ordinary).expect("create ordinary dir");
+    std::fs::create_dir_all(outside.join("sub")).expect("create a folder behind the link");
+    let keys = base.join("keys");
+    std::os::unix::fs::symlink(&outside, &keys).expect("create symlinked keys");
+
+    assert_eq!(
+        readable_root_mount_root(keys.clone(), Some(&base)),
+        None,
+        "the folder behind a name the command controls is not mounted"
+    );
+    assert_eq!(
+        readable_root_mount_root(keys.join("sub"), Some(&base)),
+        None,
+        "a path below that link is opened through it too"
+    );
+    assert_eq!(
+        readable_root_mount_root(keys.clone(), /*writable_root*/ None),
+        Some(keys.clone()),
+        "outside every writable root the name keeps its logical mount"
+    );
+    assert_eq!(
+        readable_root_mount_root(ordinary.clone(), Some(&base)),
+        Some(ordinary.clone()),
+        "an ordinary root under a writable root still mounts where it is"
+    );
+    assert_eq!(
+        readable_root_mount_root(ordinary.clone(), /*writable_root*/ None),
+        Some(ordinary)
+    );
+    // A link in the writable root's own path was the user's choice, not a command's: the
+    // root is mounted at the real location it opens, as the writable root itself is.
+    assert_eq!(
+        readable_root_mount_root(keys.clone(), Some(&keys)),
+        Some(outside.clone()),
+        "a writable root opened through a link keeps its read mount"
+    );
+    assert_eq!(
+        readable_root_mount_root(keys.join("sub"), Some(&keys)),
+        Some(outside.join("sub")),
+        "and so does a root below it"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn symlinked_writable_roots_nested_symlink_escape_paths_fail_closed() {

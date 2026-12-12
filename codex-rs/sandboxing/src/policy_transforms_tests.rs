@@ -257,6 +257,113 @@ fn normalize_additional_permissions_rejects_glob_read_grants() {
     );
 }
 
+/// boa-codex: a read entry is granted where its name opens, so the location a symlink
+/// opens becomes an entry of its own. That is what the sandbox enforces and what the
+/// prompt shows next to the name the command asked for; an entry whose name is already
+/// the real location leaves the profile as it was.
+#[cfg(unix)]
+#[test]
+fn normalize_additional_permissions_adds_the_target_of_a_symlinked_read_path() {
+    let temp_dir = TempDir::new().expect("create temp dir");
+    let base = canonicalize(temp_dir.path()).expect("canonical temp dir");
+    let outside = base.join("outside");
+    let keys = base.join("keys");
+    std::fs::create_dir_all(&outside).expect("create outside dir");
+    symlink_dir(&outside, &keys).expect("create symlinked keys");
+
+    let cwd = PathUri::from_host_native_path(&base).expect("cwd URI");
+    let context = FileSystemSandboxPolicyContext {
+        cwd: &cwd,
+        workspace_roots: std::slice::from_ref(&cwd),
+        user_home_dir: None,
+        temporary_directories: None,
+    };
+    let read_paths = |permissions: &PermissionProfile| -> Vec<std::path::PathBuf> {
+        permissions
+            .file_system
+            .iter()
+            .flat_map(|file_system| file_system.entries.iter())
+            .filter(|entry| entry.access == FileSystemAccessMode::Read)
+            .filter_map(|entry| match &entry.path {
+                FileSystemPath::Path { path } => Some(path.to_abs_path().ok()?.into_path_buf()),
+                _ => None,
+            })
+            .collect()
+    };
+    let requested = |paths: Vec<AbsolutePathBuf>| PermissionProfile {
+        file_system: Some(FileSystemPermissions::from_read_write_roots(
+            Some(paths),
+            /*write*/ None,
+        )),
+        ..Default::default()
+    };
+
+    let normalized = normalize_additional_permissions_with_context(
+        requested(vec![
+            AbsolutePathBuf::from_absolute_path(&keys).expect("keys path"),
+        ]),
+        &context,
+    )
+    .expect("normalized permissions");
+    assert_eq!(
+        read_paths(&normalized),
+        vec![keys.clone(), outside.clone()],
+        "the name asked for, then the location it opens"
+    );
+    // Normalizing again changes nothing: the location is already an entry.
+    assert_eq!(
+        normalize_additional_permissions_with_context(normalized.clone(), &context)
+            .expect("normalized again"),
+        normalized
+    );
+
+    // A name that is already the real location keeps the profile as it was.
+    let ordinary = requested(vec![
+        AbsolutePathBuf::from_absolute_path(&outside).expect("outside path"),
+    ]);
+    assert_eq!(
+        normalize_additional_permissions_with_context(ordinary.clone(), &context)
+            .expect("ordinary normalized"),
+        ordinary
+    );
+}
+
+/// boa-codex: writes are refused across a symlink component rather than followed, so a
+/// write entry keeps the name it was given.
+#[cfg(unix)]
+#[test]
+fn normalize_additional_permissions_adds_nothing_for_a_symlinked_write_path() {
+    let temp_dir = TempDir::new().expect("create temp dir");
+    let base = canonicalize(temp_dir.path()).expect("canonical temp dir");
+    let outside = base.join("outside");
+    let keys = base.join("keys");
+    std::fs::create_dir_all(&outside).expect("create outside dir");
+    symlink_dir(&outside, &keys).expect("create symlinked keys");
+
+    let cwd = PathUri::from_host_native_path(&base).expect("cwd URI");
+    let context = FileSystemSandboxPolicyContext {
+        cwd: &cwd,
+        workspace_roots: std::slice::from_ref(&cwd),
+        user_home_dir: None,
+        temporary_directories: None,
+    };
+    let requested = PermissionProfile {
+        file_system: Some(FileSystemPermissions::from_read_write_roots(
+            /*read*/ None,
+            Some(vec![
+                AbsolutePathBuf::from_absolute_path(&keys).expect("keys path"),
+            ]),
+        )),
+        ..Default::default()
+    };
+
+    assert_eq!(
+        normalize_additional_permissions_with_context(requested.clone(), &context)
+            .expect("normalized permissions"),
+        requested
+    );
+}
+
 #[test]
 fn normalize_additional_permissions_preserves_deny_globs() {
     let permissions = normalize_additional_permissions(PermissionProfile {

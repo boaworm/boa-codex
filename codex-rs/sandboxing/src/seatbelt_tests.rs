@@ -4,7 +4,10 @@ use super::MACOS_PATH_TO_SEATBELT_EXECUTABLE;
 use super::MACOS_SEATBELT_BASE_POLICY;
 use super::MacosSeatbeltProfile;
 use super::ProxyPolicyInputs;
+use super::SeatbeltAccessKind;
+use super::SeatbeltAccessRoot;
 use super::UnixDomainSocketPolicy;
+use super::build_seatbelt_access_policy;
 use super::create_seatbelt_command_args;
 use super::create_seatbelt_command_args_with_profile;
 use super::dynamic_network_policy_for_network;
@@ -3083,4 +3086,57 @@ fn populate_tmpdir(tmp: &Path) -> PopulatedTmp {
         empty_root,
         empty_root_canonical,
     }
+}
+
+/// boa-codex: Seatbelt matches a read against the location the path opens, so a read root
+/// with a symlink component below the top-level system aliases grants the folder behind it:
+/// a shipped `<launch directory>/.agents -> /` would read the whole machine from the first
+/// turn, and `keys -> ~/.ssh` reads keys the prompt never named. The link also sits where
+/// the confined command may write, so it can be repointed at will. Such a root grants
+/// nothing; the location behind it is readable only when asked for by its own name.
+#[test]
+fn read_root_opened_through_a_symlink_grants_nothing() {
+    let temp_dir = TempDir::new().expect("temp dir");
+    let base = fs::canonicalize(temp_dir.path()).expect("canonical temp dir");
+    let outside = base.join("outside");
+    let ordinary = base.join("ordinary");
+    fs::create_dir_all(&outside).expect("create outside dir");
+    fs::create_dir_all(&ordinary).expect("create ordinary dir");
+    let keys = base.join("keys");
+    std::os::unix::fs::symlink(&outside, &keys).expect("create symlinked keys");
+
+    let root = |path: &Path| SeatbeltAccessRoot {
+        root: AbsolutePathBuf::from_absolute_path(path).expect("absolute path"),
+        excluded_subpaths: Vec::new(),
+        protected_metadata_names: Vec::new(),
+    };
+    let (policy, params) = build_seatbelt_access_policy(
+        SeatbeltAccessKind::Read,
+        vec![root(&keys), root(&ordinary)],
+        /*allowed_symlinked_codex_home*/ None,
+    )
+    .expect("read policy");
+
+    let granted = |path: &Path| params.iter().any(|(_, root)| root == path);
+    assert!(
+        !granted(&outside),
+        "the folder the link opens is never granted: {params:#?}"
+    );
+    assert!(
+        !granted(&keys),
+        "the link itself is never granted: {params:#?}"
+    );
+    assert!(
+        granted(&ordinary),
+        "an ordinary read root is unaffected: {params:#?}"
+    );
+    // The policy text names no grant for the skipped root, so there is no dangling param.
+    assert!(
+        policy.contains("READABLE_ROOT_1"),
+        "the read root that is left is still granted: {policy}"
+    );
+    assert!(
+        !policy.contains("READABLE_ROOT_0"),
+        "the skipped root leaves no grant behind: {policy}"
+    );
 }

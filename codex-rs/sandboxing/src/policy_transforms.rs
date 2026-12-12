@@ -12,6 +12,8 @@ use codex_protocol::permissions::FileSystemSpecialPath;
 use codex_protocol::permissions::NetworkSandboxPolicy;
 use codex_protocol::permissions::ReadDenyMatcher;
 use codex_protocol::permissions::file_system_root;
+use codex_utils_absolute_path::AbsolutePathBuf;
+use codex_utils_absolute_path::symlinked_target;
 use codex_utils_path_uri::PathConvention;
 use codex_utils_path_uri::PathUri;
 use std::num::NonZeroUsize;
@@ -56,8 +58,8 @@ pub fn normalize_additional_permissions_with_context(
     additional_permissions: AdditionalPermissionProfile,
     context: &FileSystemSandboxPolicyContext<'_>,
 ) -> Result<AdditionalPermissionProfile, String> {
-    let normalized = normalize_additional_permissions(additional_permissions)?;
-    if let Some(file_system) = normalized.file_system.as_ref() {
+    let mut normalized = normalize_additional_permissions(additional_permissions)?;
+    if let Some(file_system) = normalized.file_system.as_mut() {
         for entry in &file_system.entries {
             let FileSystemPath::Path { path } = &entry.path else {
                 continue;
@@ -72,8 +74,41 @@ pub fn normalize_additional_permissions_with_context(
                 ));
             }
         }
+        add_symlinked_read_targets(file_system);
     }
     Ok(normalized)
+}
+
+/// boa-codex: give the place a requested read path really opens its own entry.
+///
+/// A read entry is granted where it opens: the sandbox follows the link when it opens
+/// the folder, and everything that decides beforehand whether a path is already
+/// allowed looks at the name — `<launch directory>/keys` is inside the launch directory
+/// whether or not it is a link to `~/.ssh`. So a link the command made, or one a cloned
+/// repository shipped, would open its target with no prompt naming the target. Here the
+/// resolved location becomes an entry of its own, which is what the sandbox enforces and
+/// what the prompt then shows next to the name the command asked for; an entry whose
+/// name is already the real location keeps the profile as it was.
+fn add_symlinked_read_targets(file_system: &mut FileSystemPermissions) {
+    let targets: Vec<FileSystemSandboxEntry> = file_system
+        .entries
+        .iter()
+        .filter(|entry| entry.access == FileSystemAccessMode::Read)
+        .filter_map(|entry| {
+            let FileSystemPath::Path { path } = &entry.path else {
+                return None;
+            };
+            let path = path.to_abs_path().ok()?;
+            let target =
+                AbsolutePathBuf::from_absolute_path(symlinked_target(path.as_path())?).ok()?;
+            Some(FileSystemSandboxEntry::new(target.into(), entry.access))
+        })
+        .collect();
+    for target in targets {
+        if !file_system.entries.contains(&target) {
+            file_system.entries.push(target);
+        }
+    }
 }
 
 /// Resolves cwd-dependent permission entries without filtering their authority.

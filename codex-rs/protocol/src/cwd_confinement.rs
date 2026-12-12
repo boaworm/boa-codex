@@ -99,6 +99,24 @@ const CODEX_HOME_SECRETS: &[&str] = &[
     "archived_sessions",
 ];
 
+/// The paths one secret is hidden at: the name as it was built, and — when a symlink
+/// in that name opens another location — the location it opens as well.
+///
+/// The sandbox denies the location a path opens; the checks that decide what a profile
+/// already allows, and the prompt tags, match the name (`starts_with` on the home the
+/// secret was built from). A denial written only one of the two ways is missed by the
+/// other, and then `auth.json` is readable through the link while looking denied.
+fn secret_denials(path: AbsolutePathBuf) -> Vec<AbsolutePathBuf> {
+    let mut paths = vec![path.clone()];
+    if let Some(target) = codex_utils_absolute_path::symlinked_target(path.as_path())
+        && let Ok(target) = AbsolutePathBuf::from_absolute_path(target)
+        && !paths.contains(&target)
+    {
+        paths.push(target);
+    }
+    paths
+}
+
 /// Inside `.git`, what git executes or takes commands from: hooks, and the configuration
 /// (`core.sshCommand`, `core.fsmonitor`, aliases, credential helpers, remote URLs). The
 /// rest of `.git` is writable so that commands can commit; these stay read-only, or
@@ -971,6 +989,7 @@ impl CwdConfinement {
                                     .collect::<Vec<_>>()
                             }),
                     )
+                    .flat_map(secret_denials)
                     .map(|path| {
                         FileSystemSandboxEntry::new(path.into(), FileSystemAccessMode::Deny)
                     }),
