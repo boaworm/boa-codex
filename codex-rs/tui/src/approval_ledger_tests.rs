@@ -13,7 +13,11 @@ fn shell(script: &str) -> Vec<String> {
 fn plain_commands_are_remembered_as_program_and_subcommand() {
     assert_eq!(scope_of(&shell("cargo build --release")), "cargo build");
     assert_eq!(scope_of(&command(&["ls", "-l", "src"])), "ls");
-    assert_eq!(scope_of(&shell("/usr/bin/git status")), "git status");
+    // A program named with a path is remembered, and said, with its directory.
+    assert_eq!(
+        scope_of(&shell("/usr/bin/git status")),
+        "/usr/bin/git status"
+    );
 }
 
 #[test]
@@ -30,7 +34,7 @@ fn scripts_are_remembered_as_the_tools_they_run() {
         scope_label(&shell(
             "cd ~/AWS && ~/AWS/aws_env/bin/python -c 'print(1)' && aws ssm send-command | head -3"
         )),
-        "[python, aws ssm]"
+        "[~/AWS/aws_env/bin/python, aws ssm]"
     );
     // Too many tools to show; still remembered as tools, and said so.
     let many = "alpha-tool-one x && bravo-tool-two x && charlie-tool-three x && delta-tool-four x";

@@ -1,0 +1,5 @@
+---
+source: tui/src/render/untrusted_tests.rs
+expression: "escape_untrusted(\"echo\\u{202E}gpj/ \\u{200B}&&\\tcat\\rnotes\\x1b[31m\\x07\\u{feff}\\u{061c}\\u{1160}\\u{2800}\\u{1f389}\")"
+---
+echo\u{202e}gpj/ \u{200b}&&\tcat\rnotes\x1b[31m\x07\u{feff}\u{61c}\u{1160}\u{2800}\u{1f389}

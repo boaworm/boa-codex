@@ -19,6 +19,7 @@ use crate::app_server_session::turn_permissions_overrides;
 use crate::config_update::format_config_error;
 use crate::external_agent_config_migration::flow::ExternalAgentConfigMigrationFlowOutcome;
 use crate::pager_overlay::TranscriptHistoryState;
+use crate::render::untrusted::escape_untrusted;
 use crate::session_resume::cwds_differ;
 use codex_app_server_client::AppServerEvent;
 use codex_app_server_protocol::ThreadGoalStatus;
@@ -3197,7 +3198,8 @@ impl App {
                 }
                 ApprovalRequest::Exec(request) => {
                     let _ = tui.enter_alt_screen();
-                    let full_cmd = strip_bash_lc_and_escape(&request.command);
+                    let script = strip_bash_lc_and_escape(&request.command);
+                    let full_cmd = escape_untrusted(&script);
                     let full_cmd_lines = highlight_bash_to_lines(&full_cmd);
                     self.overlay = Some(Overlay::new_static_with_lines(
                         full_cmd_lines,
@@ -3216,7 +3218,10 @@ impl App {
                         lines.push(Line::from(""));
                     }
                     if let Some(reason) = request.reason {
-                        lines.push(Line::from(vec!["Reason: ".into(), reason.italic()]));
+                        lines.push(Line::from(vec![
+                            "Reason: ".into(),
+                            escape_untrusted(&reason).into_owned().italic(),
+                        ]));
                         lines.push(Line::from(""));
                     }
                     // boa-codex: the same block as the prompt.
@@ -3235,7 +3240,7 @@ impl App {
                     let paragraph = Paragraph::new(vec![
                         Line::from(vec!["Server: ".into(), request.server_name.bold()]),
                         Line::from(""),
-                        Line::from(request.message),
+                        Line::from(escape_untrusted(&request.message).into_owned()),
                     ])
                     .wrap(Wrap { trim: false });
                     self.overlay = Some(Overlay::new_static_with_renderables(

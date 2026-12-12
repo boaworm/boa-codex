@@ -303,7 +303,9 @@ impl ChatWidget {
             self.add_info_message(
                 format!(
                     "Refused without asking, as you said for this session: {}",
-                    strip_bash_lc_and_escape(&ev.command)
+                    crate::render::untrusted::escape_untrusted(&strip_bash_lc_and_escape(
+                        &ev.command
+                    ))
                 ),
                 Some("/approvals lists what is remembered".to_string()),
             );
@@ -314,7 +316,8 @@ impl ChatWidget {
         } else if let Some(network) = &ev.network_approval_context {
             format!("network access to {}", network.host)
         } else {
-            strip_bash_lc_and_escape(&ev.command)
+            crate::render::untrusted::escape_untrusted(&strip_bash_lc_and_escape(&ev.command))
+                .into_owned()
         };
         self.notify(Notification::ExecApprovalRequested { subject });
 
@@ -534,7 +537,8 @@ impl ChatWidget {
                     let removable = entry.removable();
                     let target = entry.clone();
                     SelectionItem {
-                        name: entry.title(),
+                        name: crate::render::untrusted::escape_untrusted(&entry.title())
+                            .into_owned(),
                         description: Some(if removable {
                             entry.verdict.word().to_string()
                         } else {

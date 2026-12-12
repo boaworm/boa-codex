@@ -1,0 +1,18 @@
+---
+source: tui/src/bottom_pane/approval_overlay.rs
+expression: rendered
+---
+
+  Would you like to run the following command?
+
+  Reason: not approved for the session yet: ./git fetch
+
+  $ ./git fetch origin
+
+
+› 1. Yes, proceed (y)
+  2. No, continue without running it (d)
+  3. No, and don't ask again for [./git fetch] in this session
+  4. No, and tell Codex what to do differently (esc)
+
+  Press enter to confirm or esc to cancel

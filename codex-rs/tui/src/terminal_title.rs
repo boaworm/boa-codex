@@ -175,14 +175,15 @@ pub(crate) fn sanitize_terminal_title(title: &str, encoding: TitleEncoding) -> S
 /// formatting codepoints. The bidi entries here cover the Trojan-Source-style
 /// text-reordering controls that can make a title render misleadingly relative
 /// to its underlying byte sequence.
-fn is_disallowed_terminal_title_char(ch: char) -> bool {
-    if ch.is_control() {
-        return true;
-    }
+pub(crate) fn is_disallowed_terminal_title_char(ch: char) -> bool {
+    ch.is_control() || is_invisible_format_char(ch)
+}
 
-    // Strip Trojan-Source-related bidi controls plus common non-rendering
-    // formatting characters so title text cannot smuggle terminal control
-    // semantics or visually misleading content.
+/// Whether `ch` is a formatting codepoint with no visible form of its own: the
+/// Trojan-Source-related bidi controls plus the common non-rendering characters.
+/// Terminal titles drop these; the prompt shows them as an escape instead, so that
+/// what is on screen says what the bytes are.
+pub(crate) fn is_invisible_format_char(ch: char) -> bool {
     matches!(
         ch,
         '\u{00AD}'
@@ -205,9 +206,26 @@ mod tests {
     use super::MAX_TERMINAL_TITLE_CHARS;
     use super::SetWindowTitle;
     use super::TitleEncoding;
+    use super::is_invisible_format_char;
     use super::sanitize_terminal_title;
     use crossterm::Command;
     use pretty_assertions::assert_eq;
+
+    // The same list is what `render::untrusted` writes as an escape in the prompt, so a
+    // character is never simply gone from what the user sees.
+    #[test]
+    fn the_invisible_character_list_covers_the_bidi_and_zero_width_controls() {
+        for ch in [
+            '\u{00ad}', '\u{200b}', '\u{202e}', '\u{2066}', '\u{061c}', '\u{feff}',
+        ] {
+            assert!(is_invisible_format_char(ch), "{ch:?}");
+        }
+        // Control characters are not format characters: the title drops them under
+        // `is_control`, and the prompt escapes them the same way.
+        for ch in ['a', '1', ' ', 'é', '日', '/'] {
+            assert!(!is_invisible_format_char(ch), "{ch:?}");
+        }
+    }
 
     #[test]
     fn sanitizes_terminal_title() {

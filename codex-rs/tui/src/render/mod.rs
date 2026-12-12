@@ -4,6 +4,7 @@ pub(crate) mod highlight;
 pub(crate) mod line_utils;
 mod model_themes;
 pub(crate) mod renderable;
+pub(crate) mod untrusted;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Insets {

@@ -633,22 +633,13 @@ fn program_as_written(command: Node<'_>, script: &str) -> Option<String> {
     Some(format!("`{written}`"))
 }
 
-/// How a prompt names the tools: `aws ssm, python3`. Programs are shown without their
-/// directory.
+/// How a prompt names the tools: `aws ssm, python3`. A program named with a path keeps
+/// its directory: an approval covers `/usr/bin/git status` and not `git status`, so the
+/// directory is part of what the prompt has to say.
 pub fn tool_scopes_label(scopes: &[Vec<String>]) -> String {
     scopes
         .iter()
-        .map(|scope| {
-            let program = scope.first().map(String::as_str).unwrap_or_default();
-            let program = std::path::Path::new(program)
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or(program);
-            std::iter::once(program)
-                .chain(scope.iter().skip(1).map(String::as_str))
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
+        .map(|scope| scope.join(" "))
         .collect::<Vec<_>>()
         .join(", ")
 }

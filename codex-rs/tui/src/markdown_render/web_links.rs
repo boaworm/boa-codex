@@ -1,13 +1,9 @@
 //! Styling and destination visibility for web links in semantic Markdown output.
 //!
-//! Terminal identity is a conservative heuristic, not end-to-end capability negotiation. Unknown
-//! terminals and multiplexers retain the destination so a label never hides the only usable URL.
-
-use codex_terminal_detection::TerminalInfo;
-use codex_terminal_detection::TerminalName;
-use codex_terminal_detection::terminal_info;
-use std::io::IsTerminal;
-use std::sync::LazyLock;
+//! A web link keeps its destination in the text: OSC 8 shows the label alone on most
+//! terminals, so a link that hides where it goes is a claim the user cannot check. The
+//! hidden-destination presentation stays for reader local links, whose target is shown in
+//! another way.
 
 use ratatui::style::Style;
 use ratatui::text::Line;
@@ -16,7 +12,6 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::terminal_hyperlinks::HyperlinkLine;
 use crate::terminal_hyperlinks::annotate_web_urls_in_line;
-use crate::terminal_hyperlinks::web_destination;
 use crate::width::display_width;
 
 /// Give detected URLs the same affordance as explicit Markdown links, preserving surrounding text.
@@ -54,53 +49,11 @@ pub(super) fn style_bare_web_urls(span: Span<'static>, link_style: Style) -> Hyp
     line
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum WebLinkDisplay {
-    LabelOnly,
-    WithDestination,
-}
-
-impl WebLinkDisplay {
-    fn for_terminal(terminal: &TerminalInfo, term: Option<&str>) -> Self {
-        if terminal.multiplexer.is_some()
-            || term.is_some_and(|term| {
-                term == "dumb" || term.starts_with("screen") || term.starts_with("tmux")
-            })
-        {
-            return Self::WithDestination;
-        }
-        match terminal.name {
-            TerminalName::Ghostty
-            | TerminalName::Iterm2
-            | TerminalName::WezTerm
-            | TerminalName::Rex
-            | TerminalName::Kitty
-            | TerminalName::VsCode
-            | TerminalName::Alacritty
-            | TerminalName::WindowsTerminal
-            | TerminalName::Konsole
-            | TerminalName::GnomeTerminal
-            | TerminalName::Vte => Self::LabelOnly,
-            TerminalName::AppleTerminal
-            | TerminalName::WarpTerminal
-            | TerminalName::Dumb
-            | TerminalName::Unknown => Self::WithDestination,
-        }
-    }
-
-    fn hide_destination(self, destination: &str) -> bool {
-        self == Self::LabelOnly && web_destination(destination).is_some()
-    }
-}
-
-pub(crate) fn hide_web_link_destination(destination: &str) -> bool {
-    static DISPLAY: LazyLock<WebLinkDisplay> = LazyLock::new(|| {
-        if !std::io::stdout().is_terminal() || std::env::var_os("STY").is_some() {
-            return WebLinkDisplay::WithDestination;
-        }
-        WebLinkDisplay::for_terminal(&terminal_info(), std::env::var("TERM").ok().as_deref())
-    });
-    DISPLAY.hide_destination(destination)
+/// Whether a web link may be shown without its destination: never. The label and the
+/// OSC 8 target would then be the only place the address appears, and most terminals
+/// hide the target.
+pub(crate) fn hide_web_link_destination(_destination: &str) -> bool {
+    false
 }
 
 #[cfg(test)]

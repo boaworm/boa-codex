@@ -1,4 +1,4 @@
-use super::WebLinkDisplay;
+use super::hide_web_link_destination;
 use crate::markdown_render::MarkdownStyles;
 use crate::markdown_render::render_markdown_lines_with_width_cwd_and_hidden_link_destinations;
 use crate::markdown_render::render_streaming_markdown_lines_with_width_and_cwd;
@@ -6,9 +6,7 @@ use crate::style::accent_color;
 use crate::terminal_hyperlinks::HyperlinkLine;
 use crate::terminal_hyperlinks::TerminalHyperlink;
 use crate::terminal_hyperlinks::visible_lines;
-use codex_terminal_detection::Multiplexer;
-use codex_terminal_detection::TerminalInfo;
-use codex_terminal_detection::TerminalName;
+use crate::terminal_hyperlinks::web_destination;
 use insta::assert_debug_snapshot;
 use pretty_assertions::assert_eq;
 use ratatui::style::Style;
@@ -23,7 +21,6 @@ fn bare_urls_are_styled_without_coloring_surrounding_prose() {
     let text = Text::from(visible_lines(render(
         "界 (https://example.com/a); https://example.com/b! **https://example.com/c**",
         /*width*/ 100,
-        WebLinkDisplay::LabelOnly,
     )));
     assert_eq!(
         text,
@@ -60,115 +57,117 @@ fn bare_urls_keep_link_style_when_wrapped_in_tables() {
     let text = Text::from(visible_lines(render(
         "| Resource |\n| --- |\n| https://example.com/docs |",
         /*width*/ 20,
-        WebLinkDisplay::LabelOnly,
     )));
     assert_debug_snapshot!(text);
 }
 
-fn terminal(name: TerminalName) -> TerminalInfo {
-    TerminalInfo {
-        backend: None,
-        name,
-        term_program: None,
-        version: None,
-        term: None,
-        multiplexer: None,
-    }
-}
-
-fn render(markdown: &str, width: usize, display: WebLinkDisplay) -> Vec<HyperlinkLine> {
+/// The presentation with the destination hidden is kept for reader local links, whose
+/// target the reader sees another way; the tests below use it as a comparison.
+fn render_hidden(markdown: &str, width: usize) -> Vec<HyperlinkLine> {
     render_markdown_lines_with_width_cwd_and_hidden_link_destinations(
         markdown,
         Some(width),
         /*cwd*/ None,
-        &|destination| display.hide_destination(destination),
+        &|destination| web_destination(destination).is_some(),
     )
 }
 
+fn render(markdown: &str, width: usize) -> Vec<HyperlinkLine> {
+    render_markdown_lines_with_width_cwd_and_hidden_link_destinations(
+        markdown,
+        Some(width),
+        /*cwd*/ None,
+        &hide_web_link_destination,
+    )
+}
+
+// boa-codex: what a link points at is part of what the user agrees to. OSC 8 shows the
+// label alone on most terminals, so the address has to be in the text.
 #[test]
-fn supporting_terminals_render_only_the_styled_label_and_keep_its_target() {
-    for name in [
-        TerminalName::Ghostty,
-        TerminalName::Iterm2,
-        TerminalName::WezTerm,
-        TerminalName::Rex,
-        TerminalName::Kitty,
-        TerminalName::VsCode,
-        TerminalName::Alacritty,
-        TerminalName::WindowsTerminal,
-        TerminalName::Konsole,
-        TerminalName::GnomeTerminal,
-        TerminalName::Vte,
+fn a_web_link_is_never_shown_without_its_destination() {
+    for destination in [
+        "https://example.com",
+        "http://example.com/a",
+        "mailto:a@example.com",
+        "./src/main.rs",
+        "file:///tmp/x",
     ] {
-        let display = WebLinkDisplay::for_terminal(&terminal(name), /*term*/ None);
-        for (markdown, label) in [
-            (
-                "[label](https://example.com)",
-                Span::styled("label", MarkdownStyles::default().link),
-            ),
-            (
-                "[`label`](https://example.com)",
-                Span::styled("label", MarkdownStyles::default().link),
-            ),
-            (
-                "[**label**](https://example.com)",
-                Span::styled("label", MarkdownStyles::default().link).bold(),
-            ),
-            (
-                "[*label*](https://example.com)",
-                Span::styled("label", MarkdownStyles::default().link).italic(),
-            ),
-            (
-                "[<b>](https://example.com)",
-                Span::styled("<b>", MarkdownStyles::default().link),
-            ),
-            (
-                "[https://example.com](https://example.com)",
-                Span::styled("https://example.com", MarkdownStyles::default().link),
-            ),
-        ] {
-            let label_width = label.width();
-            assert_eq!(
-                render(markdown, /*width*/ 80, display),
-                vec![HyperlinkLine {
-                    source: None,
-                    line: Line::from(label),
-                    hyperlinks: vec![TerminalHyperlink::web(
-                        0..label_width,
-                        "https://example.com".into(),
-                    )],
-                }],
-                "terminal: {name:?}"
-            );
-        }
+        assert!(!hide_web_link_destination(destination), "{destination}");
+    }
+    for (markdown, shown) in [
+        (
+            "[label](https://example.com)",
+            "label (https://example.com)",
+        ),
+        (
+            "[`label`](https://example.com)",
+            "label (https://example.com)",
+        ),
+        (
+            "[**label**](https://example.com)",
+            "label (https://example.com)",
+        ),
+    ] {
+        let lines = render(markdown, /*width*/ 80);
+        let text = lines
+            .iter()
+            .map(|line| line.line.to_string())
+            .collect::<Vec<_>>()
+            .join("");
+        assert_eq!(text, shown, "{markdown}");
+        // The label and the destination in the text both carry the same target.
+        assert_eq!(
+            lines
+                .iter()
+                .flat_map(|line| &line.hyperlinks)
+                .map(|link| link.destination.as_str())
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from(["https://example.com"]),
+            "{markdown}",
+        );
     }
 }
 
 #[test]
-fn unknown_terminals_and_multiplexers_keep_visible_destinations() {
-    let mut tmux = terminal(TerminalName::Ghostty);
-    tmux.multiplexer = Some(Multiplexer::Tmux { version: None });
-    let mut zellij = terminal(TerminalName::Ghostty);
-    zellij.multiplexer = Some(Multiplexer::Zellij { version: None });
-    let markdown = "[label](https://example.com)";
-    let expected = render(markdown, /*width*/ 80, WebLinkDisplay::WithDestination);
-    for (terminal, term) in [
-        (terminal(TerminalName::Unknown), None),
-        (terminal(TerminalName::AppleTerminal), None),
-        (terminal(TerminalName::Dumb), None),
-        (tmux, None),
-        (zellij, None),
-        (terminal(TerminalName::Ghostty), Some("screen-256color")),
-        (terminal(TerminalName::Ghostty), Some("tmux-256color")),
-        (terminal(TerminalName::Ghostty), Some("dumb")),
+fn a_label_only_link_keeps_its_target_as_the_link() {
+    for (markdown, label) in [
+        (
+            "[label](https://example.com)",
+            Span::styled("label", MarkdownStyles::default().link),
+        ),
+        (
+            "[`label`](https://example.com)",
+            Span::styled("label", MarkdownStyles::default().link),
+        ),
+        (
+            "[**label**](https://example.com)",
+            Span::styled("label", MarkdownStyles::default().link).bold(),
+        ),
+        (
+            "[*label*](https://example.com)",
+            Span::styled("label", MarkdownStyles::default().link).italic(),
+        ),
+        (
+            "[<b>](https://example.com)",
+            Span::styled("<b>", MarkdownStyles::default().link),
+        ),
+        (
+            "[https://example.com](https://example.com)",
+            Span::styled("https://example.com", MarkdownStyles::default().link),
+        ),
     ] {
+        let label_width = label.width();
         assert_eq!(
-            render(
-                markdown,
-                /*width*/ 80,
-                WebLinkDisplay::for_terminal(&terminal, term),
-            ),
-            expected,
+            render_hidden(markdown, /*width*/ 80),
+            vec![HyperlinkLine {
+                source: None,
+                line: Line::from(label),
+                hyperlinks: vec![TerminalHyperlink::web(
+                    0..label_width,
+                    "https://example.com".into(),
+                )],
+            }],
+            "{markdown}"
         );
     }
 }
@@ -177,8 +176,8 @@ fn unknown_terminals_and_multiplexers_keep_visible_destinations() {
 fn label_only_policy_keeps_non_web_links_and_literal_urls_unchanged() {
     let markdown = "[file](./src/main.rs) [mail](mailto:a@example.com)\n\nhttps://example.com\n\n`https://example.com/code`";
     assert_eq!(
-        render(markdown, /*width*/ 80, WebLinkDisplay::LabelOnly),
-        render(markdown, /*width*/ 80, WebLinkDisplay::WithDestination),
+        render_hidden(markdown, /*width*/ 80),
+        render(markdown, /*width*/ 80),
     );
 }
 
@@ -190,8 +189,8 @@ fn empty_web_link_labels_keep_a_visible_destination() {
         "[\u{200d}](https://example.com)",
     ] {
         assert_eq!(
-            render(markdown, /*width*/ 80, WebLinkDisplay::LabelOnly),
-            render(markdown, /*width*/ 80, WebLinkDisplay::WithDestination),
+            render_hidden(markdown, /*width*/ 80),
+            render(markdown, /*width*/ 80),
         );
     }
 }
@@ -233,7 +232,7 @@ fn label_only_web_links_keep_targets_after_prose_and_table_wrapping() {
         format!("| Links |\n| --- |\n| {links} |"),
     ] {
         for width in [12, 40] {
-            let lines = render(&markdown, width, WebLinkDisplay::LabelOnly);
+            let lines = render_hidden(&markdown, width);
             let targets = lines
                 .iter()
                 .flat_map(|line| &line.hyperlinks)
@@ -259,7 +258,6 @@ fn label_only_web_links_keep_targets_after_prose_and_table_wrapping() {
 #[test]
 fn streaming_and_full_render_agree_with_label_only_links() {
     let markdown = "See [**label**](https://example.com).\n\n| Resource |\n| --- |\n| [`code`](https://example.com/code) |\n\nTrailing text.";
-    let display = WebLinkDisplay::LabelOnly;
     for width in [12, 40] {
         for end in 1..=markdown.len() {
             let prefix = &markdown[..end];
@@ -267,10 +265,10 @@ fn streaming_and_full_render_agree_with_label_only_links() {
                 prefix,
                 Some(width),
                 /*cwd*/ None,
-                &|destination| display.hide_destination(destination),
+                &|destination| web_destination(destination).is_some(),
                 crate::markdown_render::ListSpacing::AfterMultiline,
             );
-            assert_eq!(streamed.lines, render(prefix, width, display));
+            assert_eq!(streamed.lines, render_hidden(prefix, width));
         }
     }
 }
@@ -278,7 +276,9 @@ fn streaming_and_full_render_agree_with_label_only_links() {
 #[test]
 fn label_only_and_fallback_presentations_snapshot() {
     let markdown = "plain [plain](https://example.com) `code` [`code`](https://example.com)\n\n| Resource |\n| --- |\n| [docs](https://example.com/docs) |";
-    let presentations = [WebLinkDisplay::LabelOnly, WebLinkDisplay::WithDestination]
-        .map(|display| Text::from(visible_lines(render(markdown, /*width*/ 40, display))));
+    let presentations = [
+        Text::from(visible_lines(render_hidden(markdown, /*width*/ 40))),
+        Text::from(visible_lines(render(markdown, /*width*/ 40))),
+    ];
     assert_debug_snapshot!(presentations);
 }

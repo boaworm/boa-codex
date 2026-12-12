@@ -21,6 +21,20 @@ fn a_plain_command_is_its_program_and_subcommand() {
 }
 
 #[test]
+fn a_program_named_with_a_path_keeps_its_directory() {
+    // The prompt says what is remembered, and `./git` is not the `git` in PATH.
+    assert_eq!(label("./git fetch").as_deref(), Some("./git fetch"));
+    assert_eq!(
+        label("/usr/bin/git status").as_deref(),
+        Some("/usr/bin/git status")
+    );
+    assert_eq!(
+        session_tool_scopes(&shell("./git fetch")),
+        Some(vec![vec!["./git".to_string(), "fetch".to_string()]])
+    );
+}
+
+#[test]
 fn a_script_is_the_tools_it_runs() {
     assert_eq!(
         label(
@@ -57,7 +71,10 @@ fn loops_substitutions_and_heredocs_are_read_through() {
 
     let inline = "cd ~/AWS && ~/AWS/aws_env/bin/python -c \"\nimport json\nprint('ok')\" && \
                   aws ssm send-command --instance-ids i-1 | head -3";
-    assert_eq!(label(inline).as_deref(), Some("python, aws ssm"));
+    assert_eq!(
+        label(inline).as_deref(),
+        Some("~/AWS/aws_env/bin/python, aws ssm")
+    );
 }
 
 #[test]

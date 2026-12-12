@@ -40,6 +40,7 @@ use crate::keymap::ListKeymap;
 use crate::render::highlight::highlight_bash_to_lines;
 use crate::render::renderable::ColumnRenderable;
 use crate::render::renderable::Renderable;
+use crate::render::untrusted::escape_untrusted;
 use codex_app_server_protocol::AdditionalPermissionProfile;
 use codex_app_server_protocol::CommandExecutionApprovalDecision;
 use codex_app_server_protocol::CommandExecutionApprovalKind;
@@ -902,7 +903,8 @@ fn new_line(words: &[String], known: &[bool]) -> Line<'static> {
         let end = (start..words.len())
             .find(|index| known[*index] != is_known)
             .unwrap_or(words.len());
-        let mut text = words[start..end].join(" ");
+        // The words are compared as they are; only what is painted is escaped.
+        let mut text = escape_untrusted(&words[start..end].join(" ")).into_owned();
         if end < words.len() {
             text.push(' ');
         }
@@ -935,7 +937,10 @@ fn build_header(request: &ApprovalRequest) -> Box<dyn Renderable> {
                 header.push(Line::from(""));
             }
             if let Some(reason) = &request.reason {
-                header.push(Line::from(vec!["Reason: ".into(), reason.clone().italic()]));
+                header.push(Line::from(vec![
+                    "Reason: ".into(),
+                    escape_untrusted(reason).into_owned().italic(),
+                ]));
                 header.push(Line::from(""));
             }
             // boa-codex: which tools the prompt is about, with the part an earlier
@@ -965,7 +970,10 @@ fn build_header(request: &ApprovalRequest) -> Box<dyn Renderable> {
                 let input = request.command.last().map_or("", String::as_str);
                 header.push(vec!["Input: ".into(), format!("{input:?}").into()].into());
             } else {
-                let full_cmd = strip_bash_lc_and_escape(&request.command);
+                // What runs, shown as it is written: a control character or a bidi
+                // override in the command is printed as an escape, not painted away.
+                let script = strip_bash_lc_and_escape(&request.command);
+                let full_cmd = escape_untrusted(&script);
                 let mut full_cmd_lines = highlight_bash_to_lines(&full_cmd);
                 if let Some(first) = full_cmd_lines.first_mut() {
                     first.spans.insert(0, Span::from("$ "));
@@ -993,7 +1001,10 @@ fn build_header(request: &ApprovalRequest) -> Box<dyn Renderable> {
                 header.push(Line::from(""));
             }
             if let Some(reason) = &request.reason {
-                header.push(Line::from(vec!["Reason: ".into(), reason.clone().italic()]));
+                header.push(Line::from(vec![
+                    "Reason: ".into(),
+                    escape_untrusted(reason).into_owned().italic(),
+                ]));
                 header.push(Line::from(""));
             }
             header.extend(requested_permissions_lines(
@@ -1022,7 +1033,7 @@ fn build_header(request: &ApprovalRequest) -> Box<dyn Renderable> {
                     .bold(),
                 ]),
                 Line::from(""),
-                Line::from(request.message.clone()),
+                Line::from(escape_untrusted(&request.message).into_owned()),
             ]);
             Box::new(crate::terminal_hyperlinks::HyperlinkText::new(lines))
         }
@@ -1116,7 +1127,7 @@ fn prefix_options(
     let also = if others.is_empty() {
         String::new()
     } else {
-        format!(" and [{}]", tool_scopes_label(&others))
+        format!(" and [{}]", escape_untrusted(&tool_scopes_label(&others)))
     };
     let access = if network { " with network access" } else { "" };
     let mut options = vec![ApprovalOption {
@@ -1128,7 +1139,10 @@ fn prefix_options(
     }];
     let default_scope = tool.default_scope();
     for prefix in tool.ladder() {
-        let shown = tool_scopes_label(std::slice::from_ref(&prefix));
+        // What the answer will remember, spelled as the command spells it: an invisible
+        // character in a tool name has to be readable in the option, too.
+        let shown =
+            escape_untrusted(&tool_scopes_label(std::slice::from_ref(&prefix))).into_owned();
         // Too long or multi-line to read in a list: the narrower options stop here.
         if shown.chars().count() > 80 || shown.contains('\n') {
             break;
@@ -1388,8 +1402,12 @@ fn permission_display_input(
         .flatten();
     for entry in entries {
         let label = match &entry.path {
-            FileSystemPath::Path { path } => path.to_string(),
-            FileSystemPath::GlobPattern { pattern } => format!("glob {pattern}"),
+            // The prompt shows the path escaped; the origin lookup below still matches
+            // the path exactly as it was sent.
+            FileSystemPath::Path { path } => escape_untrusted(path.as_str()).into_owned(),
+            FileSystemPath::GlobPattern { pattern } => {
+                format!("glob {}", escape_untrusted(pattern))
+            }
             FileSystemPath::Special { value } => special_path_label(value),
         };
         // An origin is matched on the access and the path; anything else has none.
@@ -1474,7 +1492,7 @@ fn special_path_label(value: &FileSystemSpecialPath) -> String {
 
 fn path_label(base: &str, subpath: &Option<LegacyAppPathString>) -> String {
     match subpath {
-        Some(subpath) => format!("{base}/{subpath}"),
+        Some(subpath) => format!("{base}/{}", escape_untrusted(subpath.as_str())),
         None => base.to_string(),
     }
 }
@@ -3206,6 +3224,93 @@ mod tests {
         assert_snapshot!(
             "approval_overlay_permissions_prompt",
             normalize_snapshot_paths(render_overlay_lines(&view, /*width*/ 120))
+        );
+    }
+
+    // boa-codex: the prompt shows what will run, character for character. A character
+    // with no visible form of its own is written as an escape, so a command that reads
+    // one way and runs another cannot be shown as an honest-looking line.
+    #[test]
+    fn exec_prompt_shows_the_characters_a_command_hides() {
+        let (tx, _rx) = unbounded_channel::<AppEvent>();
+        let tx = AppEventSender::new(tx);
+        let mut request = make_exec_request();
+        if let ApprovalRequest::Exec(request) = &mut request {
+            request.command = vec![
+                "bash".to_string(),
+                "-lc".to_string(),
+                "cat \u{202e}gpj/notes \u{200b}\r&& echo \x1b[31mred".to_string(),
+            ];
+            request.reason = Some("read the \u{200b}notes\r first".to_string());
+        }
+        let view = make_overlay(request, tx, Features::with_defaults());
+        let rendered = render_overlay_lines(&view, /*width*/ 120);
+        for hidden in ['\u{202e}', '\u{200b}', '\r', '\x1b'] {
+            assert!(
+                !rendered.contains(hidden),
+                "raw {hidden:?} reached the screen: {rendered}"
+            );
+        }
+        assert_snapshot!(
+            "approval_overlay_exec_command_with_hidden_characters",
+            rendered
+        );
+    }
+
+    // boa-codex: what "don't ask again" covers is named with the program the command
+    // names, directory and all: `./git` is not the `git` in PATH.
+    #[test]
+    fn exec_prompt_keeps_the_directory_of_a_program_named_by_path() {
+        let (tx, _rx) = unbounded_channel::<AppEvent>();
+        let tx = AppEventSender::new(tx);
+        let mut request = make_exec_request();
+        if let ApprovalRequest::Exec(request) = &mut request {
+            request.command = vec![
+                "bash".to_string(),
+                "-lc".to_string(),
+                "./git fetch origin".to_string(),
+            ];
+            request.reason = Some("not approved for the session yet: ./git fetch".to_string());
+        }
+        let view = make_overlay(request, tx, Features::with_defaults());
+        let rendered = render_overlay_lines(&view, /*width*/ 120);
+        assert!(
+            rendered.contains("./git fetch"),
+            "the prompt dropped the directory: {rendered}"
+        );
+        assert!(!rendered.contains("[git fetch"));
+        assert_snapshot!("approval_overlay_exec_program_named_by_path", rendered);
+    }
+
+    // boa-codex: the same for a path the prompt asks access to.
+    #[test]
+    fn a_path_with_a_character_that_cannot_be_seen_is_shown_as_an_escape() {
+        let (tx, _rx) = unbounded_channel::<AppEvent>();
+        let tx = AppEventSender::new(tx);
+        let mut request = make_exec_request();
+        if let ApprovalRequest::Exec(request) = &mut request {
+            request.command = vec!["cat".to_string(), "notes".to_string()];
+            request.reason = None;
+            request.additional_permissions = Some(AdditionalPermissionProfile {
+                network: None,
+                file_system: Some(
+                    FileSystemPermissions::from_read_write_roots(
+                        Some(vec![absolute_path("/tmp/notes\u{200b}.txt")]),
+                        /*writes*/ None,
+                    )
+                    .into(),
+                ),
+            });
+        }
+        let view = make_overlay(request, tx, Features::with_defaults());
+        let rendered = render_overlay_lines(&view, /*width*/ 120);
+        assert!(
+            rendered.contains(r"/tmp/notes\u{200b}.txt"),
+            "the path was shown without its escape: {rendered}"
+        );
+        assert!(
+            !rendered.contains('\u{200b}'),
+            "raw U+200B reached the screen"
         );
     }
 

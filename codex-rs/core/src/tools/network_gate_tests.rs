@@ -155,3 +155,27 @@ fn git_transfers_from_the_shell_mention_the_git_remote_tool() {
         assert!(!gate.reason().contains("git_remote"), "{script}");
     }
 }
+
+// boa-codex: the prompt names the program the way the command does; the match stays on
+// the program without its directory, so `./git push` is still a `git push`.
+#[test]
+fn a_program_named_with_a_path_is_shown_with_its_directory() {
+    let gate = classify(&shell("./git push origin main")).expect("push is gated");
+    assert_eq!((gate.label.as_str(), gate.every_time), ("git push", true));
+    assert_eq!(gate.shown(), "./git push");
+    assert!(
+        gate.reason()
+            .starts_with("Needs network access: ./git push. The git_remote tool"),
+        "{}",
+        gate.reason()
+    );
+    assert!(gate.has_git_remote_equivalent());
+
+    let gate = classify(&shell("/usr/bin/curl https://example.com")).expect("curl is gated");
+    assert_eq!((gate.label.as_str(), gate.every_time), ("curl", false));
+    assert_eq!(gate.reason(), "Needs network access: /usr/bin/curl");
+
+    // The wrapper's own directory is not the program's: `env` only runs what it is given.
+    let gate = classify(&shell("/usr/bin/env git pull")).expect("pull is gated");
+    assert_eq!(gate.shown(), "git pull", "{}", gate.reason());
+}

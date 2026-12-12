@@ -17,24 +17,38 @@ use std::path::Path;
 /// Why a command needs the network, and how often the user must say yes.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct NetworkGate {
-    /// What the prompt calls the command, such as `git push`.
+    /// What the code matches on, such as `git push`: the program without its directory,
+    /// so `/usr/bin/git push` is judged as `git push`. [`Self::shown`] puts the directory
+    /// back for the prompt.
     pub(crate) label: String,
+    /// The program as the command writes it: `git`, or `/usr/bin/git`. Only the prompt
+    /// text uses it; every match is on [`Self::label`].
+    program: String,
     /// True for commands that change a remote or pull its changes in: the user
     /// is asked every time and cannot answer "yes, always".
     pub(crate) every_time: bool,
 }
 
 impl NetworkGate {
+    /// What the prompt calls the command: `label` with the program spelled the way the
+    /// command spells it, so a program named by a path is not shown as a bare name.
+    pub(crate) fn shown(&self) -> String {
+        match self.label.split_once(' ') {
+            Some((_, rest)) => format!("{} {rest}", self.program),
+            None => self.program.clone(),
+        }
+    }
+
     pub(crate) fn reason(&self) -> String {
         // boa-codex: point at the broker, which needs neither the network nor credentials
         // in the sandbox. The shell path keeps working as before.
+        let shown = self.shown();
         if self.has_git_remote_equivalent() {
             return format!(
-                "Needs network access: {}. The git_remote tool does this without extra permissions.",
-                self.label
+                "Needs network access: {shown}. The git_remote tool does this without extra permissions.",
             );
         }
-        format!("Needs network access: {}", self.label)
+        format!("Needs network access: {shown}")
     }
 
     /// Whether the `git_remote` tool can do what the command is for: fetch, pull (a
@@ -274,36 +288,40 @@ fn gate_for(words: &[String], depth: usize) -> Option<NetworkGate> {
             break;
         }
     }
-    let (program, args) = words.split_first()?;
-    let program = program_name(program);
+    // `written` is the program the way the command writes it, which is what the prompt
+    // has to say; `program` is the same without its directory, which is what is matched.
+    let (written, args) = words.split_first()?;
+    let program = program_name(written);
     // `python -m pip install ...` is `pip install ...`.
     if program.starts_with("python")
         && let [flag, module, rest @ ..] = args
         && flag == "-m"
         && matches!(module.as_str(), "pip" | "pip3")
     {
-        return subcommand_gate("pip", rest);
+        return subcommand_gate("pip", "pip", rest);
     }
     match program {
-        "git" => git_gate(args, depth),
-        "yarn" if first_word(args).is_none() => Some(standard("yarn")),
-        _ if ALWAYS_ONLINE.contains(&program) => Some(standard(program)),
-        "pip3" => subcommand_gate("pip", args),
-        _ => subcommand_gate(program, args),
+        "git" => git_gate(args, depth, written),
+        "yarn" if first_word(args).is_none() => Some(standard("yarn", written)),
+        _ if ALWAYS_ONLINE.contains(&program) => Some(standard(program, written)),
+        "pip3" => subcommand_gate("pip", program, args),
+        _ => subcommand_gate(program, written, args),
     }
 }
 
-fn subcommand_gate(program: &str, args: &[String]) -> Option<NetworkGate> {
+/// `program` is the matched name, `written` the same program as the command names it.
+fn subcommand_gate(program: &str, written: &str, args: &[String]) -> Option<NetworkGate> {
     let (_, subcommands) = ONLINE_SUBCOMMANDS
         .iter()
         .find(|(name, _)| *name == program)?;
     let subcommand = first_word(args)?;
     subcommands
         .contains(&subcommand)
-        .then(|| standard(&format!("{program} {subcommand}")))
+        .then(|| standard(&format!("{program} {subcommand}"), written))
 }
 
-fn git_gate(args: &[String], depth: usize) -> Option<NetworkGate> {
+/// The `git` gate: `written` is the program word, `args` what follows it.
+fn git_gate(args: &[String], depth: usize, written: &str) -> Option<NetworkGate> {
     let mut aliases: HashMap<&str, &str> = HashMap::new();
     let mut args = args.iter();
     let mut subcommand = None;
@@ -341,6 +359,7 @@ fn git_gate(args: &[String], depth: usize) -> Option<NetworkGate> {
     }
     let every_time = |label: String| NetworkGate {
         label,
+        program: written.to_string(),
         every_time: true,
     };
     if GIT_EVERY_TIME.contains(&name) {
@@ -351,7 +370,7 @@ fn git_gate(args: &[String], depth: usize) -> Option<NetworkGate> {
             Some(action) if GIT_LFS_EVERY_TIME.contains(&action) => {
                 Some(every_time(format!("git lfs {action}")))
             }
-            _ => Some(standard("git lfs")),
+            _ => Some(standard("git lfs", written)),
         }
     } else if name == "submodule" {
         // `git submodule foreach <command>` runs that command in every submodule: it is
@@ -374,19 +393,22 @@ fn git_gate(args: &[String], depth: usize) -> Option<NetworkGate> {
                 }
             }
             Some(_) => Some(every_time("git submodule foreach".to_string())),
-            None => Some(standard("git submodule")),
+            None => Some(standard("git submodule", written)),
         }
     } else if GIT_ONLINE.contains(&name) || (name == "remote" && rest.iter().any(|a| a == "update"))
     {
-        Some(standard(&format!("git {name}")))
+        Some(standard(&format!("git {name}"), written))
     } else {
         None
     }
 }
 
-fn standard(label: &str) -> NetworkGate {
+/// A gate the user can answer "yes, always" to. `label` is the matched name; `program`
+/// the program word as the command writes it, which is what the prompt shows.
+fn standard(label: &str, program: &str) -> NetworkGate {
     NetworkGate {
         label: label.to_string(),
+        program: program.to_string(),
         every_time: false,
     }
 }
