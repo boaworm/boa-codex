@@ -334,8 +334,38 @@ async fn approval_keys_include_move_destination() {
     assert_eq!(keys.len(), 2);
 }
 
+/// The matcher one patch is matched against, for the tests below. `context` borrows the
+/// cwd it was made from, which the matcher keeps.
+fn patch_matching<'a>(
+    policy: &'a FileSystemSandboxPolicy,
+    context: &'a FileSystemSandboxPolicyContext<'_>,
+) -> PatchPolicyMatcher<'a> {
+    PatchSandboxRoute::Platform(WindowsSandboxLevel::Disabled)
+        .prepare_matching(policy, context)
+        .expect("prepare patch matching")
+}
+
+/// The paths a permission profile grants write on.
+fn granted_writes(permissions: &Option<AdditionalPermissionProfile>) -> Vec<PathUri> {
+    use codex_protocol::permissions::FileSystemPath;
+    permissions
+        .as_ref()
+        .and_then(|profile| profile.file_system.as_ref())
+        .map(|file_system| {
+            file_system
+                .entries
+                .iter()
+                .filter_map(|entry| match &entry.path {
+                    FileSystemPath::Path { path } => Some(path.clone()),
+                    FileSystemPath::GlobPattern { .. } | FileSystemPath::Special { .. } => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 #[test]
-fn write_permissions_for_paths_skip_dirs_already_writable_under_workspace_root() {
+fn write_permissions_skip_targets_that_are_already_writable() {
     let tmp = TempDir::new().expect("tmp");
     let cwd_path = tmp.path();
     let cwd = cwd_path.abs();
@@ -350,18 +380,17 @@ fn write_permissions_for_paths_skip_dirs_already_writable_under_workspace_root()
     );
 
     let permissions = write_permissions_for_paths(
-        &[file_path.into()],
-        &PatchSandboxRoute::Platform(WindowsSandboxLevel::Disabled)
-            .prepare_matching(&sandbox_policy, &local_context(&cwd.into()))
-            .expect("prepare patch matching"),
+        &[(file_path.into(), PatchWriteNeed::Contents)],
+        &patch_matching(&sandbox_policy, &local_context(&PathUri::from_abs_path(&cwd))),
     )
     .expect("derive write permissions");
 
-    assert_eq!(permissions, None);
+    assert_eq!(permissions.permissions, None);
+    assert!(permissions.folders.is_empty());
 }
 
 #[test]
-fn write_permissions_for_paths_keep_dirs_outside_workspace_root() {
+fn write_permissions_grant_the_file_and_not_the_folder_around_it() {
     let tmp = TempDir::new().expect("tmp");
     let cwd = tmp.path().join("workspace");
     let outside = tmp.path().join("outside");
@@ -377,46 +406,25 @@ fn write_permissions_for_paths_keep_dirs_outside_workspace_root() {
     );
 
     let permissions = write_permissions_for_paths(
-        &[file_path.into()],
-        &PatchSandboxRoute::Platform(WindowsSandboxLevel::Disabled)
-            .prepare_matching(&sandbox_policy, &local_context(&cwd_abs.into()))
-            .expect("prepare patch matching"),
+        &[(file_path.clone().into(), PatchWriteNeed::Contents)],
+        &patch_matching(
+            &sandbox_policy,
+            &local_context(&PathUri::from_abs_path(&cwd_abs)),
+        ),
     )
     .expect("derive write permissions");
-    let expected_outside = outside.abs();
 
+    // A patch that rewrites one file opens that file and nothing else: approving it must not
+    // hand out the folder, or every other file in it is writable for the rest of the session.
     assert_eq!(
-        permissions
-            .and_then(|profile| profile.file_system)
-            .and_then(|fs| fs.legacy_read_write_roots())
-            .and_then(|roots| roots.write),
-        Some(vec![expected_outside])
+        granted_writes(&permissions.permissions),
+        vec![PathUri::from_abs_path(&file_path)]
     );
+    assert!(permissions.folders.is_empty());
 }
 
 #[test]
-fn write_permissions_for_paths_do_not_widen_workspace_root_target() {
-    let tmp = TempDir::new().expect("tmp");
-    let cwd = tmp.path().join("workspace").abs();
-    std::fs::create_dir_all(&cwd).expect("create workspace");
-    let sandbox_policy = FileSystemSandboxPolicy::workspace_write(
-        &[],
-        /*exclude_tmpdir_env_var*/ true,
-        /*exclude_slash_tmp*/ true,
-    );
-    let permissions = write_permissions_for_paths(
-        &[cwd.clone().into()],
-        &PatchSandboxRoute::Platform(WindowsSandboxLevel::Disabled)
-            .prepare_matching(&sandbox_policy, &local_context(&cwd.into()))
-            .expect("prepare patch matching"),
-    )
-    .expect("derive write permissions");
-
-    assert_eq!(permissions, None);
-}
-
-#[test]
-fn write_permissions_for_paths_do_not_regrant_an_already_writable_parent() {
+fn write_permissions_grant_the_file_rather_than_a_writable_parent() {
     let tmp = TempDir::new().expect("tmp");
     let cwd = tmp.path().abs();
     let file_path = cwd.join("protected.txt");
@@ -426,20 +434,100 @@ fn write_permissions_for_paths_do_not_regrant_an_already_writable_parent() {
     ]);
 
     let permissions = write_permissions_for_paths(
-        &[file_path.into()],
-        &PatchSandboxRoute::Platform(WindowsSandboxLevel::Disabled)
-            .prepare_matching(&sandbox_policy, &local_context(&cwd.into()))
-            .expect("prepare patch matching"),
+        &[(file_path.clone().into(), PatchWriteNeed::Contents)],
+        &patch_matching(&sandbox_policy, &local_context(&PathUri::from_abs_path(&cwd))),
     )
     .expect("derive write permissions");
 
-    assert_eq!(permissions, None);
+    // The folder is already writable and is never granted again; only the file the patch
+    // rewrites is asked for.
+    assert_eq!(
+        granted_writes(&permissions.permissions),
+        vec![PathUri::from_abs_path(&file_path)]
+    );
+    assert!(permissions.folders.is_empty());
+}
+
+#[test]
+fn write_permissions_grant_the_folder_only_when_a_name_is_created_or_removed() {
+    let tmp = TempDir::new().expect("tmp");
+    let cwd = tmp.path().join("workspace");
+    let outside = tmp.path().join("outside");
+    std::fs::create_dir_all(&cwd).expect("create cwd");
+    std::fs::create_dir_all(&outside).expect("create outside dir");
+    let new_file = AbsolutePathBuf::try_from(outside.join("new.txt")).expect("absolute path");
+    let cwd_abs = cwd.abs();
+    let sandbox_policy = FileSystemSandboxPolicy::workspace_write(
+        &[],
+        /*exclude_tmpdir_env_var*/ true,
+        /*exclude_slash_tmp*/ true,
+    );
+
+    // Creating (or removing) a name happens in the folder, so the folder is the only grant
+    // that can do it - and it is reported as a folder, so the prompt can name it.
+    let permissions = write_permissions_for_paths(
+        &[(new_file.into(), PatchWriteNeed::Folder)],
+        &patch_matching(
+            &sandbox_policy,
+            &local_context(&PathUri::from_abs_path(&cwd_abs)),
+        ),
+    )
+    .expect("derive write permissions");
+
+    let folder = PathUri::from_abs_path(&outside.abs());
+    assert_eq!(
+        granted_writes(&permissions.permissions),
+        vec![folder.clone()]
+    );
+    assert_eq!(permissions.folders, vec![folder]);
+}
+
+#[test]
+fn write_permissions_refuse_a_folder_directly_below_the_root() {
+    let cwd = PathUri::parse("file:///repo/project").expect("cwd");
+    let sandbox_policy = FileSystemSandboxPolicy::workspace_write(
+        &[],
+        /*exclude_tmpdir_env_var*/ true,
+        /*exclude_slash_tmp*/ true,
+    );
+    let new_file = PathUri::parse("file:///tmp/new.txt").expect("new file");
+
+    // `/tmp` is one folder below the root: like the home directory it is never handed out,
+    // so the patch is refused rather than opening everything below it.
+    let error = write_permissions_for_paths(
+        &[(new_file, PatchWriteNeed::Folder)],
+        &patch_matching(&sandbox_policy, &local_context(&cwd)),
+    )
+    .expect_err("a folder below the root is never granted");
+    assert!(
+        error.to_string().contains("/tmp"),
+        "the refusal names the folder: {error}"
+    );
+}
+
+#[test]
+fn write_permissions_refuse_the_folder_of_a_protected_metadata_path() {
+    let cwd = PathUri::parse("file:///repo/project").expect("cwd");
+    let sandbox_policy = FileSystemSandboxPolicy::restricted(vec![FileSystemSandboxEntry::new(
+        cwd.clone().into(),
+        FileSystemAccessMode::Write,
+    )]);
+    let hook = PathUri::parse("file:///elsewhere/.git/hooks/pre-commit").expect("hook");
+
+    let error = write_permissions_for_paths(
+        &[(hook, PatchWriteNeed::Folder)],
+        &patch_matching(&sandbox_policy, &local_context(&cwd)),
+    )
+    .expect_err("the folder of a protected path is never granted");
+    assert!(
+        error.to_string().contains("protected"),
+        "the refusal says why: {error}"
+    );
 }
 
 #[test]
 fn write_permissions_for_windows_paths_uses_executor_uris() {
     let cwd = PathUri::parse("file:///C:/workspace").expect("Windows cwd");
-    let context = local_context(&cwd);
     let policy = FileSystemSandboxPolicy::workspace_write(
         &[],
         /*exclude_tmpdir_env_var*/ true,
@@ -449,19 +537,159 @@ fn write_permissions_for_windows_paths_uses_executor_uris() {
 
     assert_eq!(
         write_permissions_for_paths(
-            &[outside],
+            &[(outside, PatchWriteNeed::Contents)],
             &PatchSandboxRoute::ExecutorManaged
-                .prepare_matching(&policy, &context)
+                .prepare_matching(&policy, &local_context(&cwd))
                 .expect("prepare patch matching"),
         )
         .expect("derive write permissions")
+        .permissions
         .and_then(|profile| profile.file_system)
         .map(|permissions| permissions.entries),
         Some(vec![FileSystemSandboxEntry::new(
-            PathUri::parse("file:///C:/outside")
-                .expect("outside parent")
+            PathUri::parse("file:///C:/outside/out.txt")
+                .expect("outside file")
                 .into(),
             FileSystemAccessMode::Write,
         )]),
+    );
+}
+
+#[test]
+fn write_need_for_target_opens_an_existing_name_and_creates_a_missing_one() {
+    let tmp = TempDir::new().expect("tmp");
+    let existing = tmp.path().join("here.txt");
+    std::fs::write(&existing, "here\n").expect("write file");
+
+    assert_eq!(
+        write_need_for_target(&PathUri::from_abs_path(&existing.abs())),
+        PatchWriteNeed::Contents
+    );
+    assert_eq!(
+        write_need_for_target(&PathUri::from_abs_path(
+            &tmp.path().join("missing.txt").abs()
+        )),
+        PatchWriteNeed::Folder
+    );
+}
+
+#[test]
+fn write_permissions_never_grant_the_home_directory() {
+    let Some(home) = std::env::var_os("HOME") else {
+        return; // nothing is home for this process, so there is nothing to refuse
+    };
+    let target = Path::new(&home).join(".zlogin");
+    let sandbox_policy = FileSystemSandboxPolicy::workspace_write(
+        &[],
+        /*exclude_tmpdir_env_var*/ true,
+        /*exclude_slash_tmp*/ true,
+    );
+    let cwd = PathUri::parse("file:///repo/project").expect("cwd");
+
+    // A patch to `~/x` never yields `~`: creating that file asks for the home directory,
+    // and the home directory is never handed out on one answer.
+    let error = write_permissions_for_paths(
+        &[(
+            PathUri::from_host_native_path(&target).expect("home path"),
+            PatchWriteNeed::Folder,
+        )],
+        &patch_matching(&sandbox_policy, &local_context(&cwd)),
+    )
+    .expect_err("a patch never opens the home directory");
+    assert!(
+        error.to_string().contains("home directory"),
+        "the refusal says why: {error}"
+    );
+}
+
+#[test]
+fn a_patch_grant_leaves_the_other_files_of_the_folder_to_ask() {
+    let tmp = TempDir::new().expect("tmp");
+    let cwd = tmp.path().join("workspace").abs();
+    let outside = tmp.path().join("outside");
+    std::fs::create_dir_all(&outside).expect("create outside dir");
+    let patched = outside.join("patched.txt");
+    let sibling = outside.join("sibling.txt");
+    std::fs::write(&patched, "patched\n").expect("write patched");
+    std::fs::write(&sibling, "sibling\n").expect("write sibling");
+    let cwd_uri = PathUri::from_abs_path(&cwd);
+    let sandbox_policy = FileSystemSandboxPolicy::workspace_write(
+        &[],
+        /*exclude_tmpdir_env_var*/ true,
+        /*exclude_slash_tmp*/ true,
+    );
+
+    let permissions = write_permissions_for_paths(
+        &[(
+            PathUri::from_abs_path(&patched.abs()),
+            PatchWriteNeed::Contents,
+        )],
+        &patch_matching(&sandbox_policy, &local_context(&cwd_uri)),
+    )
+    .expect("derive write permissions")
+    .permissions;
+
+    // What the answer records: after it, the patched file is writable and nothing else in
+    // that folder is. A command that writes the file next to it still has to ask.
+    let effective = effective_file_system_sandbox_policy(&sandbox_policy, permissions.as_ref());
+    let context = local_context(&cwd_uri);
+    assert!(effective.can_write_path(&PathUri::from_abs_path(&patched.abs()), &context));
+    assert!(!effective.can_write_path(&PathUri::from_abs_path(&sibling.abs()), &context));
+    assert!(!effective.can_write_path(&PathUri::from_abs_path(&outside.abs()), &context));
+}
+
+#[tokio::test]
+async fn patch_write_targets_follows_the_kind_of_each_change() {
+    let tmp = TempDir::new().expect("tmp");
+    let cwd_path = tmp.path();
+    std::fs::create_dir_all(cwd_path.join("old")).expect("create old dir");
+    std::fs::write(cwd_path.join("old/name.txt"), "old content\n").expect("write old file");
+    std::fs::write(cwd_path.join("edit.txt"), "edit\n").expect("write edited file");
+    let cwd = PathUri::from_abs_path(&cwd_path.abs());
+    let patch = r#"*** Begin Patch
+*** Update File: edit.txt
+@@
+-edit
++edited
+*** Add File: new.txt
++new
+*** Update File: old/name.txt
+*** Move to: moved.txt
+@@
+-old content
++new content
+*** End Patch"#;
+    let argv = vec!["apply_patch".to_string(), patch.to_string()];
+    let action = match codex_apply_patch::maybe_parse_apply_patch_verified(
+        &argv,
+        &cwd,
+        LOCAL_FS.as_ref(),
+        /*sandbox*/ None,
+    )
+    .await
+    {
+        MaybeApplyPatchVerified::Body(action) => action,
+        other => panic!("expected patch body, got: {other:?}"),
+    };
+
+    let mut targets = patch_write_targets(&action);
+    targets.sort_by(|left, right| left.0.to_string().cmp(&right.0.to_string()));
+
+    assert_eq!(
+        targets
+            .into_iter()
+            .map(|(path, need)| (
+                path.relative_path_from(&cwd).expect("target is below the cwd"),
+                need,
+            ))
+            .collect::<Vec<_>>(),
+        vec![
+            // A rewrite opens one file; a create, a removal and the source of a move are
+            // operations in the folder that holds them.
+            ("edit.txt".to_string(), PatchWriteNeed::Contents),
+            ("moved.txt".to_string(), PatchWriteNeed::Folder),
+            ("new.txt".to_string(), PatchWriteNeed::Folder),
+            ("old/name.txt".to_string(), PatchWriteNeed::Folder),
+        ]
     );
 }

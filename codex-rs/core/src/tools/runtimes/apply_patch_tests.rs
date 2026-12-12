@@ -92,6 +92,7 @@ async fn approval_action_preserves_patch_path_uris() {
             proposed_execpolicy_amendment: None,
         },
         additional_permissions: None,
+        folders_granted: Vec::new(),
         permissions_preapproved: false,
     };
 
@@ -106,6 +107,7 @@ async fn approval_action_preserves_patch_path_uris() {
             files: vec![path],
             patch: expected_patch,
             changes: Arc::new(HashMap::new()),
+            folders_granted: Vec::new(),
             permissions_preapproved: false,
         }
     );
@@ -129,6 +131,7 @@ async fn permission_request_payload_uses_apply_patch_hook_name_and_aliases() {
             proposed_execpolicy_amendment: None,
         },
         additional_permissions: None,
+        folders_granted: Vec::new(),
         permissions_preapproved: false,
     };
 
@@ -162,6 +165,7 @@ async fn approval_keys_include_environment_id() {
             proposed_execpolicy_amendment: None,
         },
         additional_permissions: None,
+        folders_granted: Vec::new(),
         permissions_preapproved: false,
     };
 
@@ -203,6 +207,7 @@ async fn sandbox_cwd_uses_patch_action_cwd() {
             proposed_execpolicy_amendment: None,
         },
         additional_permissions: None,
+        folders_granted: Vec::new(),
         permissions_preapproved: false,
     };
 
@@ -234,6 +239,7 @@ async fn file_system_sandbox_context_preserves_executor_workspace_permissions() 
             proposed_execpolicy_amendment: None,
         },
         additional_permissions: Some(additional_permissions.clone()),
+        folders_granted: Vec::new(),
         permissions_preapproved: false,
     };
     let exec_server_permissions = PermissionProfile::workspace_write();
@@ -306,6 +312,7 @@ async fn file_system_sandbox_context_respects_sandbox_request() {
             proposed_execpolicy_amendment: None,
         },
         additional_permissions: None,
+        folders_granted: Vec::new(),
         permissions_preapproved: false,
     };
     let permissions = PermissionProfile::Disabled;

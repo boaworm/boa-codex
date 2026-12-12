@@ -13,6 +13,7 @@ use std::sync::PoisonError;
 use std::sync::RwLock;
 
 use codex_utils_absolute_path::AbsolutePathBuf;
+use codex_utils_path_uri::PathUri;
 
 use crate::models::AdditionalPermissionProfile;
 use crate::models::FileSystemPermissions;
@@ -665,10 +666,39 @@ fn folder_grant_with_home(
         .components()
         .filter(|component| matches!(component, std::path::Component::Normal(_)))
         .count();
-    if depth < 2 || home.is_some_and(|home| home.starts_with(folder)) {
+    let home_is_same_or_below = home.is_some_and(|home| home.starts_with(folder));
+    if !is_narrow_folder(depth, home_is_same_or_below) {
         return None;
     }
     AbsolutePathBuf::from_absolute_path(folder).ok()
+}
+
+/// The limits of a "the whole folder" answer: at least two components deep, so that a
+/// folder directly below the root is never handed out, and not the home directory or
+/// anything above it.
+fn is_narrow_folder(depth: usize, home_is_same_or_below: bool) -> bool {
+    depth >= 2 && !home_is_same_or_below
+}
+
+/// [`folder_grant`] for a path that is only known lexically, such as the target of a patch
+/// or a path in another executor: the folder `path` is in, or `None` when that folder is too
+/// wide to hand out on one answer. Unlike [`folder_grant`] this never touches the
+/// filesystem, so `path` may be a file that does not exist yet.
+pub fn folder_grant_uri(path: &PathUri) -> Option<PathUri> {
+    folder_grant_uri_with_home(path, std::env::var_os("HOME").map(std::path::PathBuf::from))
+}
+
+fn folder_grant_uri_with_home(
+    path: &PathUri,
+    home: Option<std::path::PathBuf>,
+) -> Option<PathUri> {
+    let folder = path.parent()?;
+    let depth = folder.lexical_depth()?;
+    let home_is_same_or_below = home
+        .as_deref()
+        .and_then(|home| PathUri::from_host_native_path(home).ok())
+        .is_some_and(|home| home.starts_with(&folder));
+    is_narrow_folder(depth, home_is_same_or_below).then_some(folder)
 }
 
 /// `permissions` with every path replaced by its [`folder_grant`]: what the user grants by

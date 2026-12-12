@@ -1034,6 +1034,48 @@ fn the_whole_folder_is_the_directory_a_requested_file_is_in() {
 }
 
 #[test]
+fn the_whole_folder_of_a_uri_follows_the_same_limits() {
+    let folder = |path: &str, home: Option<&str>| {
+        folder_grant_uri_with_home(
+            &PathUri::parse(&format!("file://{path}")).expect("uri"),
+            home.map(std::path::PathBuf::from),
+        )
+        .map(|folder| folder.to_path_buf())
+    };
+
+    // A target that does not exist yet still has a folder: this is the patch case, where
+    // creating the name is what needs the folder.
+    assert_eq!(
+        folder("/home/user/src/app/main.rs", Some("/home/user")),
+        Some(std::path::PathBuf::from("/home/user/src/app"))
+    );
+    // Never the home directory or anything above it.
+    assert_eq!(folder("/home/user/.zlogin", Some("/home/user")), None);
+    assert_eq!(folder("/home/user", Some("/home/user")), None);
+    assert_eq!(
+        folder("/home/user/.zlogin", None),
+        Some(std::path::PathBuf::from("/home/user"))
+    );
+    // Never a folder directly below the root.
+    assert_eq!(folder("/tmp/new.txt", None), None);
+
+    // A patch target and a command's request agree on what the folder of a file is.
+    let dir = tempfile::tempdir().expect("dir");
+    let target = abs(
+        dir.path()
+            .join("a")
+            .join("b")
+            .join("c.txt")
+            .to_string_lossy()
+            .as_ref(),
+    );
+    assert_eq!(
+        folder_grant_uri(&PathUri::from_abs_path(&target)).map(|folder| folder.to_path_buf()),
+        folder_grant(&target).map(|folder| folder.to_path_buf())
+    );
+}
+
+#[test]
 fn folder_grants_widen_every_entry_or_none() {
     let dir = tempfile::tempdir().expect("dir");
     let root = dir.path().canonicalize().expect("canonical");

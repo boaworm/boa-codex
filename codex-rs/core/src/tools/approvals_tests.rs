@@ -320,6 +320,7 @@ fn patch_action(environment_id: &str, call_id: &str, files: &[&str]) -> Approval
             .collect(),
         patch: "*** Begin Patch\n*** End Patch".to_string(),
         changes: Arc::new(HashMap::new()),
+        folders_granted: Vec::new(),
         permissions_preapproved: false,
     }
 }

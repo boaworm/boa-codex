@@ -1,9 +1,12 @@
 //! Render file-change approval descriptions and cross-platform destinations.
 
 use super::approval_overlay::ApplyPatchApprovalRequest;
+use super::approval_overlay::permission_block_lines;
 use crate::diff_model::FileChange;
 use crate::render::renderable::Renderable;
 use crate::terminal_hyperlinks::HyperlinkText;
+use codex_protocol::approvals::PermissionOrigin;
+use codex_protocol::permission_display::PermissionDisplayInput;
 use codex_utils_path_uri::LegacyAppPathString;
 use ratatui::style::Stylize;
 use ratatui::text::Line;
@@ -68,6 +71,19 @@ pub(super) fn build_header(request: &ApplyPatchApprovalRequest) -> Box<dyn Rende
             "Destination: ".into(),
             destination.bold(),
         ]));
+    }
+    // boa-codex: the folder the answer opens besides the files of the patch. It is wider
+    // than what the diff shows, so it gets a write line of its own, tagged as new.
+    if let Some(folder) = &request.grant_root {
+        let permissions = PermissionDisplayInput {
+            writes: vec![(
+                folder.display().to_string(),
+                Some(PermissionOrigin::New),
+            )],
+            ..Default::default()
+        };
+        header.push(Line::from(""));
+        header.extend(permission_block_lines(&permissions));
     }
     Box::new(HyperlinkText::new(header))
 }

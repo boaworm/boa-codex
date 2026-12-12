@@ -404,6 +404,7 @@ impl App {
                         .await
                         .map(crate::app_server_approval_conversions::file_update_changes_to_display)
                         .unwrap_or_default(),
+                    grant_root: params.grant_root.clone(),
                     },
                 )),
             ),

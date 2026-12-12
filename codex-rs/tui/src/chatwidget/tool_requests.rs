@@ -349,6 +349,7 @@ impl ChatWidget {
             reason: ev.reason,
             changes: ev.changes,
             cwd: self.config.cwd.clone(),
+            grant_root: ev.grant_root,
         });
         self.bottom_pane
             .push_approval_request(request, &self.config.features);

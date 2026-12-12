@@ -121,6 +121,9 @@ pub(crate) struct ApplyPatchApprovalRequest {
     pub reason: Option<String>,
     pub cwd: AbsolutePathBuf,
     pub changes: HashMap<PathBuf, FileChange>,
+    /// boa-codex: a folder the patch needs write on besides the files it changes, which the
+    /// prompt shows as a write of its own because approving the patch opens it.
+    pub grant_root: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -1994,6 +1997,7 @@ mod tests {
                 reason: None,
                 cwd: absolute_path("/tmp"),
                 changes: HashMap::new(),
+                grant_root: None,
             }),
         ] {
             match &mut request {
@@ -3238,6 +3242,7 @@ mod tests {
             reason: None,
             cwd: test_path_buf("/tmp").abs(),
             changes,
+            grant_root: None,
         });
         let keymap = crate::keymap::RuntimeKeymap::defaults();
         let view = ApprovalOverlay::new(
@@ -3271,12 +3276,34 @@ mod tests {
             reason: None,
             cwd: absolute_path("/tmp"),
             changes: HashMap::new(),
+            grant_root: None,
         });
         let view = make_overlay(request, tx, Features::with_defaults());
         assert_snapshot!(
             "approval_overlay_patch_destination_unavailable",
             normalize_snapshot_paths(render_overlay_lines(&view, /*width*/ 120))
         );
+    }
+
+    #[test]
+    fn apply_patch_prompt_names_the_folder_the_patch_opens() {
+        let (tx, _rx) = unbounded_channel::<AppEvent>();
+        let tx = AppEventSender::new(tx);
+        let request = ApprovalRequest::ApplyPatch(ApplyPatchApprovalRequest {
+            thread_id: ThreadId::new(),
+            thread_label: None,
+            id: "test".to_string(),
+            reason: None,
+            cwd: absolute_path("/tmp"),
+            changes: HashMap::new(),
+            grant_root: Some(PathBuf::from("/home/user/notes")),
+        });
+        let view = make_overlay(request, tx, Features::with_defaults());
+        let rendered = render_overlay_lines(&view, /*width*/ 120);
+        // The folder is wider than the diff, so the prompt has to say it out loud.
+        assert!(rendered.contains("write:"), "{rendered}");
+        assert!(rendered.contains("/home/user/notes"), "{rendered}");
+        assert!(rendered.contains("NEW"), "{rendered}");
     }
 
     #[test]

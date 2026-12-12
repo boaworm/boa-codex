@@ -51,6 +51,9 @@ pub struct ApplyPatchRequest {
     pub changes: Arc<std::collections::HashMap<PathBuf, FileChange>>,
     pub exec_approval_requirement: ExecApprovalRequirement,
     pub additional_permissions: Option<AdditionalPermissionProfile>,
+    /// boa-codex: the folders the patch needs write on beyond the files it changes, for the
+    /// approval prompt to name them. See `write_permissions_for_paths`.
+    pub folders_granted: Vec<PathUri>,
     pub permissions_preapproved: bool,
 }
 
@@ -63,6 +66,7 @@ impl ApplyPatchRequest {
             files: self.file_paths.clone(),
             patch: self.action.patch.clone(),
             changes: Arc::clone(&self.changes),
+            folders_granted: self.folders_granted.clone(),
             permissions_preapproved: self.permissions_preapproved,
         }
     }

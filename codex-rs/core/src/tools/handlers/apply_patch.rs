@@ -240,39 +240,136 @@ fn file_paths_for_action(action: &ApplyPatchAction) -> Vec<PathUri> {
     keys
 }
 
+/// boa-codex: what one patch target needs from the write permission the user answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PatchWriteNeed {
+    /// Rewrite the contents of a file that is already there. A grant on that file alone is
+    /// enough, and it opens nothing else in its folder.
+    Contents,
+    /// Create or remove the name in the folder that holds the file. Only write on that
+    /// folder can do this, so the answer is wider than the file in the patch.
+    Folder,
+}
+
+/// boa-codex: the write permissions a patch is applied under, and the folders among them.
+#[derive(Debug)]
+pub(crate) struct PatchWritePermissions {
+    pub(crate) permissions: Option<AdditionalPermissionProfile>,
+    /// The grants that hold more than the files of the patch. The approval prompt names
+    /// these, because approving the patch opens them as well.
+    pub(crate) folders: Vec<PathUri>,
+}
+
+/// The need of every patch target: an existing file is rewritten in place, while adding or
+/// deleting one is an operation in the folder that holds it.
+fn patch_write_targets(action: &ApplyPatchAction) -> Vec<(PathUri, PatchWriteNeed)> {
+    let mut targets = Vec::new();
+    for (path, change) in action.changes() {
+        match change {
+            ApplyPatchFileChange::Add { .. } => {
+                targets.push((path.clone(), write_need_for_target(path)));
+            }
+            ApplyPatchFileChange::Delete { .. } => {
+                // Removing a file writes its containing folder, not the file.
+                targets.push((path.clone(), PatchWriteNeed::Folder));
+            }
+            ApplyPatchFileChange::Update { move_path, .. } => match move_path {
+                None => targets.push((path.clone(), PatchWriteNeed::Contents)),
+                Some(destination) => {
+                    // A move writes the destination and then removes the source.
+                    targets.push((destination.clone(), write_need_for_target(destination)));
+                    targets.push((path.clone(), PatchWriteNeed::Folder));
+                }
+            },
+        }
+    }
+    targets
+}
+
+/// A name that is already there is opened; a name that is not has to be created. A target
+/// this process cannot stat (a path in another executor, say) is taken to be new.
+fn write_need_for_target(path: &PathUri) -> PatchWriteNeed {
+    match path.to_abs_path() {
+        Ok(local) if local.as_path().symlink_metadata().is_ok() => PatchWriteNeed::Contents,
+        _ => PatchWriteNeed::Folder,
+    }
+}
+
+/// The folder a patch target lives in, lexically. Host path rules can recover the parent of
+/// an opaque local path: `to_abs_path` verifies that the target round-trips losslessly.
+fn target_folder(path: &PathUri, sandbox_route: PatchSandboxRoute) -> Option<PathUri> {
+    path.parent().or_else(|| match sandbox_route {
+        PatchSandboxRoute::Platform(_) => path.to_abs_path().ok()?.parent().map(PathUri::from),
+        PatchSandboxRoute::ExecutorManaged => None,
+    })
+}
+
+/// boa-codex: the folders a patch may be given write access to. Handing out a folder is the
+/// one answer that is wider than what was asked for, so it keeps the limits of the
+/// "the whole folder" answer (see [`codex_protocol::cwd_confinement::folder_grant_uri`]):
+/// never the home directory or anything above it, and never a folder directly below the
+/// root. A folder holding protected metadata (`.git`, `.codex`, ...) is never granted
+/// either, because those paths are approved file by file.
+fn allowed_folder_grant(path: &PathUri, folder: &PathUri) -> io::Result<PathUri> {
+    let refused = |reason| {
+        io::Error::other(format!(
+            "apply_patch cannot change {path}: it needs write on the folder {folder}, which is never granted ({reason})"
+        ))
+    };
+    if crate::tools::approvals::patch_path_is_protected(path) {
+        return Err(refused("the path is inside a protected metadata folder"));
+    }
+    if codex_protocol::cwd_confinement::folder_grant_uri(path).is_none() {
+        return Err(refused(
+        "it is the home directory or above, or a folder directly below the root",
+    ));
+    }
+    Ok(folder.clone())
+}
+
 fn write_permissions_for_paths(
-    file_paths: &[PathUri],
+    targets: &[(PathUri, PatchWriteNeed)],
     matching: &PatchPolicyMatcher<'_>,
-) -> io::Result<Option<AdditionalPermissionProfile>> {
+) -> io::Result<PatchWritePermissions> {
     let sandbox_route = matching.sandbox_route;
     let context = &matching.context;
     let mut write_paths = Vec::new();
-    for path in file_paths {
-        // Skip already-writable targets before deriving parent permissions.
-        // Otherwise, a writable directory could grant access to its parent.
-        if matching.can_write_path(path)? {
+    let mut folders = Vec::new();
+    for (path, need) in targets {
+        if matches!(need, PatchWriteNeed::Contents) {
+            // The patch rewrites this file and nothing else, so the file is the whole grant.
+            if !matching.can_write_path(path)? {
+                write_paths.push(path.clone());
+            }
             continue;
         }
-        let parent = path
-            .parent()
-            .or_else(|| match sandbox_route {
-                PatchSandboxRoute::Platform(_) => {
-                    // Host path rules can recover parents of opaque local paths.
-                    // `to_abs_path` verifies that the target round-trips losslessly.
-                    path.to_abs_path().ok()?.parent().map(PathUri::from)
-                }
-                PatchSandboxRoute::ExecutorManaged => None,
-            })
-            .unwrap_or_else(|| path.clone());
-        if !matching.can_write_path(&parent)? {
-            write_paths.push(parent);
+        let Some(folder) = target_folder(path, sandbox_route) else {
+            // No folder can be named for this target: grant the target itself.
+            if !matching.can_write_path(path)? {
+                write_paths.push(path.clone());
+            }
+            continue;
+        };
+        // Skip already-writable folders before deriving permissions. Otherwise, a writable
+        // directory could grant access to its parent.
+        if matching.can_write_path(&folder)? {
+            continue;
         }
+        let folder = allowed_folder_grant(path, &folder)?;
+        if !folders.contains(&folder) {
+            folders.push(folder.clone());
+        }
+        // Write on the folder covers the file in it, so only the folder is granted.
+        write_paths.push(folder);
     }
     write_paths.sort_by_key(PathUri::to_string);
     write_paths.dedup();
 
     if write_paths.is_empty() {
-        return Ok(None);
+        return Ok(PatchWritePermissions {
+            permissions: None,
+            folders,
+        });
     }
     let permissions = AdditionalPermissionProfile {
         file_system: Some(FileSystemPermissions::from_read_write_path_uris(
@@ -282,11 +379,14 @@ fn write_permissions_for_paths(
         ..Default::default()
     };
 
-    Ok(match sandbox_route {
-        PatchSandboxRoute::Platform(_) => normalize_additional_permissions(permissions).ok(),
-        PatchSandboxRoute::ExecutorManaged => {
-            normalize_additional_permissions_with_context(permissions, context).ok()
-        }
+    Ok(PatchWritePermissions {
+        permissions: match sandbox_route {
+            PatchSandboxRoute::Platform(_) => normalize_additional_permissions(permissions).ok(),
+            PatchSandboxRoute::ExecutorManaged => {
+                normalize_additional_permissions_with_context(permissions, context).ok()
+            }
+        },
+        folders,
     })
 }
 
@@ -592,10 +692,10 @@ fn prepare_verified_patch(
                 "failed to prepare patch permissions: {error}"
             ))
         })?;
-    let additional_permissions =
-        write_permissions_for_paths(&file_paths, &matching).map_err(|error| {
-            FunctionCallError::RespondToModel(format!("failed to check patch permissions: {error}"))
-        })?;
+    let write_permissions =
+        write_permissions_for_paths(&patch_write_targets(&action), &matching)
+            .map_err(|error| FunctionCallError::RespondToModel(error.to_string()))?;
+    let additional_permissions = write_permissions.permissions;
     let effective_additional_permissions = apply_granted_turn_permissions(
         step_context,
         &turn_environment,
@@ -617,6 +717,7 @@ fn prepare_verified_patch(
         changes: Arc::new(changes),
         exec_approval_requirement,
         additional_permissions: effective_additional_permissions.additional_permissions,
+        folders_granted: write_permissions.folders,
         permissions_preapproved: effective_additional_permissions.permissions_preapproved,
     })
 }

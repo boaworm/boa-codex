@@ -279,6 +279,10 @@ pub(crate) enum ApprovalAction {
         patch: String,
         #[serde(skip_serializing)]
         changes: Arc<HashMap<PathBuf, FileChange>>,
+        /// boa-codex: folders the patch is applied under that hold more than the files of
+        /// the patch. The prompt names them, because approving the patch opens them too.
+        #[serde(skip_serializing)]
+        folders_granted: Vec<PathUri>,
         permissions_preapproved: bool,
     },
     McpToolCall {
@@ -867,10 +871,56 @@ fn patch_approval_scope(path: &PathUri) -> PathUri {
     }
 }
 
+/// The folders of a patch approval, in display order and without repeats.
+fn distinct_folders(folders: &[PathUri]) -> Vec<PathUri> {
+    let mut folders: Vec<PathUri> = folders.to_vec();
+    folders.sort_by_key(PathUri::to_string);
+    folders.dedup();
+    folders
+}
+
+/// boa-codex: the folder a patch approval asks the user to open besides the files it
+/// changes. One folder is shown as a folder grant of its own; several are named in the
+/// description instead, because the approval event carries only a single root.
+fn patch_folder_grant_root(folders: &[PathUri]) -> Option<PathBuf> {
+    let folders = distinct_folders(folders);
+    let [folder] = folders.as_slice() else {
+        return None;
+    };
+    Some(
+        folder
+            .to_abs_path()
+            .map(|path| path.into_path_buf())
+            .unwrap_or_else(|_| PathBuf::from(folder.to_string())),
+    )
+}
+
+/// The description of a patch approval, which names every folder the patch opens when the
+/// prompt has no folder grant of its own to show.
+fn patch_approval_reason(reason: Option<String>, folders: &[PathUri]) -> Option<String> {
+    let folders = distinct_folders(folders);
+    if folders.len() < 2 {
+        return reason;
+    }
+    let names = folders
+        .iter()
+        .map(|folder| folder.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let note = format!(
+        "This patch also opens write on {} folders for the rest of the session: {names}",
+        folders.len()
+    );
+    Some(match reason {
+        Some(reason) => format!("{reason}. {note}"),
+        None => note,
+    })
+}
+
 /// Local patch (M1.7, owner decision: `.git`/`.codex`/`.agents`/`.aws` stay protected): a path
 /// inside one of the protected metadata directories is only ever approved file by file, and a
 /// directory grant above it does not cover it.
-fn patch_path_is_protected(path: &PathUri) -> bool {
+pub(crate) fn patch_path_is_protected(path: &PathUri) -> bool {
     path.ancestors().any(|ancestor| {
         ancestor.basename().is_some_and(|name| {
             codex_protocol::permissions::is_protected_metadata_name(std::ffi::OsStr::new(&name))
@@ -1382,12 +1432,14 @@ impl Session {
             ApprovalAction::ApplyPatch {
                 changes,
                 permissions_preapproved,
+                folders_granted,
                 ..
             } => {
-                let reason = ctx
-                    .retry_reason
-                    .clone()
-                    .or_else(|| ctx.approval_reason.clone());
+                let reason = patch_approval_reason(
+                    ctx.retry_reason.clone().or_else(|| ctx.approval_reason.clone()),
+                    folders_granted,
+                );
+                let grant_root = patch_folder_grant_root(folders_granted);
                 if *permissions_preapproved && reason.is_none() {
                     ReviewDecision::Approved
                 } else if ctx.requires_human_approval() {
@@ -1397,7 +1449,7 @@ impl Session {
                         ctx.call_id.clone(),
                         changes.as_ref().clone(),
                         reason,
-                        /*grant_root*/ None,
+                        grant_root,
                     )
                     .await
                 } else {
@@ -1415,7 +1467,7 @@ impl Session {
                                 ctx.call_id.clone(),
                                 changes.as_ref().clone(),
                                 reason.clone(),
-                                /*grant_root*/ None,
+                                grant_root.clone(),
                             )
                             .await
                         },
