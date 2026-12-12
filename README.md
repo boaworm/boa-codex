@@ -243,6 +243,26 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
   entries in a group are folded into `… and N already allowed`; new and this-command
   entries are always listed. This changes the display only. Clients that do not send
   origins get the same block without tags.
+- **Every approval request carries one advisory classifier line.** Before the prompt comes one
+  line, and nothing else: `classifier: [YES] clean, no outbound data, no large requests`. The
+  bracket is the verdict and at most three reasons of a few words follow it, worst first.
+  `[YES]` reads from the network only (GET/HEAD) and writes nowhere, or only to stdout, or only
+  a new file inside the launch directory. `[CHECK]` is nothing alarming but not fully readable:
+  an unknown tool, a computed value, a fetch that is not plain http. `[CAREFUL]` overwrites a
+  file it did not create (git-tracked, or already there before the session), or writes outside
+  the launch directory into a place the session already opened up. `[NO]` sends local data out
+  (a body, `--data*`, `-F`, `-T`, `@file`, `wget --post-*`, `git push`), pipes a download into a
+  shell, writes a new file outside the launch directory, or carries a credential in the command
+  line. Payload size is part of the reason, because an outbound body is never less than `[NO]`.
+  The line is advisory and nothing more: it approves, skips, remembers and weakens nothing,
+  every check and prompt stays where it is, and no decision anywhere reads it. A wrong `[YES]`
+  is the worst thing the classifier can do, so anything it cannot read for certain (`$(...)`,
+  `eval`, a variable, an unknown tool, a command line that does not parse) is never `[YES]`. A
+  credential never travels in a reason: the line says `credential in the command line` and the
+  value is redacted. The verdict, the reasons and a longer plain-language `summary` ride along
+  on the approval request in its optional `risk` field for clients that want them; a client
+  that does not know the field ignores it. When the terminal is too narrow the line is cut at
+  the end, never through the verdict.
 - **Commands have no network until you say so.** Model-driven commands run without
   network access, whatever the profile (or `--yolo`) says. A command Codex recognises as
   needing it (`curl`, `wget`, `ssh`, `gh`, `npx`, `npm`/`pnpm`/`yarn` install and similar,

@@ -10,6 +10,8 @@
 //! No network access, no writes and no processes while classifying; reading file metadata is
 //! the only I/O.
 
+#[cfg(test)]
+mod corpus_tests;
 pub mod network;
 pub mod policy;
 pub mod writes;
