@@ -33,9 +33,9 @@ fn test_api_provider_applies_current_managed_residency() {
     let original_info = info.clone();
     let previous_requirement = read_managed_residency_requirement();
     set_managed_residency_requirement(Some(ResidencyRequirement::Us));
-    let managed = info.to_api_provider(/*auth_mode*/ None);
+    let managed = info.to_api_provider();
     set_managed_residency_requirement(/*enforce_residency*/ None);
-    let unmanaged = info.to_api_provider(/*auth_mode*/ None);
+    let unmanaged = info.to_api_provider();
     set_managed_residency_requirement(previous_requirement);
 
     assert_eq!(
@@ -226,11 +226,8 @@ supports_websockets = true
 
 #[test]
 fn a_provider_without_base_url_has_no_default_server() {
-    for auth_mode in [None, Some(AuthMode::Headers), Some(AuthMode::ApiKey)] {
-        let result =
-            ModelProviderInfo::create_openai_provider(/*base_url*/ None).to_api_provider(auth_mode);
-        assert!(result.is_err(), "{auth_mode:?}");
-    }
+    let result = ModelProviderInfo::create_openai_provider(/*base_url*/ None).to_api_provider();
+    assert!(result.is_err());
 }
 
 /// The address rules for a credential carried over plain `http`, including the spellings that
@@ -568,10 +565,7 @@ model_catalog_url = "https://gateway.example/codex/catalog?token=catalog-secret"
         }
     );
     assert_eq!(
-        provider
-            .to_api_provider(Some(AuthMode::ApiKey))
-            .unwrap()
-            .base_url,
+        provider.to_api_provider().unwrap().base_url,
         "https://gateway.example/v1"
     );
 }

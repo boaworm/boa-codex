@@ -195,9 +195,6 @@ pub(super) async fn run_main_inner(
     })
     .await
     .map_err(std::io::Error::other)??;
-    // Snapshot the backend size sampled during init, before any viewport changes or resizes.
-    let initial_terminal_size = initialized_terminal.terminal.last_known_screen_size;
-    let terminal_size_tags = crate::terminal_size_telemetry::tags(initial_terminal_size);
     let startup_presentation::StartupPresentation {
         bootstrap_config,
         mut screen,
@@ -511,7 +508,6 @@ pub(super) async fn run_main_inner(
     };
     let daemon_settings: Vec<(&'static str, &'static str)> = Vec::new();
     let mut launch_tags = daemon_settings.to_vec();
-    launch_tags.extend(terminal_size_tags);
     launch_tags.extend([
         ("daemon_selection_reason", selection_reason),
         (
@@ -525,7 +521,7 @@ pub(super) async fn run_main_inner(
     ]);
     let launch_telemetry = move |app_server_mode| {
         let Some(metrics) = metrics else {
-            return Vec::new();
+            return;
         };
         // Use a fixed category, not the versioned or user-provided terminal identifier.
         let terminal_info = codex_terminal_detection::terminal_info();
@@ -591,10 +587,8 @@ pub(super) async fn run_main_inner(
                 &[("reason", reason)],
             );
         }
-        launch_tags.retain(|(key, _)| !matches!(*key, "terminal_columns" | "terminal_rows"));
-        launch_tags
     };
-    let launch_telemetry = crate::terminal_size_telemetry::Launch(Some(launch_telemetry));
+    let launch_telemetry = LaunchTelemetry(Some(launch_telemetry));
     let state_db = startup_draft
         .run_until(init_state_db_for_app_server(&config))
         .await??;
@@ -774,4 +768,24 @@ pub(super) async fn run_main_inner(
     }
 
     app_result
+}
+
+/// The start-up counter, recorded once start-up reaches the app server, or as
+/// unconfirmed when it stops before that.
+pub(crate) struct LaunchTelemetry<F: FnOnce(&'static str)>(pub(crate) Option<F>);
+
+impl<F: FnOnce(&'static str)> LaunchTelemetry<F> {
+    pub(crate) fn record(mut self, app_server_mode: &'static str) {
+        if let Some(record) = self.0.take() {
+            record(app_server_mode);
+        }
+    }
+}
+
+impl<F: FnOnce(&'static str)> Drop for LaunchTelemetry<F> {
+    fn drop(&mut self) {
+        if let Some(record) = self.0.take() {
+            record("unconfirmed");
+        }
+    }
 }

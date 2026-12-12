@@ -341,6 +341,18 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
   are removed.
 - **No telemetry:** the Statsig metrics exporter, analytics event upload, Sentry
   feedback upload and the `/feedback` command are removed.
+- **What an endpoint sees.** A model request carries the conversation with the tool
+  definitions and their output (file contents, command output, the images you attach),
+  the model and its reasoning settings, and `store: false`. It carries no
+  `client_metadata` identity and no `x-codex-*` identity header: no installation id (none
+  is created), no session, thread, turn or window id, no repository path, git remote URL,
+  commit hash or dirty flag. Only role markers that select an endpoint's behaviour remain
+  (`x-openai-subagent` for a review, compaction or spawned agent). `originator` and
+  `User-Agent` are a fixed `boa-codex/<version>`, naming neither the operating system nor
+  the terminal. Session affinity (`prompt_cache_key`, `session-id`, `thread-id`) goes only to
+  OpenAI's own service, never to an endpoint in your `config.toml`. At startup Codex sends
+  `GET <base_url>/models` only to the endpoints `local_endpoints` names (or the one
+  `model_provider` picks), with that endpoint's own token; nothing else leaves the machine.
 - **Credentials stay with Codex.** Model-driven commands do not inherit environment
   variables that look like credentials (`*KEY*`, `*SECRET*`, `*TOKEN*`, `*PASSWORD*`,
   `*PASSWD*`, `*PASSPHRASE*`, `*_PWD` (not `PWD`/`OLDPWD`), `*_PAT`, `*CREDENTIAL*`,

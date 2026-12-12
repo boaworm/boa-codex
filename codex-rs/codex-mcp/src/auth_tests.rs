@@ -127,7 +127,11 @@ async fn deferred_connection_rejects_openai_destinations_and_never_registers() -
             .await
             .err()
             .expect("runtime registration is disabled in this build");
-        assert_eq!(error.to_string(), "runtime registration transport failed");
+        // cleanup 17: the build has no registration endpoint at all.
+        assert_eq!(
+            error.to_string(),
+            "no runtime registration endpoint is available: this build has no agent-registration service"
+        );
         assert!(server.received_requests().await.unwrap().is_empty());
     }
     Ok(())

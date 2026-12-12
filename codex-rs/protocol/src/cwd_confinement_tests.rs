@@ -280,6 +280,10 @@ fn secrets_in_codex_home_are_hidden_before_they_exist() {
     for secret in CODEX_HOME_SECRETS {
         assert_eq!(at(secret), (false, false), "{secret}");
     }
+    // A database is hidden together with the sidecars that hold its newest pages.
+    assert_eq!(at("state_5.sqlite-wal"), (false, false));
+    assert_eq!(at("state_5.sqlite-shm"), (false, false));
+    assert_eq!(at("thread_history_1.sqlite-wal"), (false, false));
     assert_eq!(at("sessions/2026/rollout.jsonl"), (false, false));
     assert_eq!(access_in(&before, &root, exe.as_path()), (true, false));
     let denied_below_exe = before

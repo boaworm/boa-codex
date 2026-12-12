@@ -4,8 +4,17 @@
 //! The confinement is installed once per process, at startup, and narrows every
 //! *baseline* permission profile, so `--yolo`, allow rules and profile switches
 //! cannot widen it. Paths the user approves are session grants layered on top.
-//! Commands never run unsandboxed while it is active. The
+//! *Model-driven* commands never run unsandboxed while it is active. The
 //! `allow_outside_reads` / `allow_outside_writes` features lift it.
+//!
+//! What does not go through a model command does not go through the sandbox either: the
+//! git calls Codex makes itself (repository discovery, branch and status for the prompt,
+//! the baseline commit), the `git_remote` broker, MCP servers, hooks, the `!` commands the
+//! user types, the programs that fetch a provider or gateway token, and the helper programs
+//! named in the user's own configuration (`notify`, an MCP server's `http_headers_helper`).
+//! Those run as the user, outside the sandbox, which is why a command must not be able to
+//! write what those programs read: see [`GIT_READ_ONLY`] and the git entries in
+//! [`CwdConfinement::confine`].
 
 use std::path::Path;
 use std::sync::OnceLock;
@@ -153,6 +162,8 @@ const CODEX_HOME_SECRETS: &[&str] = &[
     "memories_v2",
     "log",
     "secrets",
+    // An installation id left by an older build (this one never creates it, cleanup 15).
+    "installation_id",
 ];
 
 /// Codex's own SQLite databases, by file name: another session's working directory, title,
@@ -1170,6 +1181,7 @@ impl CwdConfinement {
                     .chain(approved_parent_items().unwrap_or_default())
                     .map(|path| read(path)),
             );
+
         }
         // boa-codex: the secrets of the Codex home and of cargo's home are denied here, and
         // with `allow_outside_reads` on as well. That feature lifts the confinement - "stop

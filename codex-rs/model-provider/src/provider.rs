@@ -36,7 +36,6 @@ use crate::auth::ResolvedProviderAuth;
 use crate::auth::auth_manager_for_provider;
 use crate::auth::resolve_provider_auth;
 use crate::auth::resolve_provider_auth_for_scope;
-use crate::auth::uses_fedramp_api_key;
 use crate::combined_auth::compose_auth;
 use crate::models_endpoint::OpenAiModelsEndpoint;
 use crate::request_setup::resolve_request_auth;
@@ -90,8 +89,6 @@ pub type ProviderAccountResult = std::result::Result<ProviderAccountState, Provi
 pub const DEFAULT_APPROVAL_REVIEW_PREFERRED_MODEL: &str = "codex-auto-review";
 
 const API_KEY_APPROVAL_REVIEW_PREFERRED_MODEL: &str = "gpt-5.6-luna";
-
-const FEDRAMP_API_BASE_URL: &str = "https://gov.api.openai.com/v1";
 
 /// Default model used for memory extraction when a provider does not require a
 /// backend-specific model ID.
@@ -413,16 +410,15 @@ pub type ModelProviderFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a
 /// Shared runtime model provider handle.
 pub type SharedModelProvider = Arc<dyn ModelProvider>;
 
-/// Resolve credential-dependent defaults without changing configured endpoints.
+/// Build the API provider for a configured endpoint.
+///
+/// boa-codex: `to_api_provider` refuses a provider without a `base_url`, so every provider
+/// that gets here names its own server and nothing is filled in afterwards.
 pub fn resolve_api_provider(
     info: &ModelProviderInfo,
-    auth: Option<&CodexAuth>,
+    _auth: Option<&CodexAuth>,
 ) -> codex_protocol::error::Result<Provider> {
-    let mut provider = info.to_api_provider(auth.map(CodexAuth::auth_mode))?;
-    if info.base_url.is_none() && uses_fedramp_api_key(auth, info)? {
-        provider.base_url = FEDRAMP_API_BASE_URL.to_string();
-    }
-    Ok(provider)
+    info.to_api_provider()
 }
 
 pub fn provider_uses_first_party_auth_path(provider: &ModelProviderInfo) -> bool {

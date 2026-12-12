@@ -400,7 +400,7 @@ async fn responses_request_includes_internal_metadata_for_provider_grant_or_firs
 
     let mut provider =
         ModelProviderInfo::create_openai_provider(Some("https://api.openai.com/v1".to_string()));
-    let mut api_provider = provider.to_api_provider(/*auth_mode*/ None)?;
+    let mut api_provider = provider.to_api_provider()?;
     let mut client = test_model_client(SessionSource::Cli);
     Arc::get_mut(&mut client.state)
         .expect("test client should have unique session state")
@@ -533,7 +533,7 @@ fn responses_request_preserves_result_metadata_above_previous_aggregate_budget()
     recorder.attach_to_prompt(&mut prompt.input, &mut Default::default());
     let provider =
         ModelProviderInfo::create_openai_provider(Some("https://api.openai.com/v1".to_string()));
-    let api_provider = provider.to_api_provider(/*auth_mode*/ None)?;
+    let api_provider = provider.to_api_provider()?;
     let mut client = test_model_client(SessionSource::Cli);
     Arc::get_mut(&mut client.state)
         .expect("test client should have unique session state")
@@ -579,7 +579,7 @@ fn websocket_incremental_reuse_tracks_raw_result_metadata() -> anyhow::Result<()
         include_internal_metadata: false,
         ..ModelProviderInfo::create_openai_provider(Some("https://api.openai.com/v1".to_string()))
     };
-    let mut api_provider = provider.to_api_provider(/*auth_mode*/ None)?;
+    let mut api_provider = provider.to_api_provider()?;
     let mut client = test_model_client(SessionSource::Cli);
     Arc::get_mut(&mut client.state)
         .expect("test client should have unique session state")

@@ -12,7 +12,6 @@ use codex_client::OPENAI_ORGANIZATION_HEADER;
 use codex_client::OPENAI_PROJECT_HEADER;
 use codex_client::Provider as ApiProvider;
 use codex_client::RetryConfig as ApiRetryConfig;
-use codex_protocol::auth::AuthMode;
 use codex_protocol::config_types::ModelProviderAuthInfo;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::EnvVarError;
@@ -413,24 +412,10 @@ impl ModelProviderInfo {
     }
 
     /// Builds an API provider with managed residency taking precedence over configured headers.
-    pub fn to_api_provider(&self, auth_mode: Option<AuthMode>) -> CodexResult<ApiProvider> {
-        let default_base_url = if matches!(
-            auth_mode,
-            Some(
-                AuthMode::Chatgpt
-                    | AuthMode::ChatgptAuthTokens
-                    | AuthMode::Headers
-                    | AuthMode::AgentIdentity
-                    | AuthMode::PersonalAccessToken
-            )
-        ) {
-            CHATGPT_CODEX_BASE_URL
-        } else {
-            "https://api.openai.com/v1"
-        };
-        // boa-codex: a provider without a `base_url` used to mean "OpenAI's own servers".
-        // Nothing here may reach them by default, so the address has to be written down.
-        let _ = default_base_url;
+    pub fn to_api_provider(&self) -> CodexResult<ApiProvider> {
+        // boa-codex: a provider without a `base_url` used to mean "OpenAI's own servers",
+        // picked from the auth mode. Nothing here may reach them by default, so the address
+        // has to be written down.
         let base_url = self.base_url.clone().ok_or_else(|| {
             CodexErr::InvalidRequest(format!(
                 "model provider `{}` has no `base_url`; set it to the address of your \

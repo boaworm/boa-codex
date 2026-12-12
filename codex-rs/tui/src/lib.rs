@@ -214,7 +214,6 @@ mod terminal_hyperlinks;
 mod terminal_image;
 mod terminal_palette;
 mod terminal_probe;
-mod terminal_size_telemetry;
 mod terminal_title;
 mod terminal_visualization_instructions;
 mod text_formatting;
@@ -884,9 +883,7 @@ async fn run_ratatui_app(
     managed_worktree: Option<ManagedTuiWorktree>,
     daemon_startup_warning: Option<String>,
     managed_daemon: bool,
-    launch_telemetry: crate::terminal_size_telemetry::Launch<
-        impl FnOnce(&'static str) -> terminal_size_telemetry::LaunchTags,
-    >,
+    launch_telemetry: crate::startup_orchestration::LaunchTelemetry<impl FnOnce(&'static str)>,
     startup_draft: startup_draft::StartupDraft,
 ) -> color_eyre::Result<AppExitInfo> {
     // Capture host credentials and project inputs before resume/fork reloads executor config.
@@ -937,7 +934,7 @@ async fn run_ratatui_app(
         .await;
     let mut app_server_session = match startup_app_server {
         Ok(Ok(app_server)) => {
-            tui.terminal_size_tags = launch_telemetry.record("in_process");
+            launch_telemetry.record("in_process");
             AppServerSession::new(
                 backend_id,
                 app_server,
