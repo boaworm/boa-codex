@@ -10678,7 +10678,10 @@ enabled = true
 [model_providers.openai-custom]
 name = "OpenAI custom"
 base_url = "https://api.openai.com/v1"
-env_key = "OPENAI_API_KEY"
+# boa-codex (cleanup 14): a provider's env_key is registered process-wide as a token variable
+# that no child may inherit; a test-only name keeps this fixture from hiding OPENAI_API_KEY
+# from the snapshot tests that run in the same process.
+env_key = "T14_PRECEDENCE_FIXTURE_KEY"
 wire_api = "responses"
 request_max_retries = 4            # retry failed HTTP requests
 stream_max_retries = 10            # retry dropped SSE streams

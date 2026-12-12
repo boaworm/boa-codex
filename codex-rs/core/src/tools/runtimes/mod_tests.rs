@@ -1826,7 +1826,7 @@ fn maybe_wrap_shell_lc_with_snapshot_does_not_embed_override_values_in_argv() {
     let snapshot_path = dir.path().join("snapshot.sh");
     std::fs::write(
         &snapshot_path,
-        "# Snapshot file\nexport OPENAI_API_KEY='snapshot-value'\n",
+        "# Snapshot file\nexport SNAPSHOT_OVERRIDE_KEY='snapshot-value'\n",
     )
     .expect("write snapshot");
     let (session_shell, shell_snapshot) =
@@ -1834,11 +1834,11 @@ fn maybe_wrap_shell_lc_with_snapshot_does_not_embed_override_values_in_argv() {
     let command = vec![
         "/bin/bash".to_string(),
         "-lc".to_string(),
-        "printf '%s' \"$OPENAI_API_KEY\"".to_string(),
+        "printf '%s' \"$SNAPSHOT_OVERRIDE_KEY\"".to_string(),
     ];
     let explicit_env_overrides = HashMap::from([
         (
-            "OPENAI_API_KEY".to_string(),
+            "SNAPSHOT_OVERRIDE_KEY".to_string(),
             "super-secret-value".to_string(),
         ),
         (
@@ -1852,7 +1852,7 @@ fn maybe_wrap_shell_lc_with_snapshot_does_not_embed_override_values_in_argv() {
         Some(&shell_snapshot),
         &explicit_env_overrides,
         &HashMap::from([(
-            "OPENAI_API_KEY".to_string(),
+            "SNAPSHOT_OVERRIDE_KEY".to_string(),
             "super-secret-value".to_string(),
         )]),
         &RuntimePathPrepends::default(),
@@ -1862,13 +1862,54 @@ fn maybe_wrap_shell_lc_with_snapshot_does_not_embed_override_values_in_argv() {
     assert!(!rewritten[2].contains("openai_identity_token_file"));
     let output = Command::new(&rewritten[0])
         .args(&rewritten[1..])
-        .env("OPENAI_API_KEY", "super-secret-value")
+        .env("SNAPSHOT_OVERRIDE_KEY", "super-secret-value")
         .output()
         .expect("run rewritten command");
     assert!(output.status.success(), "command failed: {output:?}");
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
         "super-secret-value"
+    );
+}
+
+/// The name of a model endpoint's token is registered as a name no child may inherit, so the
+/// wrapper replays no policy value for it under its own name and never puts its value in the
+/// command line, where a process outside the sandbox could read it from the argv.
+#[test]
+fn maybe_wrap_shell_lc_with_snapshot_never_carries_the_endpoint_token() {
+    const TOKEN: &str = "T14_SNAPSHOT_ENDPOINT_TOKEN";
+    codex_protocol::shell_environment::register_non_inheritable_env_vars([TOKEN]);
+
+    let dir = tempdir().expect("create temp dir");
+    let snapshot_path = dir.path().join("snapshot.sh");
+    std::fs::write(&snapshot_path, "# Snapshot file\n").expect("write snapshot");
+    let (session_shell, shell_snapshot) =
+        shell_with_snapshot(ShellType::Bash, "/bin/bash", snapshot_path.abs());
+    let command = vec![
+        "/bin/bash".to_string(),
+        "-lc".to_string(),
+        "true".to_string(),
+    ];
+
+    let rewritten = maybe_wrap_shell_lc_with_snapshot(
+        &command,
+        &session_shell,
+        Some(&shell_snapshot),
+        &HashMap::from([(TOKEN.to_string(), "endpoint-secret".to_string())]),
+        &HashMap::new(),
+        &RuntimePathPrepends::default(),
+    );
+
+    assert_eq!(rewritten.len(), 3, "{rewritten:?}");
+    assert!(
+        !rewritten[2].contains(TOKEN),
+        "the token variable is replayed: {}",
+        rewritten[2]
+    );
+    assert!(
+        !rewritten[2].contains("endpoint-secret"),
+        "the token value is embedded in argv: {}",
+        rewritten[2]
     );
 }
 

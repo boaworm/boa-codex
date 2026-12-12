@@ -647,3 +647,43 @@ fn only_an_openai_named_provider_on_an_openai_host_is_first_party() {
         "a provider not named OpenAI is never first party"
     );
 }
+
+/// The name of an endpoint's token comes from the user's configuration, so nothing about it
+/// has to look like a credential (`GH200_AUTH`). Registering the providers therefore hands
+/// the names to the shared environment builder, which filters them on every path that starts a
+/// process rather than only the one that builds the command environment.
+#[test]
+fn registering_providers_hides_their_token_variables_from_children() {
+    // Names no other test uses: the registry of token variables only grows.
+    const ENV_KEY: &str = "T14_REGISTERING_PROVIDERS_ENV_KEY";
+    const HEADER_VAR: &str = "T14_REGISTERING_PROVIDERS_GATEWAY_VAR";
+    assert!(!codex_protocol::shell_environment::is_non_inheritable_env_var(ENV_KEY));
+    assert!(!codex_protocol::shell_environment::is_non_inheritable_env_var(HEADER_VAR));
+
+    let providers = HashMap::from([(
+        "t14-provider".to_string(),
+        ModelProviderInfo {
+            name: "t14".to_string(),
+            // No base_url, so registering this provider leaves the default endpoint alone.
+            env_key: Some(ENV_KEY.to_string()),
+            env_http_headers: Some(maplit::hashmap! {
+                "X-Gateway-Auth".to_string() => HEADER_VAR.to_string(),
+            }),
+            ..Default::default()
+        },
+    )]);
+
+    register_providers(&providers, /*listed*/ None);
+
+    let token_vars = endpoint_token_vars();
+    assert!(
+        token_vars.contains(&ENV_KEY.to_string()),
+        "env_key missing from {token_vars:?}"
+    );
+    assert!(
+        token_vars.contains(&HEADER_VAR.to_string()),
+        "the variable of env_http_headers missing from {token_vars:?}"
+    );
+    assert!(codex_protocol::shell_environment::is_non_inheritable_env_var(ENV_KEY));
+    assert!(codex_protocol::shell_environment::is_non_inheritable_env_var(HEADER_VAR));
+}

@@ -41,6 +41,14 @@ impl CommittedStorage {
             path.parent()
                 .ok_or_else(|| std::io::Error::other("credential lock has no parent"))?,
         )?;
+        // boa-codex: the Codex home holds `auth.json`: owner-only, whatever mode the files
+        // inside it get.
+        if let Some(parent) = path.parent() {
+            let _ = codex_utils_path::set_owner_only_mode(
+                parent,
+                codex_utils_path::OWNER_ONLY_DIR_MODE,
+            );
+        }
         let mut options = OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);
         #[cfg(unix)]

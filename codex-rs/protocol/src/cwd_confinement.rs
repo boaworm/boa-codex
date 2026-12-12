@@ -90,6 +90,12 @@ fn existing_in_cargo_home(names: &[&str]) -> Vec<AbsolutePathBuf> {
 
 /// Credentials, and what was said in other sessions, in Codex's own home: hidden although
 /// the folder around them is readable. Codex reads these itself, outside the sandbox.
+///
+/// `shell_snapshots` is deliberately absent: the sandboxed shell sources its session's snapshot
+/// before running the model's command, so the folder has to stay readable. What made it a
+/// secret is kept out of the file instead - only the exports that the environment excludes
+/// allow are written into it (see `shell_environment::DEFAULT_EXCLUDE_PATTERNS`) - and the file
+/// is created owner-only.
 const CODEX_HOME_SECRETS: &[&str] = &[
     "auth.json",
     ".env",
@@ -97,6 +103,29 @@ const CODEX_HOME_SECRETS: &[&str] = &[
     "history.jsonl",
     "sessions",
     "archived_sessions",
+    // Folders: the memories of other sessions, the logs, and the credentials that file storage
+    // keeps (`secrets/gateway_oauth.json`, `secrets/*.age`). The databases live under
+    // [`CODEX_HOME_DATABASES`].
+    "memories",
+    "memories_v2",
+    "log",
+    "secrets",
+];
+
+/// Codex's own SQLite databases, by file name: another session's working directory, title,
+/// branch, remote URL and first message, the model's log, memories and the queued user text.
+/// Each one is denied together with the side files SQLite writes next to it.
+///
+/// Mirrors the file names in `state/src/sqlite.rs`; `codex-state` keeps them honest with
+/// `runtime_db_names_are_denied_to_confined_commands`.
+pub const CODEX_HOME_DATABASES: &[&str] = &[
+    "logs_2.sqlite",
+    "goals_1.sqlite",
+    "memories_1.sqlite",
+    "memories_v2_1.sqlite",
+    "queue_1.sqlite",
+    "state_5.sqlite",
+    "thread_history_1.sqlite",
 ];
 
 /// The paths one secret is hidden at: the name as it was built, and — when a symlink
@@ -106,13 +135,45 @@ const CODEX_HOME_SECRETS: &[&str] = &[
 /// already allows, and the prompt tags, match the name (`starts_with` on the home the
 /// secret was built from). A denial written only one of the two ways is missed by the
 /// other, and then `auth.json` is readable through the link while looking denied.
-fn secret_denials(path: AbsolutePathBuf) -> Vec<AbsolutePathBuf> {
+fn secret_denial_locations(path: AbsolutePathBuf) -> Vec<AbsolutePathBuf> {
     let mut paths = vec![path.clone()];
     if let Some(target) = codex_utils_absolute_path::symlinked_target(path.as_path())
         && let Ok(target) = AbsolutePathBuf::from_absolute_path(target)
         && !paths.contains(&target)
     {
         paths.push(target);
+    }
+    paths
+}
+
+/// The files SQLite writes next to a database: the write-ahead log and its index in WAL mode,
+/// the rollback journal in delete mode (NFS). They hold the same rows as the database.
+///
+/// `codex-state` uses the same list when it makes a database it has just opened unreadable to
+/// the rest of the machine.
+pub const DATABASE_SIDE_FILE_SUFFIXES: &[&str] = &["-wal", "-shm", "-journal"];
+
+/// The folders of a Codex home that hold Codex's own notes: one folder per project, plus the
+/// second-generation layout.
+///
+/// Unlike the other secrets of the home, these are written by a confined command: the memory
+/// consolidation session runs with the memory folder as its workspace root
+/// (`memories/write/src/phase2.rs`), and it is the only thing that writes them.
+const MEMORY_FOLDERS: &[&str] = &["memories", "memories_v2"];
+
+/// Every entry of the Codex home at `root` that a confined command must not read.
+///
+/// Also what the startup sweep makes owner-only; see `core/src/private_home.rs`.
+pub fn codex_home_secret_paths(root: &AbsolutePathBuf) -> Vec<AbsolutePathBuf> {
+    let mut paths = CODEX_HOME_SECRETS
+        .iter()
+        .map(|name| root.join(name))
+        .collect::<Vec<_>>();
+    for name in CODEX_HOME_DATABASES {
+        paths.push(root.join(name));
+        for suffix in DATABASE_SIDE_FILE_SUFFIXES {
+            paths.push(root.join(format!("{name}{suffix}")));
+        }
     }
     paths
 }
@@ -969,32 +1030,13 @@ impl CwdConfinement {
                     .chain(approved_parent_items().unwrap_or_default())
                     .map(|path| read(path)),
             );
-            // boa-codex: the secrets of the Codex home are denied whether or not they
-            // exist. `sessions` and `history.jsonl` appear with the first turn; were they
-            // denied only once they exist, the profile of a session would change after its
-            // first rollout is written, and a resumed session would not compare equal to
-            // the one that was saved. A runtime root that is a file (Codex's own executable)
-            // has nothing below it.
-            entries.extend(
-                existing_in_cargo_home(CARGO_SECRET_FILES)
-                    .into_iter()
-                    .chain(
-                        self.runtime_read_roots
-                            .iter()
-                            .filter(|root| !root.as_path().is_file())
-                            .flat_map(|root| {
-                                CODEX_HOME_SECRETS
-                                    .iter()
-                                    .map(|name| root.join(name))
-                                    .collect::<Vec<_>>()
-                            }),
-                    )
-                    .flat_map(secret_denials)
-                    .map(|path| {
-                        FileSystemSandboxEntry::new(path.into(), FileSystemAccessMode::Deny)
-                    }),
-            );
         }
+        // boa-codex: the secrets of the Codex home and of cargo's home are denied here, and
+        // with `allow_outside_reads` on as well. That feature lifts the confinement - "stop
+        // asking for reads" - it does not hand the credentials of this machine and the text of
+        // the other sessions to the command. The denials are deeper than the read of `/`, and
+        // the deepest entry wins.
+        entries.extend(self.secret_denials());
 
         // What the original policy gave each root. boa-codex: decided before anything is
         // added, and the git entries of every root come last (below), so that applying
@@ -1092,6 +1134,56 @@ impl CwdConfinement {
 
     fn is_git_dir(&self, path: &AbsolutePathBuf) -> bool {
         self.roots.iter().any(|root| *path == root.join(".git"))
+    }
+
+    /// The entries that hide cargo's and Codex's credentials and the other sessions' text.
+    ///
+    /// They are denied whether or not they exist. `sessions` and `history.jsonl` appear with
+    /// the first turn; were they denied only once they exist, the profile of a session would
+    /// change after its first rollout is written, and a resumed session would not compare
+    /// equal to the one that was saved. A runtime root that is a file (Codex's own executable)
+    /// has nothing below it.
+    fn secret_denials(&self) -> Vec<FileSystemSandboxEntry> {
+        existing_in_cargo_home(CARGO_SECRET_FILES)
+            .into_iter()
+            .chain(
+                self.runtime_read_roots
+                    .iter()
+                    .filter(|root| !root.as_path().is_file())
+                    .flat_map(|root| codex_home_secret_paths(root))
+                    // Codex's own consolidation session is rooted in the memory folder; the
+                    // denials of the home must not lock it out of the folder it exists to
+                    // write. Any other session still cannot read or write it.
+                    .filter(|path| !self.is_own_memory_folder(path)),
+            )
+            // boa-codex (cleanup 09): also the location a symlink in the name opens.
+            .flat_map(secret_denial_locations)
+            .map(|path| FileSystemSandboxEntry::new(path.into(), FileSystemAccessMode::Deny))
+            .collect()
+    }
+
+    /// Whether `path` is the memory folder of a Codex home that this confinement was installed
+    /// for, and one of its roots is that folder or something inside it.
+    ///
+    /// Only Codex itself starts a session with a root inside its own home - the consolidation
+    /// agent does (`agent_config.cwd = root; workspace_roots = vec![root]`) - and a root cannot
+    /// come from a project config or from a command: the confinement is fixed at startup, and a
+    /// folder granted later is a session grant, never a root. A person who starts Codex in the
+    /// memory folder gets the same access, exactly as when they start it in their home.
+    fn is_own_memory_folder(&self, path: &AbsolutePathBuf) -> bool {
+        let name = path.as_path().file_name().and_then(|name| name.to_str());
+        let is_memory_folder = MEMORY_FOLDERS.iter().any(|folder| name == Some(*folder));
+        if !is_memory_folder {
+            return false;
+        }
+        let inside_a_codex_home = self
+            .runtime_read_roots
+            .iter()
+            .any(|home| path.as_path().parent() == Some(home.as_path()));
+        let is_a_root = self.roots.iter().any(|root| {
+            root.as_path() == path.as_path() || root.as_path().starts_with(path.as_path())
+        });
+        inside_a_codex_home && is_a_root
     }
 
     fn contains(&self, path: &AbsolutePathBuf) -> bool {

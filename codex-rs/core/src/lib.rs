@@ -221,6 +221,7 @@ mod rollout;
 mod rollout_budget;
 pub(crate) mod safety;
 mod session_rollout_init_error;
+mod private_home;
 pub mod shell;
 pub(crate) mod shell_snapshot;
 pub mod spawn;

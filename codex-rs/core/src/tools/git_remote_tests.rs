@@ -1046,6 +1046,46 @@ fn git_runs_with_the_parents_environment_minus_git_variables() {
     assert_eq!(env, expected);
 }
 
+/// This git runs outside the sandbox, so the bearer token Codex talks to its own endpoint with
+/// must not ride along with it. The name of that variable comes from the configuration and need
+/// not look like a credential, which is why it is registered rather than matched by pattern.
+#[test]
+fn git_does_not_inherit_the_endpoint_token() {
+    const TOKEN: &str = "T14_GIT_REMOTE_ENDPOINT_TOKEN";
+    const HEADER: &str = "T14_GIT_REMOTE_GATEWAY_HEADER";
+    const MIXED_CASE: &str = "T14_GIT_REMOTE_LOWER_CASE_TOKEN";
+    codex_protocol::shell_environment::register_non_inheritable_env_vars([
+        TOKEN,
+        HEADER,
+        MIXED_CASE,
+    ]);
+
+    let parent = [
+        ("PATH", "/usr/bin"),
+        ("T14_git_remote_lower_case_token", "endpoint-secret"),
+        (TOKEN, "endpoint-secret"),
+        (HEADER, "gateway-secret"),
+    ]
+    .into_iter()
+    .map(|(name, value)| (OsString::from(name), OsString::from(value)));
+
+    let names: Vec<String> = child_env(parent, &BrokerMode::Product)
+        .into_iter()
+        .map(|(name, _)| name.to_string_lossy().into_owned())
+        .collect();
+
+    assert!(
+        names.iter().any(|name| name == "PATH"),
+        "git still needs the rest of the environment: {names:?}"
+    );
+    for secret in [TOKEN, HEADER, MIXED_CASE] {
+        assert!(
+            !names.iter().any(|name| name.eq_ignore_ascii_case(secret)),
+            "{secret} reached git: {names:?}"
+        );
+    }
+}
+
 #[test]
 fn credentials_in_output_are_redacted() {
     assert_eq!(

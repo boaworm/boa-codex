@@ -27,6 +27,34 @@ pub fn symlink_metadata_if_exists(path: &Path) -> io::Result<Option<std::fs::Met
     }
 }
 
+/// boa-codex: the mode of a file in the Codex home that holds a credential or what another
+/// session said: the owner reads and writes it, nobody else can read it.
+pub const OWNER_ONLY_FILE_MODE: u32 = 0o600;
+
+/// The mode of a folder that holds such files. Nothing below it is reachable by another user,
+/// whatever mode a file inside it was given.
+pub const OWNER_ONLY_DIR_MODE: u32 = 0o700;
+
+/// boa-codex: set `path` to an owner-only `mode` ([`OWNER_ONLY_FILE_MODE`] for a file,
+/// [`OWNER_ONLY_DIR_MODE`] for a directory).
+///
+/// Files that already exist are changed too: a home written by an older Codex keeps the 0644
+/// it was created with until something sets it here. On Windows there is no file mode to set,
+/// and the call does nothing.
+pub fn set_owner_only_mode(path: &Path, mode: u32) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, mode);
+        Ok(())
+    }
+}
+
 pub fn normalize_for_path_comparison(path: impl AsRef<Path>) -> std::io::Result<PathBuf> {
     let canonical = path.as_ref().canonicalize()?;
     Ok(normalize_for_wsl(canonical))

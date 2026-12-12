@@ -565,14 +565,50 @@ async fn write_shell_snapshot(
         fs::create_dir_all(&parent)
             .await
             .with_context(|| format!("Failed to create snapshot parent {parent_display}"))?;
+        // boa-codex: the snapshot replays the login shell of this session; the folder belongs
+        // to this user alone, so what the exports hold is not readable by the other accounts
+        // on the machine. Best effort: the snapshot itself is the point of this function.
+        let _ = codex_utils_path::set_owner_only_mode(
+            parent.as_path(),
+            codex_utils_path::OWNER_ONLY_DIR_MODE,
+        );
     }
 
     let snapshot_path = output_path.display();
-    fs::write(output_path, snapshot)
+    write_owner_only(output_path.as_path(), snapshot.as_bytes())
         .await
         .with_context(|| format!("Failed to write snapshot to {snapshot_path}"))?;
 
     Ok(credentials)
+}
+
+/// boa-codex: create `path` with mode 0600 and write `contents` into it. A snapshot is written
+/// with the exports of a login shell; it must never appear with the wider mode of the umask,
+/// not even for the moment between creating it and filling it.
+async fn write_owner_only(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    let path = path.to_path_buf();
+    let contents = contents.to_vec();
+    tokio::task::spawn_blocking(move || {
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).write(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+
+            options.mode(codex_utils_path::OWNER_ONLY_FILE_MODE);
+        }
+        let mut file = options.open(&path)?;
+        std::io::Write::write_all(&mut file, &contents)?;
+        #[cfg(not(unix))]
+        {
+            // Without a file mode the only way to keep the snapshot private is to set it after
+            // the fact, which is what the startup sweep of the Codex home does as well.
+            let _ = codex_utils_path::set_owner_only_mode(&path, codex_utils_path::OWNER_ONLY_FILE_MODE);
+        }
+        file.sync_all()
+    })
+    .await
+    .map_err(std::io::Error::other)?
 }
 
 async fn capture_snapshot(

@@ -290,6 +290,14 @@ impl LocalSecretsBackend {
         let dir = self.secrets_dir();
         fs::create_dir_all(&dir)
             .with_context(|| format!("failed to create secrets dir {}", dir.display()))?;
+        // boa-codex: this folder holds the encrypted credentials of Codex and of the MCP
+        // servers, and with file storage the gateway token in plain text.
+        if let Err(err) = codex_utils_path::set_owner_only_mode(
+            &dir,
+            codex_utils_path::OWNER_ONLY_DIR_MODE,
+        ) {
+            warn!("failed to make secrets dir {} owner-only: {err}", dir.display());
+        }
 
         let plaintext = serde_json::to_vec(file).context("failed to serialize secrets file")?;
         let ciphertext = encrypt_with_passphrase(&plaintext, passphrase)?;
@@ -384,9 +392,15 @@ fn write_file_atomically(path: &Path, contents: &[u8]) -> Result<()> {
     ));
 
     {
-        let mut tmp_file = fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
+        let mut options = fs::OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+
+            options.mode(codex_utils_path::OWNER_ONLY_FILE_MODE);
+        }
+        let mut tmp_file = options
             .open(&tmp_path)
             .with_context(|| {
                 format!(

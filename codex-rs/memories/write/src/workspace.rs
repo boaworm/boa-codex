@@ -32,7 +32,7 @@ pub async fn memory_workspace_diff(root: &Path) -> anyhow::Result<GitBaselineDif
 /// Writes `phase2_workspace_diff.md` with a bounded git-style diff from the current baseline.
 pub async fn write_workspace_diff(root: &Path, diff: &GitBaselineDiff) -> anyhow::Result<()> {
     let path = root.join(crate::workspace_diff::FILENAME);
-    tokio::fs::write(&path, render_workspace_diff_file(diff))
+    crate::write_owner_only(&path, &render_workspace_diff_file(diff))
         .await
         .with_context(|| format!("write memory workspace diff file {}", path.display()))
 }

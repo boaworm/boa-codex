@@ -1,4 +1,5 @@
 use super::*;
+use crate::memory_version::MemoryVersion;
 use pretty_assertions::assert_eq;
 
 fn abs(path: &str) -> AbsolutePathBuf {
@@ -1153,5 +1154,173 @@ fn secrets_behind_a_symlinked_codex_home_are_denied_at_both_locations() {
         confinement.apply(&profile, None),
         profile,
         "the confinement is stable with the extra denials"
+    );
+}
+
+/// boa-codex: the databases, the memories and the logs of the Codex home hold what the other
+/// sessions said; the folder that holds the snapshot of this session stays readable, because
+/// the sandboxed shell sources it.
+#[test]
+fn codex_home_databases_memories_and_logs_are_hidden() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let home = dir.path().canonicalize().expect("canonical");
+    let home = AbsolutePathBuf::from_absolute_path(home).expect("absolute path");
+    let root = abs("/work/project");
+    let confinement = CwdConfinement::new(vec![root.clone()], vec![home.clone()], false, false)
+        .expect("confined");
+
+    let profile = confinement.apply(&PermissionProfile::workspace_write(), None);
+    let at = |path: &str| access_in(&profile, &root, home.join(path).as_path());
+
+    for database in CODEX_HOME_DATABASES {
+        assert_eq!(at(database), (false, false), "{database}");
+        for suffix in DATABASE_SIDE_FILE_SUFFIXES {
+            let side_file = format!("{database}{suffix}");
+            assert_eq!(at(&side_file), (false, false), "{side_file}");
+        }
+    }
+    assert_eq!(at("log/logs_2.sqlite"), (false, false));
+    assert_eq!(at("log/codex-tui.log"), (false, false));
+    assert_eq!(at("secrets/gateway_oauth.json"), (false, false));
+    assert_eq!(at("memories/project/memory.md"), (false, false));
+    assert_eq!(at("memories_v2/project/memory.md"), (false, false));
+
+    // What a command needs from the Codex home stays readable.
+    assert_eq!(at("config.toml"), (true, false));
+    assert_eq!(at("skills/x/SKILL.md"), (true, false));
+    assert_eq!(at("shell_snapshots/thread.1234.sh"), (true, false));
+}
+
+/// boa-codex: `allow_outside_reads` says "stop asking for reads". It does not say "read the
+/// credentials and the other sessions": those stay denied with the flag on.
+#[test]
+fn secrets_stay_hidden_when_outside_reads_are_allowed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let home = dir.path().canonicalize().expect("canonical");
+    std::fs::create_dir_all(home.join("sessions")).expect("sessions");
+    std::fs::write(home.join("auth.json"), "{}").expect("auth");
+    let home = AbsolutePathBuf::from_absolute_path(home).expect("absolute path");
+    let root = abs("/work/project");
+    let confinement =
+        CwdConfinement::new(vec![root.clone()], vec![home.clone()], true, false).expect("confined");
+
+    let profile = confinement.apply(&PermissionProfile::workspace_write(), None);
+    let at = |path: &str| access_in(&profile, &root, home.join(path).as_path());
+
+    // The confinement is lifted: a file outside the launch directory reads without asking.
+    assert_eq!(
+        access_in(&profile, &root, abs("/etc/hosts").as_path()),
+        (true, false)
+    );
+    assert_eq!(at("config.toml"), (true, false));
+
+    assert_eq!(at("auth.json"), (false, false));
+    assert_eq!(at("sessions/2026/rollout.jsonl"), (false, false));
+    assert_eq!(at("state_5.sqlite"), (false, false));
+    assert_eq!(at("state_5.sqlite-wal"), (false, false));
+    assert_eq!(at("log/logs_2.sqlite"), (false, false));
+    assert_eq!(at("secrets/gateway_oauth.json"), (false, false));
+    assert_eq!(at("history.jsonl"), (false, false));
+
+    // Applying the confinement to its own result changes nothing.
+    assert_eq!(confinement.apply(&profile, None), profile);
+}
+
+/// boa-codex: the memory consolidation session runs with the memory folder of the Codex home
+/// as its workspace root, so the home's denials stop at that folder. Everything else in the
+/// home stays hidden from it, and the folder stays hidden from every other session (see
+/// `codex_home_databases_memories_and_logs_are_hidden`).
+#[test]
+fn the_session_that_owns_the_memory_folder_can_write_it() {
+    // The folders named here are the pipelines' roots, and they are on the secret list too.
+    assert_eq!(
+        MEMORY_FOLDERS.to_vec(),
+        vec![
+            MemoryVersion::V1.directory_name(),
+            MemoryVersion::V2.directory_name()
+        ]
+    );
+    for folder in MEMORY_FOLDERS {
+        assert!(
+            CODEX_HOME_SECRETS.contains(folder),
+            "{folder} is hidden from a session that does not own it"
+        );
+    }
+
+    for folder in ["memories", "memories_v2"] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path().canonicalize().expect("canonical");
+        std::fs::create_dir_all(home.join(folder)).expect("memory folder");
+        let home = AbsolutePathBuf::from_absolute_path(home).expect("absolute");
+        let memory_root = home.join(folder);
+        let confinement =
+            CwdConfinement::new(vec![memory_root.clone()], vec![home.clone()], false, false)
+                .expect("confined");
+
+        let profile = confinement.apply(&PermissionProfile::workspace_write(), None);
+        let at = |path: &str| access_in(&profile, &memory_root, memory_root.join(path).as_path());
+
+        assert_eq!(at("proj/MEMORY.md"), (true, true), "{folder}");
+        assert_eq!(
+            at("rollout_summaries/2026-12-11-thread.md"),
+            (true, true),
+            "{folder}"
+        );
+        // The rest of the home is still none of its business.
+        let outside = |path: &str| access_in(&profile, &memory_root, home.join(path).as_path());
+        assert_eq!(outside("auth.json"), (false, false), "{folder}");
+        assert_eq!(outside("state_5.sqlite"), (false, false), "{folder}");
+        assert_eq!(
+            outside("sessions/2026-12-11/rollout.jsonl"),
+            (false, false),
+            "{folder}"
+        );
+        assert_eq!(outside("log/codex-tui.log"), (false, false), "{folder}");
+        assert_eq!(
+            outside("secrets/gateway_oauth.json"),
+            (false, false),
+            "{folder}"
+        );
+
+        // Applying the confinement to its own result changes nothing.
+        assert_eq!(confinement.apply(&profile, None), profile, "{folder}");
+    }
+}
+
+/// boa-codex: a session launched anywhere else keeps the memory folder hidden. A writable root
+/// for that folder in the session's own profile changes nothing: the confinement drops grants
+/// outside the launch directories, and the denials of the home are added to every profile. The
+/// memory worker is started inside the folder, which the test above covers.
+#[test]
+fn the_memory_folder_stays_hidden_from_a_session_rooted_elsewhere() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let home = dir.path().canonicalize().expect("canonical");
+    std::fs::create_dir_all(home.join("memories")).expect("memory folder");
+    let home = AbsolutePathBuf::from_absolute_path(home).expect("absolute");
+    let memory_root = home.join("memories");
+    let project = abs("/work/project");
+    let confinement = CwdConfinement::new(vec![project.clone()], vec![home.clone()], false, false)
+        .expect("confined");
+    let profile = PermissionProfile::workspace_write_with(
+        std::slice::from_ref(&memory_root),
+        NetworkSandboxPolicy::Restricted,
+        /*exclude_tmpdir_env_var*/ true,
+        /*exclude_slash_tmp*/ true,
+    );
+
+    let confined = confinement.apply(&profile, Some(std::slice::from_ref(&memory_root)));
+    let at = |path: &str| access_in(&confined, &memory_root, memory_root.join(path).as_path());
+
+    assert_eq!(at("proj/MEMORY.md"), (false, false));
+    assert_eq!(at("raw_memories.md"), (false, false));
+    assert_eq!(
+        access_in(&confined, &memory_root, home.join("auth.json").as_path()),
+        (false, false)
+    );
+    // What the profile grants stands on its own: this one may write only the memory folder it
+    // was handed, so the launch directory reads and is not writable.
+    assert_eq!(
+        access_in(&confined, &project, project.join("a.rs").as_path()),
+        (true, false)
     );
 }

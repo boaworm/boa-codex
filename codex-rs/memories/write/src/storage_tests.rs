@@ -147,3 +147,70 @@ async fn sync_rollout_summaries_and_raw_memories_file_keeps_latest_memories_only
         "rollout_summary_file: {canonical_rollout_summary_file}"
     )));
 }
+
+/// boa-codex: the memory folder and the files Codex writes in it belong to this user alone
+/// from the moment they exist. An older Codex left both at the mode of the umask, and the
+/// sweep of the Codex home only repairs them at the next start.
+#[cfg(unix)]
+#[tokio::test]
+async fn memory_folders_and_files_are_owner_only_as_they_are_written() {
+    use std::os::unix::fs::PermissionsExt;
+
+    fn mode_of(path: &std::path::Path) -> u32 {
+        std::fs::metadata(path)
+            .unwrap_or_else(|err| panic!("metadata {}: {err}", path.display()))
+            .permissions()
+            .mode()
+            & 0o777
+    }
+
+    let dir = tempdir().expect("tempdir");
+    let root = dir.path().join("memories");
+    let memory = stage1_output_with_slug(fixed_thread_id(), Some("notes"));
+    let summary =
+        rollout_summaries_dir(&root).join(format!("{}.md", rollout_summary_file_stem(&memory)));
+
+    rebuild_raw_memories_file_from_memories(
+        &root,
+        &[memory.clone()],
+        DEFAULT_MEMORIES_MAX_RAW_MEMORIES_FOR_CONSOLIDATION,
+    )
+    .await
+    .expect("rebuild raw memories");
+    sync_rollout_summaries_from_memories(
+        &root,
+        &[memory],
+        DEFAULT_MEMORIES_MAX_RAW_MEMORIES_FOR_CONSOLIDATION,
+    )
+    .await
+    .expect("sync rollout summaries");
+
+    assert_eq!(mode_of(&root), 0o700, "the memory folder");
+    assert_eq!(
+        mode_of(&rollout_summaries_dir(&root)),
+        0o700,
+        "the rollout summaries folder"
+    );
+    assert_eq!(mode_of(&raw_memories_file(&root)), 0o600);
+    assert_eq!(mode_of(&summary), 0o600);
+
+    // A home left behind by an older Codex is narrowed by the next write, not only by the
+    // next start.
+    let memory = stage1_output_with_slug(fixed_thread_id(), Some("notes"));
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).expect("widen root");
+    std::fs::set_permissions(
+        &raw_memories_file(&root),
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .expect("widen raw memories");
+    rebuild_raw_memories_file_from_memories(
+        &root,
+        &[memory],
+        DEFAULT_MEMORIES_MAX_RAW_MEMORIES_FOR_CONSOLIDATION,
+    )
+    .await
+    .expect("rebuild raw memories again");
+
+    assert_eq!(mode_of(&root), 0o700);
+    assert_eq!(mode_of(&raw_memories_file(&root)), 0o600);
+}

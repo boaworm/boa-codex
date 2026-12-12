@@ -657,6 +657,12 @@ pub(super) async fn run_main_inner(
     let (tui_file_layer, _tui_file_log_guard) = if config_toml_log_dir_configured {
         let log_dir = config.log_dir.clone();
         std::fs::create_dir_all(&log_dir)?;
+        // boa-codex: the log repeats what the model was shown; keep the folder itself to the
+        // owner as well, so what is written into it later cannot be read by another account.
+        let _ = codex_utils_path::set_owner_only_mode(
+            &log_dir,
+            codex_utils_path::OWNER_ONLY_DIR_MODE,
+        );
         let mut log_file_opts = OpenOptions::new();
         log_file_opts.create(true).append(true);
 

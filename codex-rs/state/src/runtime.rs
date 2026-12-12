@@ -138,6 +138,13 @@ impl StateRuntime {
         telemetry_override: Option<&dyn DbTelemetry>,
     ) -> anyhow::Result<Arc<Self>> {
         tokio::fs::create_dir_all(sqlite.home()).await?;
+        // boa-codex: whatever appears in this folder belongs to this user alone: the databases
+        // of every session, the rollouts, the credentials. With the folder owner-only, a file
+        // that some tool later creates here with the umask's mode is still out of reach.
+        let _ = codex_utils_path::set_owner_only_mode(
+            sqlite.home(),
+            codex_utils_path::OWNER_ONLY_DIR_MODE,
+        );
         let state_migrator = runtime_state_migrator();
         let logs_migrator = runtime_logs_migrator();
         let goals_migrator = runtime_goals_migrator();
@@ -275,6 +282,11 @@ impl StateRuntime {
             };
         let thread_updated_at_millis = thread_updated_at_millis.unwrap_or(0);
         let thread_recency_at_millis = thread_recency_at_millis.unwrap_or(0);
+        // boa-codex: the migrations write the write-ahead logs and their side files after the
+        // pools open, so those files carry the umask's mode until they are set here.
+        for database in sqlite.runtime_db_paths() {
+            crate::sqlite::restrict_database_to_owner(&database.path);
+        }
         let runtime = Arc::new(Self {
             reclamation: reclamation::SqliteReclamationWorker::spawn(sqlite.clone()),
             thread_goals: GoalStore::new(Arc::clone(&goals_pool)),

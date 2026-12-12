@@ -190,6 +190,13 @@ pub(super) trait AuthStorageBackend: Debug + Send + Sync {
         let guard = auth_storage_commit_guard()?;
         let file = if let Some(home) = self.persistent_home() {
             std::fs::create_dir_all(home)?;
+            // boa-codex: `auth.json` lives here; the folder is the first thing that keeps it
+            // from the rest of the machine, and it stays private even if a file in it is
+            // created later with a wider mode.
+            let _ = codex_utils_path::set_owner_only_mode(
+                home,
+                codex_utils_path::OWNER_ONLY_DIR_MODE,
+            );
             let file = OpenOptions::new()
                 .read(true)
                 .write(true)

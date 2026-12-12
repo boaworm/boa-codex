@@ -520,6 +520,9 @@ impl SqliteConfig {
                 .map_err(anyhow::Error::from)
         };
         let pool = retry_on_busy(connect).await?;
+        // boa-codex: a database holds what the other sessions said, so it is readable by the
+        // owner alone from the moment Codex opens it.
+        restrict_database_to_owner(path);
         let validation_result = self
             .quick_check_manager
             .quick_check_once(
@@ -549,7 +552,10 @@ impl SqliteConfig {
                     );
                 }
 
-                return retry_on_busy(connect).await;
+                let rebuilt = retry_on_busy(connect).await?;
+                // The rebuild writes new files, which start out with the umask's mode.
+                restrict_database_to_owner(path);
+                return Ok(rebuilt);
             }
         }
 
@@ -624,6 +630,30 @@ async fn probe_nfs(home: &Path, probe: &OnceCell<bool>) -> anyhow::Result<bool> 
         })
         .await
         .copied()
+}
+
+/// boa-codex: make a Codex database and what SQLite keeps next to it readable by the owner
+/// alone, together with the folder that holds them. The state store knows the cwd, the title,
+/// the branch and the first message of every session on this machine.
+///
+/// Best effort on purpose: a file that cannot be changed does not stop Codex from opening it,
+/// because the mode is there for the other accounts on the host. Confined commands are kept
+/// out by the confinement, which denies these names whether or not the mode was ever set.
+pub(crate) fn restrict_database_to_owner(path: &Path) {
+    let side_file = |suffix: &str| -> PathBuf {
+        let mut name = path.as_os_str().to_os_string();
+        name.push(suffix);
+        PathBuf::from(name)
+    };
+
+    let _ = codex_utils_path::set_owner_only_mode(path, codex_utils_path::OWNER_ONLY_FILE_MODE);
+    for suffix in codex_protocol::cwd_confinement::DATABASE_SIDE_FILE_SUFFIXES {
+        let path = side_file(suffix);
+        let _ = codex_utils_path::set_owner_only_mode(&path, codex_utils_path::OWNER_ONLY_FILE_MODE);
+    }
+    if let Some(parent) = path.parent() {
+        let _ = codex_utils_path::set_owner_only_mode(parent, codex_utils_path::OWNER_ONLY_DIR_MODE);
+    }
 }
 
 #[cfg(test)]

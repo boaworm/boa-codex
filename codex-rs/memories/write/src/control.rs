@@ -29,6 +29,8 @@ pub(crate) async fn clear_memory_root_contents(memory_root: &Path) -> std::io::R
     }
 
     tokio::fs::create_dir_all(memory_root).await?;
+    // boa-codex: the emptied root stays as private as it was before the clear.
+    crate::restrict_folder_to_owner(memory_root).await;
 
     let mut entries = tokio::fs::read_dir(memory_root).await?;
     while let Some(entry) = entries.next_entry().await? {

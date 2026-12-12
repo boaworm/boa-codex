@@ -775,15 +775,29 @@ pub fn register_providers(
             .is_some_and(|provider| provider.base_url.is_some())
     });
     let default_id = default_id.cloned();
+    // The variables that hold a token for one of these endpoints: `env_key`, and the variables
+    // named by `env_http_headers`. The names come from the user's configuration, so they need
+    // not be credential-shaped to escape the default environment excludes.
+    let token_vars = providers
+        .values()
+        .filter_map(|provider| provider.env_key.clone())
+        .chain(
+            providers
+                .values()
+                .filter_map(|provider| provider.env_http_headers.as_ref())
+                .flat_map(|headers| headers.values().cloned()),
+        )
+        .collect::<Vec<_>>();
     let mut registry = REGISTRY
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     registry.default_id = default_id;
-    registry.token_vars.extend(
-        providers
-            .values()
-            .filter_map(|provider| provider.env_key.clone()),
-    );
+    registry.token_vars.extend(token_vars.iter().cloned());
+    drop(registry);
+    // Shared with the environment builder, so every path that creates a child process drops
+    // these names, not only the shell tool. See
+    // [`codex_protocol::shell_environment::register_non_inheritable_env_vars`].
+    codex_protocol::shell_environment::register_non_inheritable_env_vars(token_vars.iter());
 }
 
 /// The provider used when nothing selects one (see [`endpoint_ids`]).

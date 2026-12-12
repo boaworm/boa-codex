@@ -12,6 +12,7 @@ codex-history = { workspace = true }
 codex-protocol = { workspace = true }
 codex-utils-absolute-path = { workspace = true }
 codex-utils-model-facing-id = { workspace = true }
+codex-utils-path = { workspace = true }
 file-id = { workspace = true }
 libsqlite3-sys = { workspace = true }
 log = { workspace = true }

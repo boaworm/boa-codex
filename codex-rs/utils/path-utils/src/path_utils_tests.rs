@@ -28,6 +28,54 @@ fn symlink_metadata_if_exists_preserves_io_errors() {
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
 }
 
+/// A file left behind by an older Codex keeps the wider mode it was created with until
+/// something narrows it, so the mode of a credential cannot be read off the umask.
+#[cfg(unix)]
+#[test]
+fn set_owner_only_mode_narrows_an_existing_file() -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::OWNER_ONLY_FILE_MODE;
+    use super::set_owner_only_mode;
+
+    let directory = tempfile::tempdir()?;
+    let file = directory.path().join("auth.json");
+    std::fs::write(&file, "{}")?;
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644))?;
+    assert_eq!(
+        std::fs::metadata(&file)?.permissions().mode() & 0o777,
+        0o644,
+        "the umask must not be what protects the file"
+    );
+
+    set_owner_only_mode(&file, OWNER_ONLY_FILE_MODE)?;
+
+    assert_eq!(
+        std::fs::metadata(&file)?.permissions().mode() & 0o777,
+        OWNER_ONLY_FILE_MODE
+    );
+    // A second call on a file that is already private changes nothing and does not fail.
+    set_owner_only_mode(&file, OWNER_ONLY_FILE_MODE)?;
+    assert_eq!(
+        std::fs::metadata(&file)?.permissions().mode() & 0o777,
+        OWNER_ONLY_FILE_MODE
+    );
+    Ok(())
+}
+
+/// A missing path is an error for the caller to decide about: nothing is created here, so a
+/// sweep of the Codex home can skip the files that do not exist yet.
+#[cfg(unix)]
+#[test]
+fn set_owner_only_mode_reports_a_missing_path() {
+    use super::OWNER_ONLY_DIR_MODE;
+    use super::set_owner_only_mode;
+
+    let error = set_owner_only_mode(Path::new("/nonexistent/codex-home"), OWNER_ONLY_DIR_MODE)
+        .expect_err("a missing path is not made private by magic");
+    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+}
+
 #[test]
 fn replace_path_and_deduplicate_preserves_other_paths_and_order() {
     let old_path = Path::new("old");

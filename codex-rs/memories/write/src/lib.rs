@@ -141,6 +141,41 @@ pub async fn ensure_layout(root: &Path) -> std::io::Result<()> {
         ));
     }
 
+    // boa-codex: a memory holds what another session learned about this machine, so the
+    // folder is private from the moment it exists - not only from the next startup, when the
+    // sweep of the Codex home narrows it. The Phase 2 agent writes memories itself with the
+    // umask's mode, and it runs as this user, so an owner-only folder costs it nothing while
+    // the rest of the machine cannot reach what is written inside.
+    restrict_folder_to_owner(root).await;
     workspace::remove_memory_symlinks(root).await?;
-    tokio::fs::create_dir_all(rollout_summaries_dir(root)).await
+    let summaries = rollout_summaries_dir(root);
+    tokio::fs::create_dir_all(&summaries).await?;
+    restrict_folder_to_owner(&summaries).await;
+    Ok(())
+}
+
+/// boa-codex: make a memory folder readable by its owner only. Best effort: a filesystem
+/// without modes must not stop Codex from using its memories.
+pub(crate) async fn restrict_folder_to_owner(path: &Path) {
+    let _ = codex_utils_path::set_owner_only_mode(path, codex_utils_path::OWNER_ONLY_DIR_MODE);
+}
+
+/// boa-codex: write `contents` to `path` as a file of mode 0600.
+///
+/// The mode is given when the file is created, so a memory never appears with the wider mode
+/// of the umask, not even for the moment between creating it and filling it; a file an older
+/// Codex left at 0644 is narrowed by the same call.
+pub(crate) async fn write_owner_only(path: &Path, contents: &str) -> std::io::Result<()> {
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        options.mode(codex_utils_path::OWNER_ONLY_FILE_MODE);
+    }
+    let mut file = options.open(path).await?;
+    tokio::io::AsyncWriteExt::write_all(&mut file, contents.as_bytes()).await?;
+    tokio::io::AsyncWriteExt::flush(&mut file).await?;
+    // Without a create-time mode, and for a file that already existed with a wider one.
+    let _ = codex_utils_path::set_owner_only_mode(path, codex_utils_path::OWNER_ONLY_FILE_MODE);
+    Ok(())
 }

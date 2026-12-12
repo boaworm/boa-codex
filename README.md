@@ -52,14 +52,32 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
   runtime, installed software (on macOS also `/Library/Developer`, `/opt/homebrew`,
   `/usr/local`), `~/.codex`, `~/.rustup`, `~/.cargo` and git's own configuration
   (below). Hidden inside those: cargo's
-  `credentials` files, and in `~/.codex` the files `auth.json`, `.env`,
-  `.credentials.json`, `history.jsonl` and the saved sessions. Tokens written into
+  `credentials` files, and in `~/.codex`: `auth.json`, `.env`, `.credentials.json`,
+  `history.jsonl`, the saved sessions, the folders `memories`, `memories_v2`, `log` and
+  `secrets`, and every Codex database (`state_5.sqlite`, `thread_history_1.sqlite`,
+  `logs_2.sqlite`, `memories_1.sqlite`, `memories_v2_1.sqlite`, `queue_1.sqlite`,
+  `goals_1.sqlite`) with its `-wal`, `-shm` and `-journal` side files. Tokens written into
   `~/.cargo/config.toml` or `~/.codex/config.toml` are **not** hidden; cargo and Codex
   need those files. Writing to any of these asks.
-  The secret paths of the Codex home (`auth.json`, `.env`, `.credentials.json`,
-  `history.jsonl`, `sessions` and `archived_sessions`) are denied whether or not they
+  The secret paths of the Codex home are denied whether or not they
   exist yet, so a session's permissions do not change when its first turn writes
-  `history.jsonl` or the `sessions` folder.
+  `history.jsonl` or the `sessions` folder. Two things are excepted:
+  * `shell_snapshots` is not hidden at all: the sandboxed shell reads its own session's
+    snapshot there before it runs your command, so the folder stays readable; what used to
+    make it a secret is kept out of the file (only exports that the environment rules below
+    admit are written into it), and the files and the folder are readable by you only —
+    created that way, and repaired at startup.
+  * `memories` and `memories_v2` stay hidden from every session except the one Codex itself
+    starts inside them: the memory consolidation agent runs with the memory folder as its
+    workspace root, and it is the only thing that writes those notes. Start Codex in the
+    memory folder yourself and you get the same access, as you do anywhere else.
+  At startup Codex makes `~/.codex` and those secret paths readable by you only (folders
+  `0700`, files `0600`), which also repairs what an older version left `0644`. The sweep
+  covers the secret folders and what is directly inside them, so the rollouts under
+  `sessions/<date>/` are included; a symbolic link there is left alone, because its target
+  is not Codex's file to change. The memory folders and the notes and summaries Codex
+  writes in them are created owner-only in the first place, so a first session does not
+  leave them open until the next start.
   Started in its own home directory, that directory is the launch directory: under a
   full-access profile it is writable, those paths excepted, so `config.toml` there is
   writable by confined commands; that is accepted behaviour.
@@ -96,7 +114,10 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
   and outside access just fails. `--enable allow_outside_reads` (stop asking for
   reads) and `--enable allow_outside_writes` (reads and writes; upstream sandbox
   and approval behaviour) are off by default; a project's `.codex/config.toml`
-  cannot set them. MCP servers, hooks and your own `!` commands are not confined.
+  cannot set them. `allow_outside_reads` lifts the confinement but **not** the hidden
+  paths above: with it on, a command can read your whole home except the credentials and
+  the other sessions in `~/.codex` and cargo's `credentials` files, which stay denied.
+  MCP servers, hooks and your own `!` commands are not confined.
   The app-server `command/exec` request refuses a working directory outside the launch
   directory with an error instead of starting a command that could not read it, unless
   the directory was added with `--add-dir` or `allow_outside_reads` is enabled.
@@ -321,9 +342,18 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
 - **No telemetry:** the Statsig metrics exporter, analytics event upload, Sentry
   feedback upload and the `/feedback` command are removed.
 - **Credentials stay with Codex.** Model-driven commands do not inherit environment
-  variables that look like credentials (`*KEY*`, `*SECRET*`, `*TOKEN*`), and never the
-  `env_key` variable of an endpoint. Set `shell_environment_policy.ignore_default_excludes
-  = true` in `~/.codex/config.toml` to hand them over anyway. An endpoint with a token
+  variables that look like credentials (`*KEY*`, `*SECRET*`, `*TOKEN*`, `*PASSWORD*`,
+  `*PASSWD*`, `*PASSPHRASE*`, `*_PWD` (not `PWD`/`OLDPWD`), `*_PAT`, `*CREDENTIAL*`,
+  `*AUTH*` except `SSH_AUTH_SOCK`), nor any variable whose value is a URL with a user and
+  password in it (`DATABASE_URL=postgres://user:secret@host/db`). Never the `env_key`
+  variable of an endpoint, nor the variables named in its `env_http_headers`, on any path
+  that starts a process (shell, shell snapshot, hooks, `git_remote`, `process/spawn`,
+  exec-server). Set `shell_environment_policy.ignore_default_excludes
+  = true` in `~/.codex/config.toml` to hand the variables matched by name or by value over
+  anyway; the variables that hold an endpoint's token stay with Codex either way. The same
+  rules decide which exports of your login shell reach the shell snapshot, so a credential
+  your shell exports stops there too — including a name the credential broker is configured
+  to protect, which has to be admitted with that flag to be exported again. An endpoint with a token
   must be `https://`, or on this machine or the local network (loopback, private
   addresses, single-label names, `.local`, `.lan`, `.internal`, `.home.arpa`); Codex
   refuses to send a token over plain http to anything else. Session files are created
@@ -514,7 +544,7 @@ Top-level keys such as `local_endpoints` must come before the first `[...]` line
 | `<id>` in `[model_providers.<id>]` | Provider id (used by `--local-provider`, `oss_provider` and `local_endpoints`) |
 | `name` | Label shown in the picker (required) |
 | `base_url` | OpenAI-compatible base URL, including `/v1` (required: there is no default server) |
-| `env_key` | Optional: name of an environment variable holding a bearer token. Commands run by the model do not get this variable. |
+| `env_key` | Optional: name of an environment variable holding a bearer token. Commands run by the model do not get this variable, nor any variable named in `env_http_headers`. |
 | `allow_plain_http` | Optional: accept plain `http://` to a *local network name* (`spark`, `gpu.local`) that carries a credential. Off by default, and never honoured for a public address. |
 | `proxy` | Optional: `true` always uses a proxy from `HTTPS_PROXY`/`ALL_PROXY`, `false` never does. Unset connects directly to an endpoint on this machine or a private address and follows the environment proxy elsewhere. |
 
@@ -524,8 +554,8 @@ endpoint can also be selected by `oss_provider` / `--local-provider`, or by `mod
 which is a choice too: that block gets the token on every request anyway. With none of them
 nothing is contacted and Codex stops and prints the list to add, so a block left from using
 someone else's service (Azure, OpenRouter, a colleague's box) is never dialed with its token.
-`local_endpoints` and `oss_provider` are on the project denylist along with the provider blocks
-themselves: a repository's `.codex/config.toml` cannot choose which endpoint your token goes to.
+A repository's `.codex/config.toml` cannot set `local_endpoints`, `oss_provider` or the provider
+blocks themselves, so it cannot choose which endpoint your token goes to.
 The server must implement the **Responses API** (`POST /v1/responses`); vLLM does.
 
 `codex --local-provider <id>` also skips the picker. `codex exec` (non-interactive)

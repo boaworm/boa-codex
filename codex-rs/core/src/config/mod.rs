@@ -1844,6 +1844,17 @@ impl Config {
             &self.permissions.shell_environment_policy,
             std::env::vars(),
         ));
+        // boa-codex: the last housekeeping before the first command of the session runs: the
+        // Codex home and its secrets become readable by the owner alone, so that what the
+        // confinement cannot reach (an MCP server, a hook, another account on this machine)
+        // cannot read them either. Done here rather than at config load, because a load that
+        // fails must not touch the home.
+        if let Err(err) = crate::private_home::restrict_codex_home_to_owner(&self.codex_home) {
+            tracing::warn!(
+                "cannot make the Codex home {} readable by its owner only: {err}",
+                self.codex_home.display()
+            );
+        }
         let mut roots = vec![self.cwd.clone()];
         roots.extend(self.permissions.workspace_roots().iter().cloned());
         // Codex home is readable without asking; writing to it is not. So is the

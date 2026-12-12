@@ -1122,7 +1122,11 @@ pub(crate) fn child_env(
     let mut env: Vec<(OsString, OsString)> = parent
         .filter(|(name, _)| {
             let name = name.to_string_lossy().to_ascii_uppercase();
-            !name.starts_with("GIT_") && name != "LC_ALL"
+            // The token Codex talks to its own endpoint with is not git's business, and this
+            // git runs outside the sandbox.
+            !name.starts_with("GIT_")
+                && name != "LC_ALL"
+                && !codex_protocol::shell_environment::is_non_inheritable_env_var(&name)
         })
         .collect();
     for (name, value) in [

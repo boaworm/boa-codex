@@ -34,13 +34,7 @@ pub fn create_env(
     thread_id: Option<ThreadId>,
 ) -> HashMap<String, String> {
     let thread_id = thread_id.map(|thread_id| thread_id.to_string());
-    let mut env = shell_environment::create_env(policy, thread_id.as_deref());
-    // boa-codex: the bearer token of a model endpoint is for Codex, never for the commands
-    // the model runs, whatever the variable is called and whatever the policy says.
-    for env_key in codex_model_provider_info::endpoint_token_vars() {
-        env.remove(&env_key);
-    }
-    env
+    shell_environment::create_env(policy, thread_id.as_deref())
 }
 
 /// The AWS account a command that names no `--profile` works in: the profile in the

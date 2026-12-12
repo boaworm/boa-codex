@@ -29,6 +29,7 @@ pub async fn resolve_installation_id(codex_home: &AbsolutePathBuf) -> Result<Str
                 Err(_) => String::new(),
             })
         }
+
     })
     .await?
 }

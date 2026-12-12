@@ -164,3 +164,118 @@ fn command_scrubber_removes_names_from_real_child_environment() {
 fn environment_command() -> Command {
     Command::new("env")
 }
+
+/// The names a credential can hide behind, and the value that hides by itself.
+#[test]
+fn default_exclude_hides_credentials_by_name_and_by_value() {
+    let vars = [
+        ("PGPASSWORD".to_string(), "postgres-password".to_string()),
+        ("MYSQL_PWD".to_string(), "mysql-password".to_string()),
+        ("LDAP_PASSWD".to_string(), "ldap-password".to_string()),
+        ("SSH_PASSPHRASE".to_string(), "key-passphrase".to_string()),
+        ("AZURE_DEVOPS_EXT_PAT".to_string(), "devops-pat".to_string()),
+        ("GH_PAT_READ".to_string(), "read-only-pat".to_string()),
+        ("GOOGLE_CREDENTIALS".to_string(), "service-account.json".to_string()),
+        ("CREDENTIALS".to_string(), "plain-name".to_string()),
+        ("DOCKER_AUTH_CONFIG".to_string(), "base64-docker-login".to_string()),
+        ("GH200_AUTH".to_string(), "endpoint-token".to_string()),
+        (
+            "DATABASE_URL".to_string(),
+            "postgres://alice:s3cret@db.internal/app".to_string(),
+        ),
+        (
+            "APP_URI".to_string(),
+            "https://bob:t0ken@api.internal/v1?x=1".to_string(),
+        ),
+        // Not credentials, and needed to build or run anything.
+        ("PWD".to_string(), "/home/dev/project".to_string()),
+        ("OLDPWD".to_string(), "/home/dev".to_string()),
+        ("PATH".to_string(), "/usr/bin".to_string()),
+        ("PATTERN".to_string(), "kept".to_string()),
+        (
+            "PATH_PREFIX".to_string(),
+            "/usr/local".to_string(),
+        ),
+        (
+            "REGISTRY_URL".to_string(),
+            "https://registry.internal/v2".to_string(),
+        ),
+        ("EMAIL".to_string(), "dev@example.com".to_string()),
+        ("SSH_AUTH_SOCK".to_string(), "/run/user/1000/vscode-ssh-auth-sock".to_string()),
+    ];
+    let policy = ShellEnvironmentPolicy {
+        inherit: ShellEnvironmentPolicyInherit::All,
+        ..Default::default()
+    };
+
+    let env = populate_env(vars, &policy, /*thread_id*/ None);
+
+    let kept: Vec<&str> = env.keys().map(String::as_str).collect();
+    let mut expected = vec![
+        "PWD",
+        "OLDPWD",
+        "PATH",
+        "PATTERN",
+        "PATH_PREFIX",
+        "REGISTRY_URL",
+        "EMAIL",
+        "SSH_AUTH_SOCK",
+    ];
+    expected.sort();
+    let mut kept_sorted = kept.clone();
+    kept_sorted.sort();
+    assert_eq!(kept_sorted, expected, "kept: {kept:?}");
+}
+
+/// A user who asks for the whole environment gets the names back, but still not the names
+/// that hold a token of Codex's own endpoint, which no policy restores.
+#[test]
+fn registered_token_variables_survive_no_policy_and_no_override() {
+    const ENDPOINT_TOKEN: &str = "T14_REGISTERED_ENDPOINT_TOKEN";
+    const ENDPOINT_HEADER: &str = "T14_REGISTERED_GATEWAY_HEADER";
+    register_non_inheritable_env_vars([ENDPOINT_TOKEN, ENDPOINT_HEADER]);
+    assert!(is_non_inheritable_env_var(ENDPOINT_TOKEN));
+    assert!(is_non_inheritable_env_var(&ENDPOINT_TOKEN.to_lowercase()));
+
+    let vars = [
+        ("SAFE".to_string(), "inherited".to_string()),
+        (ENDPOINT_TOKEN.to_string(), "secret-token".to_string()),
+        (ENDPOINT_HEADER.to_string(), "gateway-token".to_string()),
+    ];
+    let policy = ShellEnvironmentPolicy {
+        inherit: ShellEnvironmentPolicyInherit::All,
+        ignore_default_excludes: true,
+        r#set: HashMap::from([(
+            ENDPOINT_TOKEN.to_string(),
+            "configured-token".to_string(),
+        )]),
+        ..Default::default()
+    };
+
+    assert_eq!(
+        populate_env(vars, &policy, /*thread_id*/ None),
+        HashMap::from([("SAFE".to_string(), "inherited".to_string())])
+    );
+}
+
+/// The value rule looks at the authority only: a `@` in a path or a query is not a user.
+#[test]
+fn only_a_url_with_userinfo_is_read_as_a_credential() {
+    for (value, hidden) in [
+        ("postgres://alice:s3cret@db.internal/app", true),
+        ("postgres://alice@db.internal/app", true),
+        ("https://user:pass@host", true),
+        ("https://host/@alice", false),
+        ("https://host/app?redirect=https://bob:pw@evil", false),
+        ("https://host/a@b", false),
+        ("alice:s3cret@db.internal", false),
+        ("file:///home/dev/.ssh/id_ed25519", false),
+        ("", false),
+    ] {
+        assert_eq!(
+            value_is_url_with_userinfo(value),
+            hidden,
+            "value: {value:?}"
+        );
+    }
+}

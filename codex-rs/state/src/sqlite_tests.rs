@@ -588,9 +588,12 @@ async fn required_nfs_migration_preserves_runtime_data_and_backups_after_restart
             .iter()
             .any(|(backup, _)| backup.file_name() == db.path.file_name())
         {
+            // The migration kept the file that was there (its contents are compared below).
+            // Codex narrows the mode of every database it opens, so the 0644 written above is
+            // not what the reopened file ends up with.
             assert_eq!(
                 std::fs::metadata(&db.path)?.permissions().mode() & 0o777,
-                0o644
+                codex_utils_path::OWNER_ONLY_FILE_MODE
             );
         }
     }
@@ -666,5 +669,116 @@ async fn required_nfs_migration_refuses_active_wal_and_retries_after_close() -> 
         .await?;
     assert_eq!(journal, "wal");
     legacy.close().await;
+    Ok(())
+}
+
+/// The confinement hides the Codex databases from a confined command by file name, in
+/// `protocol/src/cwd_confinement.rs`. A database renamed or added here without changing that
+/// list would be readable again by every command the model runs, so the two lists must say the
+/// same thing.
+#[test]
+fn runtime_db_names_are_denied_to_confined_commands() {
+    use std::collections::BTreeSet;
+
+    use codex_protocol::cwd_confinement::CODEX_HOME_DATABASES;
+
+    use super::RUNTIME_DBS;
+
+    let runtime = RUNTIME_DBS
+        .iter()
+        .map(|spec| spec.filename)
+        .collect::<BTreeSet<_>>();
+    let denied = CODEX_HOME_DATABASES.iter().copied().collect::<BTreeSet<_>>();
+    assert_eq!(
+        runtime, denied,
+        "the databases Codex keeps must be the databases the confinement denies"
+    );
+}
+
+/// The files SQLite keeps next to a database: the write-ahead log, its index, and the rollback
+/// journal. They hold the same rows as the database.
+#[cfg(unix)]
+fn side_files_of(path: &std::path::Path) -> Vec<std::path::PathBuf> {
+    codex_protocol::cwd_confinement::DATABASE_SIDE_FILE_SUFFIXES
+        .iter()
+        .map(|suffix| {
+            let mut name = path.as_os_str().to_os_string();
+            name.push(suffix);
+            std::path::PathBuf::from(name)
+        })
+        .collect()
+}
+
+/// A home written by an older Codex: the database and the files SQLite keeps next to it are
+/// readable by everyone on the machine. All of them hold the same rows.
+#[cfg(unix)]
+#[test]
+fn restricting_a_database_covers_its_side_files_and_folder() -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::restrict_database_to_owner;
+
+    let mode = |path: &std::path::Path| -> anyhow::Result<u32> {
+        Ok(std::fs::metadata(path)?.permissions().mode() & 0o777)
+    };
+
+    let home = tempfile::TempDir::new()?;
+    std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o755))?;
+    let path = home.path().join("state_5.sqlite");
+    let mut files = vec![path.clone()];
+    files.extend(side_files_of(&path));
+    for file in &files {
+        std::fs::write(file, "rows")?;
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o644))?;
+    }
+
+    restrict_database_to_owner(&path);
+
+    for file in &files {
+        assert_eq!(
+            mode(file)?,
+            codex_utils_path::OWNER_ONLY_FILE_MODE,
+            "{} holds the same rows as the database",
+            file.display()
+        );
+    }
+    assert_eq!(
+        mode(home.path())?,
+        codex_utils_path::OWNER_ONLY_DIR_MODE,
+        "the folder is what closes the door"
+    );
+    Ok(())
+}
+
+/// The narrowing is not only for files that already exist: a database Codex creates itself is
+/// private from the first open.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_opened_database_is_readable_by_the_owner_only() -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = tempfile::TempDir::new()?;
+    let sqlite = SqliteConfig::new_for_testing(home.path().abs());
+    let path = sqlite.state_db_path();
+
+    let pool = sqlite.open_read_write_pool(&path).await?;
+
+    // Checked while the pool is open: SQLite writes its write-ahead log and removes it again
+    // when the last connection closes.
+    assert_eq!(
+        std::fs::metadata(&path)?.permissions().mode() & 0o777,
+        codex_utils_path::OWNER_ONLY_FILE_MODE
+    );
+    for side in side_files_of(&path) {
+        if let Ok(metadata) = std::fs::metadata(&side) {
+            assert_eq!(
+                metadata.permissions().mode() & 0o777,
+                codex_utils_path::OWNER_ONLY_FILE_MODE,
+                "{} holds the same rows as the database",
+                side.display()
+            );
+        }
+    }
+    pool.close().await;
     Ok(())
 }
