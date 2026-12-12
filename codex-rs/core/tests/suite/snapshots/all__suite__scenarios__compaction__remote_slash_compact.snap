@@ -15,7 +15,7 @@ Settings:
   stream: true
   text: {"verbosity":"low"}
   tool_choice: "auto"
--- request 1 (turn; Before /compact) --
+-- request 1 (request; Before /compact) --
 00:additional_tools/developer (3; hash=cb1a53e1a38e3536):
         - namespace/functions; hash=1c982c6eac19c218
           - custom/exec
@@ -85,7 +85,7 @@ Settings:
 06:message/user:
     Plan the release.
 07:configuration_update:reasoning={"effort":"low"}
--- request 2 (compaction; Remote /compact request) --
+-- request 2 (request; Remote /compact request) --
 08:message/assistant:
     The release plan has three steps.
 09:function_call/check_release:{}
@@ -95,7 +95,7 @@ Settings:
 
 ## Window 2 (after request 2: input diverged at item 07)
 Settings: same as window 1
--- request 3 (compaction; Repeated /compact after resume) --
+-- request 3 (request; Repeated /compact after resume) --
 00:additional_tools/developer (3; hash=cb1a53e1a38e3536):
         - namespace/functions; hash=1c982c6eac19c218
           - custom/exec
@@ -172,7 +172,7 @@ Settings: same as window 1
 
 ## Window 3 (after request 3: input diverged at item 02)
 Settings: same as window 1
--- request 4 (turn; First turn after /compact) --
+-- request 4 (request; First turn after /compact) --
 00:additional_tools/developer (3; hash=cb1a53e1a38e3536):
         - namespace/functions; hash=1c982c6eac19c218
           - custom/exec
@@ -271,7 +271,7 @@ Settings: same as window 1
     </environment_context>
 13:message/user:
     Continue with the first step.
--- request 5 (compaction; Compaction after mail was sampled) --
+-- request 5 (request; Compaction after mail was sampled) --
 14:message/assistant:
     Start by validating the release candidate.
 15:compaction_trigger

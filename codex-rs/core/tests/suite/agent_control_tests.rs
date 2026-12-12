@@ -951,9 +951,13 @@ async fn hosted_child_reports_terminal_turn_outcomes() -> anyhow::Result<()> {
     thread.shutdown_and_wait().await?;
     let requests = responses::received_responses_requests(&server).await;
     assert_eq!(requests.len(), 3);
-    assert_eq!(
-        requests[2].body_json()["client_metadata"]["turn_id"],
-        report.turn_id
+    assert!(
+        requests[2]
+            .item_turn_ids()
+            .iter()
+            .any(|turn_id| *turn_id == report.turn_id),
+        "the turn that drains the report marks its own items: {:?}",
+        requests[2].item_turn_ids()
     );
     let messages = requests[2].inputs_of_type("agent_message");
     assert_eq!(messages.len(), 1);
@@ -1247,8 +1251,9 @@ async fn agent_mail_wakes_completed_root_when_enabled(
         2
     );
     assert_ne!(
-        requests[0].body_json()["client_metadata"]["turn_id"],
-        requests[1].body_json()["client_metadata"]["turn_id"]
+        requests[0].item_turn_ids().last(),
+        requests[1].item_turn_ids().last(),
+        "the mail is drained by a turn of its own"
     );
     let messages = requests[1].inputs_of_type("agent_message");
     assert_eq!(messages.len(), 1);

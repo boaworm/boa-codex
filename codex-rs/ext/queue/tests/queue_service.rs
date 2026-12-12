@@ -480,12 +480,13 @@ async fn starting_a_selected_item_preserves_the_remaining_queue() -> anyhow::Res
             .map(String::as_str)
     );
     let body = response.single_request().body_json();
-    let metadata: serde_json::Value = serde_json::from_str(
-        body["client_metadata"]["x-codex-turn-metadata"]
-            .as_str()
-            .context("missing turn metadata")?,
-    )?;
-    assert_eq!(metadata["client_type"], "ios_app");
+    // The host's own labels - which application started the thread - stay local. They reached the
+    // endpoint in the turn metadata blob and are not sent to it any more.
+    assert_eq!(
+        body["client_metadata"].get("x-codex-turn-metadata"),
+        None,
+        "a request must not copy the turn metadata blob: {body}"
+    );
     Ok(())
 }
 
@@ -1193,11 +1194,10 @@ async fn resumed_idle_dispatches_input_without_a_loaded_manager() -> anyhow::Res
     })
     .await;
     let body = response.single_request().body_json();
-    let metadata: serde_json::Value = serde_json::from_str(
-        body["client_metadata"]["x-codex-turn-metadata"]
-            .as_str()
-            .context("missing turn metadata")?,
-    )?;
-    assert_eq!(metadata["client_type"], "ios_app");
+    assert_eq!(
+        body["client_metadata"].get("x-codex-turn-metadata"),
+        None,
+        "a request must not copy the turn metadata blob: {body}"
+    );
     Ok(())
 }

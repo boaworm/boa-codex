@@ -9,13 +9,12 @@ Settings:
   include: ["reasoning.encrypted_content"]
   model: "gpt-5.4"
   parallel_tool_calls: false
-  prompt_cache_key: "<PROMPT_CACHE_KEY 1>"
   reasoning: {"context":"all_turns","effort":"high","summary":"auto"}
   service_tier: "priority"
   store: false
   stream: true
   tool_choice: "auto"
--- request 1 (turn) --
+-- request 1 (request) --
 00:additional_tools/developer (2; hash=ecd01bea1c4fbf2a):
         - namespace/functions; hash=abcfd17819563316
           - function/exec_command
@@ -62,7 +61,7 @@ Settings:
     </environment_context>
 04:message/user:
     Initial turn
--- request 2 (turn) --
+-- request 2 (request) --
 05:reasoning:summary=Check the release.:encrypted=true
 06:message/assistant:
     Done
@@ -72,7 +71,7 @@ Settings:
 ## Window 2 (after request 2: input repeated)
 Settings: relative to window 1
   reasoning: {"context":"all_turns","effort":"medium","summary":"auto"}
--- request 3 (turn) --
+-- request 3 (request) --
 00:additional_tools/developer (2; hash=ecd01bea1c4fbf2a):
         - namespace/functions; hash=abcfd17819563316
           - function/exec_command
@@ -127,7 +126,7 @@ Settings: relative to window 1
 
 ## Window 3 (after request 3: input repeated)
 Settings: same as window 2
--- request 4 (turn) --
+-- request 4 (request) --
 00:additional_tools/developer (2; hash=ecd01bea1c4fbf2a):
         - namespace/functions; hash=abcfd17819563316
           - function/exec_command

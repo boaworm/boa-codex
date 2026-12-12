@@ -5,7 +5,7 @@ expression: snapshot
 Scenario: Code Mode appends complete changed tool entries and namespace instructions in combined developer messages. Namespace clearing, eager/deferred movement, remove-all and re-enabling preserve context. Common instructions and shared types stay frozen while nested methods update; compaction installs the latest full catalog.
 
 ## Window 1
--- request 1 (turn) --
+-- request 1 (request) --
 00:additional_tools/developer (1; hash=373e8385ab0acd9e):
         - namespace/functions; hash=f1bf7403cd94e938
           - custom/exec
@@ -23,7 +23,7 @@ Scenario: Code Mode appends complete changed tool entries and namespace instruct
     <ENVIRONMENT_CONTEXT>
 04:message/user:
     Initial eager catalog: echo.
--- request 2 (turn) --
+-- request 2 (request) --
 05:message/developer:
     Use these definitions and namespace instructions with `functions.exec`. Each replaces its earlier versio...ls keep their latest definitions and `tools` methods. [hash=4d13008df632810d]
 
@@ -37,7 +37,7 @@ Scenario: Code Mode appends complete changed tool entries and namespace instruct
     ```
 06:message/user:
     Nested tool addition: cwd.
--- request 3 (turn) --
+-- request 3 (request) --
 07:message/developer:
     Use these definitions and namespace instructions with `functions.exec`. Each replaces its earlier versio...ls keep their latest definitions and `tools` methods. [hash=4d13008df632810d]
 
@@ -46,22 +46,22 @@ Scenario: Code Mode appends complete changed tool entries and namespace instruct
     Echo service instructions. Durations are milliseconds.
 08:message/user:
     Namespace instructions redefinition: durations.
--- request 4 (turn) --
+-- request 4 (request) --
 09:message/developer:
     Listed `Tool:` entries are unavailable until redefined or rediscovered. `Namespace instructions:` removes guidance only. Unlisted entries are unchanged.
     - Tool: tools.mcp__echo_service__cwd
 10:message/user:
     Nested tool removal: cwd.
--- request 5 (turn) --
+-- request 5 (request) --
 11:message/user:
     Unchanged catalog: emit no update.
--- request 6 (turn) --
+-- request 6 (request) --
 12:message/developer:
     Listed `Tool:` entries are unavailable until redefined or rediscovered. `Namespace instructions:` removes guidance only. Unlisted entries are unchanged.
     - Namespace instructions: mcp__echo_service
 13:message/user:
     Namespace instructions removal: keep echo.
--- request 7 (turn) --
+-- request 7 (request) --
 14:message/developer:
     Listed `Tool:` entries are unavailable until redefined or rediscovered. `Namespace instructions:` removes guidance only. Unlisted entries are unchanged.
     - Tool: tools.mcp__echo_service__echo
@@ -72,7 +72,7 @@ Scenario: Code Mode appends complete changed tool entries and namespace instruct
     </tools>
 16:message/user:
     Eager to deferred: echo.
--- request 8 (turn) --
+-- request 8 (request) --
 17:message/developer:
     Use these definitions and namespace instructions with `functions.exec`. Each replaces its earlier versio...ls keep their latest definitions and `tools` methods. [hash=4d13008df632810d]
 
@@ -94,14 +94,14 @@ Scenario: Code Mode appends complete changed tool entries and namespace instruct
     </tools>
 19:message/user:
     Deferred to eager: echo.
--- request 9 (turn) --
+-- request 9 (request) --
 20:message/developer:
     Listed `Tool:` entries are unavailable until redefined or rediscovered. `Namespace instructions:` removes guidance only. Unlisted entries are unchanged.
     - Namespace instructions: mcp__echo_service
     - Tool: tools.mcp__echo_service__echo
 21:message/user:
     Remove all echo service entries.
--- request 10 (turn) --
+-- request 10 (request) --
 22:message/developer:
     Use these definitions and namespace instructions with `functions.exec`. Each replaces its earlier versio...ls keep their latest definitions and `tools` methods. [hash=4d13008df632810d]
 
@@ -128,7 +128,7 @@ Scenario: Code Mode appends complete changed tool entries and namespace instruct
     Re-enable echo service entries: echo and cwd.
 
 ## Window 2 (after request 10: settings changed (model))
--- request 11 (turn) --
+-- request 11 (request) --
 00:additional_tools/developer (1; hash=373e8385ab0acd9e):
         - namespace/functions; hash=f1bf7403cd94e938
           - custom/exec
@@ -259,7 +259,7 @@ Scenario: Code Mode appends complete changed tool entries and namespace instruct
     Combined redefinition: resource revision, common instructions, and shared types.
 
 ## Window 3 (after request 11: settings changed (model))
--- request 12 (turn) --
+-- request 12 (request) --
 00:additional_tools/developer (1; hash=373e8385ab0acd9e):
         - namespace/functions; hash=f1bf7403cd94e938
           - custom/exec
@@ -394,11 +394,11 @@ Scenario: Code Mode appends complete changed tool entries and namespace instruct
     </model_instructions>
 28:message/user:
     Only common instructions and shared types change: wait for compaction.
--- request 13 (compaction) --
+-- request 13 (request) --
 29:compaction_trigger
 
 ## Window 4 (after request 13: input diverged at item 00)
--- request 14 (turn) --
+-- request 14 (request) --
 00:additional_tools/developer (1; hash=908ca539896f4d5f):
         - namespace/functions; hash=c95ab691dadb6a89
           - custom/exec

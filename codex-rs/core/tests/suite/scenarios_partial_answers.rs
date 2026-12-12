@@ -273,7 +273,7 @@ async fn partial_answers_survive_forked_child_requests(
     let child_requests = requests
         .iter()
         .filter(|request| {
-            request.body_json()["client_metadata"]["thread_id"] == child_id.to_string()
+            request.thread_id_header().as_deref() == Some(child_id.to_string().as_str())
         })
         .cloned()
         .collect::<Vec<_>>();

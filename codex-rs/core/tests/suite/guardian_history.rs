@@ -267,14 +267,20 @@ async fn guardian_history_preserves_reviewer_across_parent_compaction() -> Resul
     let requests = mock.requests();
     let reviews = requests
         .iter()
-        .filter(|request| request.body_json()["client_metadata"]["x-openai-subagent"] == "guardian")
+        .filter(|request| request.header("x-openai-subagent").as_deref() == Some("guardian"))
         .collect::<Vec<_>>();
     assert_eq!(reviews.len(), 2);
-    assert!(reviews[0].body_json()["client_metadata"]["thread_id"].is_string());
+    assert!(reviews[0].thread_id_header().is_some());
     assert_eq!(
-        reviews[0].body_json()["client_metadata"]["thread_id"],
-        reviews[1].body_json()["client_metadata"]["thread_id"]
+        reviews[0].thread_id_header(),
+        reviews[1].thread_id_header(),
+        "both reviews belong to the same thread, which the endpoint is told once per request"
     );
+    for review in &reviews {
+        // The thread and session ids are the affinity this first-party-style endpoint is given, so
+        // they are not scanned for; everything else that names the host must be absent.
+        core_test_support::responses::assert_request_has_no_identity(review, &[]);
+    }
     assert!(reviews[1].input().starts_with(&reviews[0].input()));
     assert!(
         reviews[1]
@@ -548,8 +554,8 @@ async fn guardian_history_uses_deltas_between_eviction_batches(
     for request in &guardian_requests {
         assert_eq!(request.inputs_of_type("agent_message"), expected_messages);
         assert_eq!(
-            request.body_json()["client_metadata"]["thread_id"],
-            guardian_requests[0].body_json()["client_metadata"]["thread_id"],
+            request.thread_id_header(),
+            guardian_requests[0].thread_id_header(),
             "the completed reviewer is reused across full-transcript fallback",
         );
     }

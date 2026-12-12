@@ -11,6 +11,7 @@ const WAIT_ENV: &str = "wait-for-inherited-environment";
 const NEXT_TURN: &str = "child-next-turn-after-owner-change";
 const FAILURE: &str = "owner could not prepare the subagent environment";
 
+
 #[derive(Clone, Copy)]
 pub(crate) enum PendingSpawnCase {
     TurnSettings,
@@ -33,8 +34,11 @@ fn call_output<'a>(body: &'a Value, call_id: &str) -> Option<&'a str> {
 }
 
 // The parent and child run concurrently; these stages give the snapshot a stable causal order.
-fn request_stage(body: &Value, root_id: &str) -> usize {
-    if body["client_metadata"]["thread_id"] == root_id {
+// boa-codex (task 15): the body names no thread any more. The test provider is the built-in
+// (first-party) one, which still gets the `thread-id` affinity header, so the parent's requests
+// are told apart by that header; a forked child carries the parent's prompt text as well.
+fn request_stage(thread_id: Option<&str>, body: &Value, root_id: &str) -> usize {
+    if thread_id == Some(root_id) {
         if call_output(body, WAIT_CHILD).is_some() {
             4
         } else if call_output(body, SPAWN).is_some() {
@@ -112,7 +116,11 @@ pub(crate) async fn pending_subagent_scenario(
             let tool = |id, namespace, name, args: Value| {
                 ev_function_call_with_namespace(id, namespace, name, &args.to_string())
             };
-            let stage = request_stage(&body, &matcher_root_id);
+            let thread_id = request
+                .headers
+                .get("thread-id")
+                .and_then(|value| value.to_str().ok());
+            let stage = request_stage(thread_id, &body, &matcher_root_id);
             let item = match stage {
                 0 => {
                     let message = "Wait for the shared workspace to become ready.";
@@ -263,9 +271,17 @@ pub(crate) async fn pending_subagent_scenario(
         .context("recorded model requests")?
         .into_iter()
         .filter(|request| request.url.path() == "/v1/responses")
-        .map(|request| request.body_json().context("model request body"))
-        .collect::<Result<Vec<Value>>>()?;
-    requests.sort_by_key(|body| request_stage(body, &root_id));
+        .map(|request| {
+            let thread_id = request
+                .headers
+                .get("thread-id")
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned);
+            Ok((thread_id, request.body_json().context("model request body")?))
+        })
+        .collect::<Result<Vec<(Option<String>, Value)>>>()?;
+    requests.sort_by_key(|(thread_id, body)| request_stage(thread_id.as_deref(), body, &root_id));
+    let requests = requests.into_iter().map(|(_, body)| body).collect::<Vec<_>>();
     let [_, _, starting, resumed, _, ..] = requests.as_slice() else {
         anyhow::bail!("missing model request")
     };

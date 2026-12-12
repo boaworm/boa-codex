@@ -5,7 +5,7 @@ expression: "context_snapshot::format_request_history_snapshot(\"Astra reads cod
 Scenario: Astra reads code-mode timings and the collector notice even at zero tokens, then a failed wait and a truncated script error.
 
 ## Window 1
--- request 1 (turn) --
+-- request 1 (request) --
 00:additional_tools/developer (3; hash=a7c46a0959d54866):
         - namespace/functions; hash=81846de5bc4e7474
           - custom/exec
@@ -75,7 +75,7 @@ Scenario: Astra reads code-mode timings and the collector notice even at zero to
 06:message/user:
     Run a code cell, inspect its timing and a failed wait, then check the diagnostic script.
 07:configuration_update:reasoning={"effort":"low"}
--- request 2 (turn) --
+-- request 2 (request) --
 08:custom_tool_call/exec:// @exec: {"max_output_tokens": 0}
     text('ready');
     text('x'.repeat(2 * 1024 * 1024));
@@ -86,14 +86,14 @@ Scenario: Astra reads code-mode timings and the collector notice even at zero to
     Total output lines: 2
 
     …262145 tokens truncated… | [Code Mode session output limit reached: omitted 1048581 text bytes; discarded 0 text segments, 0 images, 0 audio items]
--- request 3 (turn) --
+-- request 3 (request) --
 10:function_call/functions.wait:{"cell_id":"missing"}
 11:function_call_output:Script failed
     Wall time <DURATION> seconds (code-mode <DURATION> seconds; overhead <DURATION> seconds)
     Output:
      | Script error:
     exec cell missing not found
--- request 4 (turn) --
+-- request 4 (request) --
 12:custom_tool_call/exec:// @exec: {"max_output_tokens": 32}
     text('before');
     text('x'.repeat(2 * 1024 * 1024));

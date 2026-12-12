@@ -31,18 +31,20 @@ pub(crate) fn runtime_for_config(
     credentials: Arc<AuthManager>,
     installation_id: &str,
 ) -> Option<Arc<RuntimeAuthManager>> {
-    config
-        .features
-        .enabled(Feature::RuntimeAgentInstances)
-        .then(|| {
-            Arc::clone(slot.get_or_init(|| {
-                Arc::new(RuntimeAuthManager::for_codex(
-                    credentials,
-                    &config.chatgpt_base_url,
-                    installation_id,
-                ))
-            }))
-        })
+    if !config.features.enabled(Feature::RuntimeAgentInstances) {
+        return None;
+    }
+    // Registering a runtime names this installation to the agent-host service. boa-codex creates no
+    // installation id, so without one there is nothing to register and no runtime auth: the
+    // feature stays off instead of registering an anonymous installation.
+    uuid::Uuid::parse_str(installation_id.trim()).ok()?;
+    Some(Arc::clone(slot.get_or_init(|| {
+        Arc::new(RuntimeAuthManager::for_codex(
+            credentials,
+            &config.chatgpt_base_url,
+            installation_id,
+        ))
+    })))
 }
 
 #[cfg(test)]

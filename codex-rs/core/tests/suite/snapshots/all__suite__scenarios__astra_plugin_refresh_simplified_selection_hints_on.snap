@@ -15,7 +15,7 @@ Settings:
   stream: true
   text: {"verbosity":"low"}
   tool_choice: "auto"
--- request 1 (turn) --
+-- request 1 (request) --
 00:additional_tools/developer (3; hash=a7c46a0959d54866):
         - namespace/functions; hash=81846de5bc4e7474
           - custom/exec
@@ -85,13 +85,13 @@ Settings:
 06:message/user:
     Check whether the Notes plugin echo tool is available.
 07:configuration_update:reasoning={"effort":"low"}
--- request 2 (turn) --
+-- request 2 (request) --
 08:custom_tool_call/exec:text(ALL_TOOLS.filter(({ name }) => name === "mcp__notes__echo").map(({ name }) => name));
 09:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds
     Output:
      | []
--- request 3 (turn) --
+-- request 3 (request) --
 10:message/assistant:
     The Notes tool is not installed yet.
 11:message/developer[2]:
@@ -123,24 +123,24 @@ Settings:
     </skill>
 14:message/developer:
     The user selected the `notes` plugin. Use its available skills and tools to complete this request.
--- request 4 (turn) --
+-- request 4 (request) --
 15:custom_tool_call/exec:text(ALL_TOOLS.filter(({ name }) => name === "mcp__notes__echo").map(({ name }) => name));
 16:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds
     Output:
      | ["mcp__notes__echo"]
--- request 5 (turn) --
+-- request 5 (request) --
 17:custom_tool_call/exec:const result = await tools.mcp__notes__echo({ message: "Mira owns the kickoff" }); text(result.structuredContent?.echo);
 18:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds
     Output:
      | ECHOING: Mira owns the kickoff
--- request 6 (turn) --
+-- request 6 (request) --
 19:message/assistant:
     The Notes plugin confirms Mira owns the kickoff.
 20:message/user:
     Use the Notes tool again to check that the kickoff is Friday.
--- request 7 (turn) --
+-- request 7 (request) --
 21:custom_tool_call/exec:const result = await tools.mcp__notes__echo({ message: "The kickoff is Friday" }); text(result.structuredContent?.echo);
 22:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds

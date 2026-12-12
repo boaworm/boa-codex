@@ -1015,36 +1015,22 @@ async fn remote_compact_v2_reuses_compaction_trigger_for_followups() -> Result<(
         "expected compact request to advertise the remote_compaction_v2 beta feature"
     );
     assert_eq!(compact_request.path(), "/v1/responses");
-    let compact_metadata: Value = serde_json::from_str(
-        &compact_request
-            .header("x-codex-turn-metadata")
-            .expect("v2 compact request should include turn metadata"),
-    )
-    .expect("v2 compact turn metadata should be valid json");
-    assert_eq!(compact_metadata["turn_id"], compact_turn_id);
-    assert_eq!(compact_metadata["root_turn_id"], compact_turn_id);
+    // That this request is the compaction, which context window it belongs to and which turn it
+    // compacts were fields of the turn metadata blob - the copy that also carried the repository path,
+    // its git remote URLs and its HEAD commit. None of it travels any more; the request says what it
+    // is by the `compaction_trigger` item it sends, below.
     assert_eq!(
-        compact_metadata["request_kind"].as_str(),
-        Some("compaction")
+        compact_request.header("x-codex-turn-metadata"),
+        None,
+        "no request may copy the turn metadata blob"
     );
     assert_eq!(
-        compact_metadata["window_id"].as_str(),
-        compact_request.header("x-codex-window-id").as_deref()
+        compact_request.header("x-codex-window-id"),
+        None,
+        "no request may name the context window it belongs to"
     );
-    assert_eq!(
-        compact_request.body_json()["client_metadata"]["x-codex-window-id"].as_str(),
-        compact_metadata["window_id"].as_str()
-    );
-    assert_eq!(
-        compact_metadata["compaction"],
-        json!({
-            "trigger": "manual",
-            "reason": "user_requested",
-            "implementation": "responses_compaction_v2",
-            "phase": "standalone_turn",
-            "strategy": "memento",
-        })
-    );
+    responses::assert_root_turn(&compact_request.body_json(), Some(compact_turn_id.as_str()))
+        .expect("a compaction request must not name the turn it compacts");
     let compact_body = compact_request.body_json().to_string();
     assert!(
         compact_body.contains("\"type\":\"compaction_trigger\""),
@@ -1216,13 +1202,13 @@ async fn remote_compact_v2_retries_failures_with_stream_retry_budget() -> Result
     );
     for compact_request in &response_requests[1..=3] {
         assert_eq!("/v1/responses", compact_request.path());
-        let compact_metadata: Value = serde_json::from_str(
-            &compact_request
-                .header("x-codex-turn-metadata")
-                .expect("v2 compact request should include turn metadata"),
-        )?;
-        assert_eq!(compact_metadata["window_number"].as_u64(), Some(0));
-        assert!(compact_metadata["context_window_id"].as_str().is_some());
+        // The window number and id that counted this compaction were request metadata, and so was
+        // everything else in that copy. A retry of the same compaction is told by the item below.
+        assert_eq!(
+            compact_request.header("x-codex-turn-metadata"),
+            None,
+            "no request may copy the turn metadata blob"
+        );
         assert!(
             compact_request
                 .body_json()
@@ -1345,12 +1331,16 @@ async fn remote_compact_v2_rewrites_multiple_trailing_function_call_outputs(
             .any(|message| message == "after compact")
     );
     if automatic {
-        let followup_metadata: Value = serde_json::from_str(
-            &requests[1]
-                .header("x-codex-turn-metadata")
-                .context("follow-up request metadata")?,
-        )?;
-        assert_eq!(followup_metadata["request_kind"], "turn");
+        // The follow-up is an ordinary turn, which used to be said by `request_kind` in the turn
+        // metadata blob. Nothing on the request says it now, and nothing on it says anything else
+        // about this session either.
+        assert_eq!(
+            requests[1].header("x-codex-turn-metadata"),
+            None,
+            "no request may copy the turn metadata blob"
+        );
+        responses::assert_no_codex_identity(&requests[1].body_json())
+            .expect("a follow-up request must not carry request metadata");
     }
     assert!(compact_request.has_function_call(retained_call_id));
     assert_eq!(

@@ -689,9 +689,20 @@ async fn cold_resume_preserves_effective_developer_instructions_for_worker(
             assert!(has_shell_tool(&initial_parent_request.single_request()));
             assert!(!has_shell_tool(&initial_child_request));
         }
-        let child_thread_id = initial_child_request
-            .header("thread-id")
-            .expect("initial worker thread ID");
+        // A model request names neither its own thread nor its parent, so the worker is found where it
+        // is registered: the only loaded thread that is not the one this test started.
+        let loaded: ThreadLoadedListResponse = app_server
+            .request(|request_id| ClientRequest::ThreadLoadedList {
+                request_id,
+                params: ThreadLoadedListParams::default(),
+            })
+            .await?;
+        let child_thread_id = loaded
+            .data
+            .iter()
+            .find(|loaded_id| loaded_id != &&thread.id)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("the spawned worker should be a loaded thread"))?;
         let baseline: ThreadResumeResponse = app_server
             .request(|request_id| ClientRequest::ThreadResume {
                 request_id,
@@ -1000,7 +1011,9 @@ features.shell_tool = false
                 .requests()
                 .into_iter()
                 .find(|request| {
-                    request.header("thread-id").as_deref() == Some(child_thread_id.as_str())
+                    // The resumed worker's request says what it continues and which kind of agent asks;
+                    // it says nothing about the thread it runs in.
+                    request.header("x-openai-subagent").as_deref() == Some("collab_spawn")
                         && request.body_contains_text(FOLLOWUP_TASK)
                 })
             {

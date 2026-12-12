@@ -148,9 +148,12 @@ async fn v2_nested_spawn_checks_shared_active_execution_capacity() -> Result<()>
     }))?;
     mount_sse_once_match(
         &server,
+        // boa-codex (task 15): the agent name used to be read from the turn metadata blob, which is
+        // no longer sent. The first worker's task arrives as an agent message addressed to it.
         |request: &wiremock::Request| {
             body_contains(request, FIRST_TASK)
-                && body_contains(request, r#"\"agent_name\":\"/root/first\""#)
+                && body_contains(request, r#""recipient":"/root/first""#)
+                && !has_function_call_output(request, "second-call")
         },
         sse(vec![
             ev_response_created("first-worker-response"),
@@ -178,7 +181,7 @@ async fn v2_nested_spawn_checks_shared_active_execution_capacity() -> Result<()>
         &server,
         |request: &wiremock::Request| {
             has_function_call_output(request, "first-call")
-                && body_contains(request, r#"\"agent_name\":\"/root\""#)
+                && !body_contains(request, r#""recipient":"/root/first""#)
         },
         sse(vec![
             ev_response_created("first-followup-response"),
@@ -731,7 +734,9 @@ async fn v2_residency_reload_preserves_inherited_environment_and_tools(
             .into_iter()
             .find_map(|request| {
                 let body = request.body_json();
-                if body["client_metadata"]["thread_id"] != json!(first_thread_id) {
+                if request.thread_id_header().as_deref()
+                    != Some(first_thread_id.to_string().as_str())
+                {
                     return None;
                 }
                 body.get("tools")

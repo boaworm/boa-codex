@@ -124,8 +124,14 @@ async fn decisions_key_lookup_honors_override_or_reloaded_login() {
     );
     let mut config = core_test_support::load_default_config_for_test(&home).await;
     config.features.enable(RuntimeAgentInstances).unwrap();
-    let runtime =
-        codex_core::build_runtime_auth_manager(&config, manager.clone(), "installation").unwrap();
+    // A runtime is registered only under a real installation id; boa-codex creates none, so a test
+    // that wants runtime auth has to supply an id of its own.
+    let runtime = codex_core::build_runtime_auth_manager(
+        &config,
+        manager.clone(),
+        "11111111-1111-4111-8111-111111111111",
+    )
+    .expect("runtime auth under an installation id");
     let mut context = ProviderAuthContext {
         credentials: manager.clone(),
         runtime_auth: Some((runtime, config.runtime_auth_mode)),
@@ -232,7 +238,7 @@ fn decisions_falls_back_to_openai_env_key() -> anyhow::Result<()> {
 async fn http_contract_and_untrusted_response_validation() {
     core_test_support::skip_if_no_network!();
     let server = MockServer::start().await;
-    let mut request = super::super::sampler::tests::sample_request("turn");
+    let mut request = super::super::sampler::tests::sample_request();
     request.instructions = RenderedFragment::new(
         "developer",
         AnnotatedContent::text(
@@ -346,7 +352,7 @@ async fn decisions_admits_newest_request_by_cancelling_oldest() {
         )
         .unwrap(),
     );
-    let request = super::super::sampler::tests::sample_request("turn");
+    let request = super::super::sampler::tests::sample_request();
     let (input, _) = LunaSampler::finish_input(
         &request,
         LunaSampler::prepare_setup(&request),
@@ -395,7 +401,7 @@ async fn decisions_admits_newest_request_by_cancelling_oldest() {
 
 #[test]
 fn adapter_preserves_inline_images_and_bounds_image_bytes() {
-    let mut request = super::super::sampler::tests::sample_request("turn");
+    let mut request = super::super::sampler::tests::sample_request();
     let image: ResponseItem =
         serde_json::from_value(json!({"type":"message", "role":"user", "content":[
             {"type":"input_text", "text":"Screenshot evidence"},
@@ -455,7 +461,7 @@ async fn cancelling_a_decisions_request_releases_thread_capacity() {
         )
         .unwrap(),
     );
-    let request = super::super::sampler::tests::sample_request("turn");
+    let request = super::super::sampler::tests::sample_request();
     let (input, _) = LunaSampler::finish_input(
         &request,
         LunaSampler::prepare_setup(&request),

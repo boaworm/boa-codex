@@ -2,7 +2,6 @@
 
 use super::*;
 use pretty_assertions::assert_eq;
-use serde_json::json;
 
 fn metadata_with_remote(url: &str) -> CodexResponsesMetadata {
     let mut metadata = CodexResponsesMetadata::new(
@@ -56,71 +55,48 @@ fn memory_positive_status_requires_matching_head_and_unknown_full_status() {
 }
 
 #[test]
-fn turn_metadata_keeps_the_exact_boundary_and_omits_an_overlong_remote() {
-    let prefix = "https://example.invalid/";
-    let initial_len = metadata_with_remote(prefix)
-        .turn_metadata_json()
-        .unwrap()
-        .len();
-    let padding = "x".repeat(MAX_TURN_METADATA_BYTES - initial_len);
-    let boundary_url = format!("{prefix}{padding}");
-    let boundary = metadata_with_remote(&boundary_url);
-    let expected = to_ascii_json_string(&boundary.turn_metadata_payload()).unwrap();
-    assert_eq!(expected.len(), MAX_TURN_METADATA_BYTES);
-    assert_eq!(boundary.turn_metadata_json().unwrap(), expected);
-
-    let over = metadata_with_remote(&format!("{boundary_url}x"));
-    let body = over.client_metadata(/*include_internal*/ false);
-    let canonical = &body[X_CODEX_TURN_METADATA_HEADER];
-    assert_eq!(
-        canonical,
-        over.compatibility_headers()[X_CODEX_TURN_METADATA_HEADER]
-            .to_str()
-            .unwrap()
-    );
-    assert_eq!(
-        serde_json::from_str::<Value>(canonical).unwrap()["workspaces"]["/workspace/東京"],
-        json!({"latest_git_commit_hash":"abc123","has_changes":false})
-    );
+fn cleared_identifiers_are_absent_from_the_tool_payload() {
+    // A tool payload is the only projection that leaves the process, and the MCP template clears
+    // these fields. An absent field and an empty one must look the same to a receiver: neither may
+    // appear as `"session_id": ""`.
+    let mut metadata = metadata_with_remote("https://example.invalid/repo");
+    metadata.installation_id.clear();
+    metadata.session_id.clear();
+    metadata.thread_id.clear();
+    metadata.window_id.clear();
+    metadata.turn_id = None;
+    let payload = metadata.turn_metadata_value().expect("turn metadata");
+    for key in [
+        INSTALLATION_ID_KEY,
+        SESSION_ID_KEY,
+        THREAD_ID_KEY,
+        WINDOW_ID_KEY,
+        TURN_ID_KEY,
+    ] {
+        assert!(
+            payload.get(key).is_none(),
+            "{key} must be absent, not blank"
+        );
+    }
 }
 
 #[test]
-fn oversized_remote_preserves_other_metadata_and_short_remote_urls() {
-    let mut metadata =
-        metadata_with_remote(&format!("https://example.invalid/{}é", "o".repeat(5000)));
-    let workspace = metadata.workspaces.get_mut("/workspace/東京").unwrap();
-    let remotes = workspace.associated_remote_urls.as_mut().unwrap();
-    remotes.insert(
-        "large".into(),
-        SanitizedGitUrl::try_from(format!("https://example.invalid/{}", "x".repeat(5000)).as_str())
-            .unwrap(),
+fn the_tool_payload_is_the_only_projection_of_the_workspace_list() {
+    // `workspaces` still exists so a caller can decide what to do with it, but there is no body
+    // field or compatibility header left that could carry it to a model endpoint. The MCP template
+    // drops it; see `turn_metadata_tests::mcp_meta_carries_no_identity_or_workspace`.
+    let metadata = metadata_with_remote("https://example.invalid/repo");
+    let payload = metadata.turn_metadata_value().expect("turn metadata");
+    assert_eq!(
+        payload["workspaces"]["/workspace/東京"]["latest_git_commit_hash"]
+            .as_str()
+            .expect("commit hash"),
+        "abc123"
     );
-    remotes.insert(
-        "upstream".into(),
-        SanitizedGitUrl::try_from("git@example.invalid:upstream.git").unwrap(),
+    assert!(
+        payload["workspaces"]["/workspace/東京"]["associated_remote_urls"]["origin"]
+            .as_str()
+            .expect("remote url")
+            .contains("example.invalid")
     );
-    metadata.extra.insert("custom".into(), "retained".into());
-    metadata.tool_namespaces_info = Some(BTreeMap::from([(
-        "shell".into(),
-        TurnToolNamespaceInfo {
-            name: "shell".into(),
-            functions: BTreeMap::new(),
-        },
-    )]));
-    let body = metadata.client_metadata(/*include_internal*/ true);
-    let canonical = &body[X_CODEX_TURN_METADATA_HEADER];
-    assert!(canonical.len() <= MAX_TURN_METADATA_BYTES);
-    assert!(canonical.is_ascii());
-    let actual: Value = serde_json::from_str(canonical).unwrap();
-    let mut expected = metadata.turn_metadata_value().unwrap();
-    expected["workspaces"]["/workspace/東京"]["associated_remote_urls"]
-        .as_object_mut()
-        .unwrap()
-        .remove("large");
-    assert_eq!(actual, expected);
-    let header = metadata.compatibility_headers();
-    let header: Value =
-        serde_json::from_str(header[X_CODEX_TURN_METADATA_HEADER].to_str().unwrap()).unwrap();
-    assert_eq!(header["workspaces"], expected["workspaces"]);
-    assert!(header.get("tool_namespaces_info").is_none());
 }

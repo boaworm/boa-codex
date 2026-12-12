@@ -63,7 +63,7 @@ async fn cancelled_classifiers_interrupt_and_reuse_only_completed_streams() -> R
         config.metrics = Some(metrics.clone());
         let sampler = Arc::new(connect_sampler(config).await?);
         let pending_sampler = Arc::clone(&sampler);
-        let request = sample_request("stale");
+        let request = sample_request();
         let pending = tokio::spawn(async move { pending_sampler.sample(request).await });
         tokio::time::timeout(
             Duration::from_secs(2),
@@ -104,13 +104,27 @@ async fn cancelled_classifiers_interrupt_and_reuse_only_completed_streams() -> R
         );
         drop(permits);
         if close_timeout.is_none() {
-            assert_eq!(sampler.sample(sample_request("fresh")).await?, "low");
+            assert_eq!(sampler.sample(sample_request()).await?, "low");
             let requests = server.single_connection();
             assert_eq!(requests.len(), 3);
-            assert_eq!(
-                requests[2].body_json()["client_metadata"]["parent_turn_id"],
-                json!("fresh")
-            );
+            let frame = requests[2].body_json();
+            assert_eq!(frame["type"], "response.create");
+            // A reused connection sends the next classification as its own request. It is the same
+            // request as the first one, not a fresh one named by ids: a reviewer frame carries no
+            // turn, thread or session identifier, so a stale connection cannot be told apart by one.
+            for identity_key in [
+                "turn_id",
+                "parent_turn_id",
+                "root_turn_id",
+                "session_id",
+                "thread_id",
+            ] {
+                assert!(
+                    frame["client_metadata"].get(identity_key).is_none(),
+                    "a reviewer frame must not carry {identity_key}: {}",
+                    frame["client_metadata"]
+                );
+            }
         }
         // A missing acknowledgement must not discard usage already received by the transport.
         if let Some(total) = expected_tokens {
@@ -150,11 +164,7 @@ async fn cancellation_preserves_unused_sockets_and_backpressured_completion() ->
     let lease = pool.lease().await?;
     let thread_id = lease.thread_id.clone();
     let request = sampler
-        .execution(
-            &sample_request("stale"),
-            Vec::new(),
-            /*auth_owner*/ None,
-        )
+        .execution(&sample_request(), Vec::new(), /*auth_owner*/ None)
         .request;
     // Cancel before this current-thread runtime can dispatch, then reuse its only socket.
     let stream = lease.stream_request(&request).await?;

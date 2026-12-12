@@ -167,7 +167,7 @@ async fn independent_review_preserves_oversized_instruction_order() -> Result<()
         .partition(|request| !request.inputs_of_type("compaction_trigger").is_empty());
     let reviews = requests
         .iter()
-        .filter(|request| request.body_json()["client_metadata"]["x-openai-subagent"] == "guardian")
+        .filter(|request| request.header("x-openai-subagent").as_deref() == Some("guardian"))
         .collect::<Vec<_>>();
     assert_eq!((compactions.len(), reviews.len()), (1, 2));
     assert!(
@@ -196,8 +196,9 @@ async fn independent_review_preserves_oversized_instruction_order() -> Result<()
     assert!(approval_start + approval.len() < restriction_start);
     assert!(!delta.contains(&initial), "old entries are not resent");
     assert_eq!(
-        reviews[0].body_json()["client_metadata"]["thread_id"],
-        reviews[1].body_json()["client_metadata"]["thread_id"]
+        reviews[0].thread_id_header(),
+        reviews[1].thread_id_header(),
+        "both reviews run in the same thread, which the affinity header names once per request"
     );
     test.codex.shutdown_and_wait().await?;
     Ok(())
@@ -352,9 +353,7 @@ async fn review_respects_complete_context_budget(
         .partition(|request| !request.inputs_of_type("compaction_trigger").is_empty());
     let guardian_requests = requests
         .iter()
-        .filter(|request| {
-            request.body_json()["client_metadata"]["x-openai-subagent"].as_str() == Some("guardian")
-        })
+        .filter(|request| request.header("x-openai-subagent").as_deref() == Some("guardian"))
         .collect::<Vec<_>>();
     if window == 1 {
         assert_eq!(requests.len(), 2);
@@ -416,8 +415,9 @@ async fn review_respects_complete_context_budget(
                         .contains("Previous review evidence")
                 );
                 assert_eq!(
-                    request.body_json()["client_metadata"]["thread_id"],
-                    requests[4].body_json()["client_metadata"]["thread_id"]
+                    request.thread_id_header(),
+                    requests[4].thread_id_header(),
+                    "the retry is reviewed in the same thread as the first review"
                 );
             }
             assert!(
@@ -597,7 +597,7 @@ async fn oversized_action_preserves_review_policy_and_next_review(
     );
     let reviews = requests
         .iter()
-        .filter(|request| request.body_json()["client_metadata"]["x-openai-subagent"] == "guardian")
+        .filter(|request| request.header("x-openai-subagent").as_deref() == Some("guardian"))
         .collect::<Vec<_>>();
     assert_eq!(reviews.len(), if fits { 2 } else { 1 });
     if fits {

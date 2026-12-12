@@ -33,6 +33,7 @@ use core_test_support::ThreadIdle;
 use core_test_support::hooks::trust_discovered_hooks;
 use core_test_support::responses::ResponseMock;
 use core_test_support::responses::ResponsesRequest;
+use core_test_support::responses::body_item_turn_ids;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
 use core_test_support::responses::ev_function_call;
@@ -138,16 +139,43 @@ fn request_body(request: &wiremock::Request) -> Option<Value> {
     serde_json::from_slice(&bytes).ok()
 }
 
-fn is_root_request(request: &wiremock::Request, root_thread_id: ThreadId) -> bool {
-    request_body(request)
-        .is_some_and(|body| body["client_metadata"]["thread_id"] == json!(root_thread_id))
+/// The role marker of a request: which kind of agent is asking. It is all a request says about its
+/// sender, because no request names its thread, its session or the thread it was spawned from.
+fn subagent_marker(request: &wiremock::Request) -> Option<String> {
+    request
+        .headers
+        .get("x-openai-subagent")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned)
 }
 
+fn thread_id_header(request: &wiremock::Request) -> Option<String> {
+    request
+        .headers
+        .get("thread-id")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned)
+}
+
+/// The root agent's own request: it calls itself neither a subagent nor the reviewer, and where the
+/// endpoint is given cache affinity it is named by its own thread id.
+fn is_root_request(request: &wiremock::Request, root_thread_id: ThreadId) -> bool {
+    match thread_id_header(request) {
+        Some(thread_id) => thread_id == root_thread_id.to_string(),
+        None => subagent_marker(request).is_none(),
+    }
+}
+
+/// A worker's request: an agent of this session that is neither the root's own request nor the
+/// Guardian reviewer's.
 fn is_worker_request(request: &wiremock::Request, root_thread_id: ThreadId) -> bool {
-    request_body(request).is_some_and(|body| {
-        body["client_metadata"]["x-codex-parent-thread-id"] == json!(root_thread_id)
-            && body["client_metadata"]["x-openai-subagent"] != "guardian"
-    })
+    if subagent_marker(request).as_deref() == Some("guardian") {
+        return false;
+    }
+    match thread_id_header(request) {
+        Some(thread_id) => thread_id != root_thread_id.to_string(),
+        None => subagent_marker(request).is_some(),
+    }
 }
 
 fn contains_text(request: &wiremock::Request, text: &str) -> bool {
@@ -950,12 +978,27 @@ async fn run_guardian_subagent_review(
     assert_eq!(failures.thread_ids, vec![worker_thread_id]);
     let feedback = failures.attachment.expect("failed worker review");
     let record: Value = serde_json::from_slice(&feedback.buffer)?;
+    // The reviewed turn is no longer named on the request it produced; the items that turn sent still
+    // carry it as their own marker, which is the marker Core needs echoed back.
+    let reviewed_turn_id = body_item_turn_ids(&worker_request.body_json())
+        .pop()
+        .expect("the items of the reviewed turn mark it");
+    // The reviewer's own thread is not named on anything it sends either, so the record is checked
+    // against the ids this test does know: it must name a thread that is neither the root's nor the
+    // worker's.
+    let reviewer_thread_id = record["reviewer_thread_id"]
+        .as_str()
+        .expect("a Guardian review records the thread it ran in");
+    assert!(
+        reviewer_thread_id != root_thread_id.to_string()
+            && reviewer_thread_id != worker_thread_id.to_string(),
+        "the review must have run in a thread of its own: {reviewer_thread_id}"
+    );
     assert_eq!(
         json!({
             "reviewed_thread_id": record["reviewed_thread_id"],
             "reviewed_turn_id": record["reviewed_turn_id"],
             "target_item_id": record["target_item_id"],
-            "reviewer_thread_id": record["reviewer_thread_id"],
             "status": record["status"],
             "decision": serde_json::from_str::<Value>(
                 record["decision"].as_str().expect("raw Guardian decision"),
@@ -963,9 +1006,8 @@ async fn run_guardian_subagent_review(
         }),
         json!({
             "reviewed_thread_id": worker_thread_id,
-            "reviewed_turn_id": worker_request.body_json()["client_metadata"]["turn_id"],
+            "reviewed_turn_id": reviewed_turn_id,
             "target_item_id": WORKER_CALL_ID,
-            "reviewer_thread_id": guardian_review.single_request().body_json()["client_metadata"]["thread_id"],
             "status": "denied",
             "decision": {
                 "risk_level": "high",

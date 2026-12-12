@@ -133,7 +133,7 @@ fn preparation_preserves_committed_prefix_and_selects_only_new_entries_and_image
         content.push(images[1].clone());
     }
     let mut state = ConversationState::default();
-    let config = sample_request("parent");
+    let config = sample_request();
     let evidence = collect(&history, &images[..1], mode);
     let first = config
         .prepare_retained(&evidence, &mut state, INPUT_BUDGET)
@@ -247,7 +247,7 @@ fn rejected_preparation_preserves_committed_history_and_cursor(mode: ContextBudg
         version: 1,
     };
     let mut state = ConversationState::default();
-    let config = sample_request("parent");
+    let config = sample_request();
     let first = config
         .prepare_retained(&collect(&history, &[], mode), &mut state, INPUT_BUDGET)
         .unwrap();
@@ -289,7 +289,7 @@ fn rejected_preparation_preserves_committed_history_and_cursor(mode: ContextBudg
 #[test]
 fn elastic_fits_ids_without_resetting_committed_history() {
     let mode = ContextBudgeting::Elastic;
-    let config = sample_request("parent");
+    let config = sample_request();
     let mut history = History {
         items: vec![responses::user_message_item("Inspect README.md.")],
         version: 1,
@@ -347,7 +347,7 @@ fn complete_budget_counts_setup_checkpoint_images_and_trusted_evidence(mode: Con
         items: vec![responses::user_message_item("Inspect README.md.")],
         version: 1,
     };
-    let mut config = sample_request("parent");
+    let mut config = sample_request();
     config.parent_compaction = Some(ResponseItem::ContextCompaction {
         id: Some(ResponseItemId::from_server("cmp_parent".to_owned())),
         encrypted_content: Some("opaque checkpoint".repeat(/*n*/ 100)),

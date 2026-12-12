@@ -733,13 +733,26 @@ impl ModelClient {
         self.prompt_cache_key_policy.clone()
     }
 
-    /// The caller's policy controls the request body independently of the session-id header.
+    /// `prompt_cache_key` is a cache-affinity hint, so it is sent only where a server reads it.
+    ///
+    /// A session-derived key is the session id: on its own it lets any proxy or gateway link every
+    /// request of a session, so it goes only to the provider that implements prompt-cache affinity.
+    /// A key that a host configured explicitly is the host's own value and is always sent.
     fn prompt_cache_key(&self, metadata: &CodexResponsesMetadata) -> Option<String> {
         match &self.prompt_cache_key_policy {
-            PromptCacheKey::SessionDerived => Some(self.session_derived_cache_key(metadata)),
+            PromptCacheKey::SessionDerived => self
+                .sends_provider_affinity()
+                .then(|| self.session_derived_cache_key(metadata)),
             PromptCacheKey::Custom(key) => Some(key.clone()),
             PromptCacheKey::Omit => None,
         }
+    }
+
+    /// Whether the current provider is the first-party service that derives cache affinity from
+    /// the session id (`prompt_cache_key`, `session-id`, `thread-id`). Any other endpoint is a
+    /// configured endpoint that gets no session identity at all.
+    pub(crate) fn sends_provider_affinity(&self) -> bool {
+        self.state.provider.info().is_first_party_endpoint()
     }
 
     fn session_derived_cache_key(&self, metadata: &CodexResponsesMetadata) -> String {
@@ -902,11 +915,37 @@ impl ModelClient {
         extra_headers
     }
 
-    fn build_responses_compatibility_headers(
+    /// boa-codex (task 15): the role label of the thread sending a request (`collab_spawn`,
+    /// `review`, `compact`, ...). It comes from that thread's own turn metadata, as the removed
+    /// compatibility headers did; a shared client's session source is only the fallback.
+    fn subagent_role(&self, responses_metadata: &CodexResponsesMetadata) -> Option<String> {
+        responses_metadata
+            .subagent_header
+            .clone()
+            .or_else(|| subagent_header_value(&self.state.session_source))
+    }
+
+    /// Marker headers for a Responses request.
+    ///
+    /// The `x-codex-*` compatibility headers are gone: `x-codex-window-id`,
+    /// `x-codex-turn-metadata` and `x-codex-parent-thread-id` were a copy of the Codex turn
+    /// metadata blob, which carries the sandbox state plus the repository's absolute path, its git
+    /// remote URLs, the HEAD commit and a dirty flag. Everything left here is a role marker that
+    /// selects an endpoint's behavior.
+    fn build_responses_marker_headers(
         &self,
         responses_metadata: &CodexResponsesMetadata,
     ) -> ApiHeaderMap {
-        let mut extra_headers = responses_metadata.compatibility_headers();
+        let mut extra_headers = ApiHeaderMap::new();
+        // `x-openai-subagent` names the kind of agent sending the request (review, compact,
+        // collab_spawn, ...). Like `originator` it selects endpoint behavior for a subagent request
+        // and says nothing about the user, the machine or the session, so it stays; the copy of it
+        // in `client_metadata` and the `x-codex-*` identity headers are gone.
+        if let Some(subagent) = self.subagent_role(responses_metadata)
+            && let Ok(value) = HeaderValue::from_str(&subagent)
+        {
+            extra_headers.insert(X_OPENAI_SUBAGENT_HEADER, value);
+        }
         if matches!(
             self.state.session_source,
             SessionSource::Internal(InternalSessionSource::MemoryConsolidation)
@@ -919,18 +958,28 @@ impl ModelClient {
         extra_headers
     }
 
+    /// Per-frame metadata: the flags that change how the server runs the request.
+    ///
+    /// A websocket connection is opened once per session, so the handshake already carries the
+    /// `session-id`/`thread-id` affinity pair for the one endpoint that reads it, and each frame keeps
+    /// the `prompt_cache_key` derived from it. The per-frame copies of the session, thread, turn and
+    /// window ids and the `x-codex-turn-metadata` blob are therefore gone, for every endpoint; what a
+    /// frame carries is the Responses Lite transport flag and the subagent role label, which a frame
+    /// has to hold in its body because a frame has no headers.
     fn build_ws_client_metadata(
         &self,
-        responses_metadata: &CodexResponsesMetadata,
-        include_internal: bool,
         use_responses_lite: bool,
+        responses_metadata: &CodexResponsesMetadata,
     ) -> HashMap<String, String> {
-        let mut client_metadata = responses_metadata.client_metadata(include_internal);
+        let mut client_metadata = HashMap::new();
         if use_responses_lite {
             client_metadata.insert(
                 WS_REQUEST_HEADER_RESPONSES_LITE_CLIENT_METADATA_KEY.to_string(),
                 "true".to_string(),
             );
+        }
+        if let Some(subagent) = self.subagent_role(responses_metadata) {
+            client_metadata.insert(X_OPENAI_SUBAGENT_HEADER.to_string(), subagent);
         }
         client_metadata
     }
@@ -1106,7 +1155,6 @@ impl ModelClient {
                 }
             }
         }
-        let client_metadata = responses_metadata.client_metadata(include_internal);
         let request = ResponsesApiRequest {
             model: model_info.slug.clone(),
             input,
@@ -1124,7 +1172,11 @@ impl ModelClient {
                 .prompt_cache_ttl
                 .map(|ttl| codex_api::PromptCacheOptions { ttl }),
             text,
-            client_metadata: Some(client_metadata),
+            // No client_metadata: it carried the installation id, the session, thread, turn and
+            // window ids, and the whole Codex turn metadata blob (sandbox state plus the
+            // repository path, git remote URLs, HEAD commit and dirty flag). A proxy, gateway or
+            // HTTPS_PROXY in front of the endpoint read all of it.
+            client_metadata: None,
             request_country: Default::default(),
         };
         Ok(request)
@@ -1257,13 +1309,46 @@ impl ModelClient {
             && provider.auth.is_none()
     }
 
-    fn set_guardian_metadata(
+    /// The request markers an endpoint acts on: the subagent role label and the two Guardian flags.
+    ///
+    /// None of these names a user, a machine, a session or a repository. The role label says which kind
+    /// of agent is asking (guardian, compact, review, collab_spawn); `guardian_credits_requested` asks
+    /// the first-party backend to fund a Guardian review, and `parent_response_id` tells it which
+    /// response that review is about, an id the same service issued. The same label travels as the
+    /// `x-openai-subagent` header, because a configured endpoint is sent no `client_metadata` at all
+    /// and must still be able to act on the role. What is gone for every endpoint is the identity that
+    /// used to sit next to it: the installation id, the session, thread, turn and window ids and the
+    /// whole `x-codex-turn-metadata` blob.
+    fn set_request_markers(
         &self,
         metadata: &mut Option<HashMap<String, String>>,
         parent_response_id: Option<&str>,
         auth: Option<&CodexAuth>,
         responses_headers: &ApiHeaderMap,
+        responses_metadata: &CodexResponsesMetadata,
     ) {
+        if self.sends_provider_affinity()
+            && let Some(subagent) = self.subagent_role(responses_metadata)
+        {
+            metadata
+                .get_or_insert_with(HashMap::new)
+                .insert(X_OPENAI_SUBAGENT_HEADER.to_string(), subagent);
+        }
+        if self.sends_provider_affinity()
+            && let Some(continuation) = responses_metadata
+                .extra
+                .get(crate::turn_metadata::MISALIGNMENT_OVERRIDE_KEY)
+        {
+            // A turn that continues after the user acknowledged a flagged block is admitted only when
+            // the request carries that acknowledgement, which the base sent inside the turn metadata
+            // blob. It stays a marker of its own and goes only to the service that handed the
+            // acknowledgement out: the value is opaque, and a configured endpoint is sent no
+            // `client_metadata` at all, so it cannot learn that a turn here was flagged and reviewed.
+            metadata.get_or_insert_with(HashMap::new).insert(
+                crate::turn_metadata::MISALIGNMENT_OVERRIDE_KEY.to_string(),
+                continuation.clone(),
+            );
+        }
         if let Some(metadata) = metadata.as_mut() {
             metadata.remove("guardian_credits_requested");
             metadata.remove("parent_response_id");
@@ -1434,14 +1519,18 @@ impl ModelClient {
             /*turn_state*/ None,
         );
         add_originator_header(&mut headers, self.state.originator.as_str());
-        if let Ok(header_value) = HeaderValue::from_str(&responses_metadata.thread_id) {
-            headers.insert("x-client-request-id", header_value);
+        // Session affinity is a session/thread id in a header. The first-party service uses it for
+        // cache affinity; a configured endpoint gets neither, and no `x-codex-*` header at all.
+        if self.sends_provider_affinity() {
+            if let Ok(header_value) = HeaderValue::from_str(&responses_metadata.thread_id) {
+                headers.insert("x-client-request-id", header_value);
+            }
+            headers.extend(build_session_headers(
+                Some(self.responses_session_id(responses_metadata)),
+                Some(responses_metadata.thread_id.to_string()),
+            ));
         }
-        headers.extend(build_session_headers(
-            Some(self.responses_session_id(responses_metadata)),
-            Some(responses_metadata.thread_id.to_string()),
-        ));
-        headers.extend(self.build_responses_compatibility_headers(responses_metadata));
+        headers.extend(self.build_responses_marker_headers(responses_metadata));
         if let Some(routing_hint) = &responses_metadata.routing_hint {
             headers.insert(X_CODEX_ROUTING_HINT_HEADER, routing_hint.clone());
         }
@@ -1501,8 +1590,16 @@ impl<'a> ResponsesHttpExecutor<'a> {
         use_responses_lite: bool,
     ) -> ApiResponsesOptions {
         ApiResponsesOptions {
-            session_id: Some(self.client.responses_session_id(responses_metadata)),
-            thread_id: Some(responses_metadata.thread_id.to_string()),
+            // `session-id`/`thread-id` are the same session identity the first-party service uses
+            // for cache affinity. A configured endpoint receives neither header.
+            session_id: self
+                .client
+                .sends_provider_affinity()
+                .then(|| self.client.responses_session_id(responses_metadata)),
+            thread_id: self
+                .client
+                .sends_provider_affinity()
+                .then(|| responses_metadata.thread_id.to_string()),
             session_source: Some(self.client.state.session_source.clone()),
             extra_headers: {
                 let mut headers = build_responses_headers(
@@ -1510,10 +1607,7 @@ impl<'a> ResponsesHttpExecutor<'a> {
                     Some(turn_state),
                 );
                 add_originator_header(&mut headers, self.client.state.originator.as_str());
-                headers.extend(
-                    self.client
-                        .build_responses_compatibility_headers(responses_metadata),
-                );
+                headers.extend(self.client.build_responses_marker_headers(responses_metadata));
                 if let Some(header_value) = self.client.generate_attestation_header_for().await {
                     headers.insert(X_OAI_ATTESTATION_HEADER, header_value);
                 }
@@ -1910,11 +2004,12 @@ impl ResponsesHttpExecutor<'_> {
             if self.client.uses_codex_backend(client_setup.auth.as_ref()) {
                 request.request_country = responses_metadata.request_country.clone();
             }
-            self.client.set_guardian_metadata(
+            self.client.set_request_markers(
                 &mut request.client_metadata,
                 responses_metadata.parent_response_id.as_deref(),
                 client_setup.auth.as_ref(),
                 &responses_headers,
+                responses_metadata,
             );
             if is_guardian_reviewer(&responses_headers) {
                 request.service_tier = None;
@@ -2203,11 +2298,9 @@ impl ModelClientSession {
                 }
             }
 
-            let mut client_metadata = self.client.build_ws_client_metadata(
-                responses_metadata,
-                include_internal,
-                model_info.use_responses_lite,
-            );
+            let mut client_metadata = self
+                .client
+                .build_ws_client_metadata(model_info.use_responses_lite, responses_metadata);
             if let Some(turn_state) = self.turn_state.get() {
                 client_metadata.insert(X_CODEX_TURN_STATE_HEADER.to_string(), turn_state.clone());
             }
@@ -2296,11 +2389,12 @@ impl ModelClientSession {
                 ),
                 ..ResponseCreateWsRequest::from(request.as_ref())
             };
-            self.client.set_guardian_metadata(
+            self.client.set_request_markers(
                 &mut ws_payload.client_metadata,
                 responses_metadata.parent_response_id.as_deref(),
                 client_setup.auth.as_ref(),
                 &responses_headers,
+                responses_metadata,
             );
             if !warmup {
                 self.client.check_generation_start(responses_metadata)?;
@@ -2313,7 +2407,11 @@ impl ModelClientSession {
                 &mut ws_payload.client_metadata,
             );
             let mut ws_request = ResponsesWsRequest::ResponseCreate(ws_payload);
-            stamp_ws_stream_request_start_ms(&mut ws_request);
+            // boa-codex (task 15): the start stamp is transport telemetry for the first-party
+            // service; a configured endpoint's frame carries only the behavior flags.
+            if self.client.sends_provider_affinity() {
+                stamp_ws_stream_request_start_ms(&mut ws_request);
+            }
             let ResponsesWsRequest::ResponseCreate(payload) = &ws_request;
             let bounded_input = tool_metadata::bounded_input(&ws_request, payload.input);
             if let Some(input) = bounded_input.as_deref() {

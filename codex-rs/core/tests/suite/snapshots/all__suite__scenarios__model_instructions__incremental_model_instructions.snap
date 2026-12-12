@@ -14,7 +14,7 @@ Settings:
   store: false
   stream: true
   tool_choice: "auto"
--- request 1 (turn) --
+-- request 1 (request) --
 00:additional_tools/developer (2; hash=1b6c4df7ada3cc9a):
         - namespace/functions; hash=e36bff70dcbcabf8
           - function/exec_command
@@ -46,7 +46,7 @@ Settings:
     </environment_context>
 04:message/user:
     Begin work.
--- request 2 (turn) --
+-- request 2 (request) --
 05:message/developer:
     <model_instructions>
     The following instructions replace the previous base instructions:
@@ -55,15 +55,15 @@ Settings:
     </model_instructions>
 06:message/user:
     Continue with refreshed instructions.
--- request 3 (turn) --
+-- request 3 (request) --
 07:message/user:
     Continue without further changes.
--- request 4 (compaction) --
+-- request 4 (request) --
 08:compaction_trigger
 
 ## Window 2 (after request 4: input diverged at item 01)
 Settings: same as window 1
--- request 5 (turn) --
+-- request 5 (request) --
 00:additional_tools/developer (2; hash=1b6c4df7ada3cc9a):
         - namespace/functions; hash=e36bff70dcbcabf8
           - function/exec_command

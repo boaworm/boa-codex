@@ -230,14 +230,17 @@ async fn exec_resume_last_appends_to_existing_file() -> anyhow::Result<()> {
     assert_eq!(requests.len(), 2);
     for request in &requests {
         let body = request.body_json();
-        let metadata: Value = serde_json::from_str(
-            body["client_metadata"]["x-codex-turn-metadata"]
-                .as_str()
-                .context("canonical turn metadata")?,
-        )?;
-        assert_eq!(
-            (&metadata["thread_id"], &metadata["turn_trigger"]),
-            (&meta["payload"]["id"], &serde_json::json!("exec"))
+        // Which thread the rollout belongs to, and the fact that `codex exec` started the turn, are
+        // host-side facts. They used to sit in a blob copied into every request; a request carries
+        // neither of them now.
+        responses::assert_no_codex_identity(&body)
+            .context("a request body must not carry Codex identity")?;
+        let thread_id = meta["payload"]["id"]
+            .as_str()
+            .context("the rollout should name its thread")?;
+        assert!(
+            !responses::scrubbed_body_for_identity_scan(&body).contains(thread_id),
+            "a request must not name the thread it resumes: {body}"
         );
     }
     let resumed_request = requests[1].body_json().to_string();

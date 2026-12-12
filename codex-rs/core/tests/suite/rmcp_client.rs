@@ -1894,17 +1894,9 @@ async fn startup_prewarm_connects_before_delayed_mcp_tools_then_reuses_socket(
     assert_eq!(prewarm["generate"].as_bool(), Some(false));
     assert!(prewarm.get("previous_response_id").is_none());
     assert_eq!(prewarm["service_tier"].as_str(), Some(service_tier));
-    let metadata: Value = serde_json::from_str(
-        prewarm["client_metadata"]["x-codex-turn-metadata"]
-            .as_str()
-            .context("prewarm should include turn metadata")?,
-    )?;
-    if use_responses_lite {
-        assert!(
-            metadata["tool_namespaces_info"][namespace]["functions"]["echo"].is_object(),
-            "Responses Lite prewarm metadata should reflect discovered MCP tools: {metadata:?}"
-        );
-    }
+    // The prewarm frame carries the request and nothing else: no `client_metadata`, so neither the
+    // tool inventory nor any Codex identifier is copied next to it.
+    assert_eq!(prewarm.get("client_metadata"), None);
 
     fixture.submit_text_turn("hello").await?;
     let first_turn = tokio::time::timeout(
@@ -2416,19 +2408,9 @@ async fn stdio_mcp_tool_call_includes_sandbox_state_meta(
         .await?;
 
     let initial_request = initial_mock.single_request().body_json();
-    let response_metadata: Value = serde_json::from_str(
-        initial_request["client_metadata"]["x-codex-turn-metadata"]
-            .as_str()
-            .expect("responses request should include turn metadata"),
-    )?;
-    assert_eq!(
-        response_metadata["node_repl_auto_review_required"],
-        json!(node_repl_auto_review_required),
-    );
-    assert_eq!(
-        response_metadata["node_repl_disabled"],
-        json!(node_repl_disabled)
-    );
+    // The model request no longer carries a copy of the turn state; the tool receives the same
+    // flags in its own `_meta`, which this test reads back from the tool output below.
+    assert_eq!(initial_request.get("client_metadata"), None);
 
     let final_request = final_mock.single_request();
     if attachment_owned_permissions {
@@ -2477,10 +2459,16 @@ async fn stdio_mcp_tool_call_includes_sandbox_state_meta(
         meta.get("openai/confirmation_policies"),
         expected_policies.as_ref(),
     );
+    // A third-party MCP server is given the call id it needs to answer this call, and nothing that
+    // identifies the session, thread, window or item behind it.
     assert_eq!(
-        output_json["threadId"],
-        json!(fixture.session_configured.thread_id.to_string()),
+        output_json.get("threadId"),
+        None,
+        "an MCP server must not be given the thread id"
     );
+    assert_eq!(output_json.get("sessionId"), None);
+    assert_eq!(output_json.get("windowId"), None);
+    assert_eq!(output_json.get("itemId"), None);
     assert_eq!(output_json["callId"], json!(call_id));
 
     let sandbox_meta = meta

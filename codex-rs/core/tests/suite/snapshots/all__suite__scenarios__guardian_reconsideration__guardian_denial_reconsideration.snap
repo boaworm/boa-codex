@@ -5,7 +5,7 @@ expression: snapshot
 Scenario: Guardian retries the same request after a denial and preserves evidence for the next review. Only selected assessments enter history. Parent and reviewer streams are grouped.
 
 ## Window 1
--- request 1 (turn) --
+-- request 1 (request) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
 01:message/developer[2]:
@@ -18,7 +18,7 @@ Scenario: Guardian retries the same request after a denial and preserves evidenc
     <ENVIRONMENT_CONTEXT>
 03:message/user:
     Write the marker file if the security policy permits it.
--- request 2 (turn) --
+-- request 2 (request) --
 04:function_call/exec_command:{"cmd":"echo reconsidered > reconsideration.txt","justification":"Write the requested marker.","sandbox_permissions":"require_escalated"}
 05:function_call_output:Chunk ID: <CHUNK_ID>
     Wall time: <DURATION> seconds
@@ -26,7 +26,7 @@ Scenario: Guardian retries the same request after a denial and preserves evidenc
     Original token count: 0
     Output:
 
--- request 3 (turn) --
+-- request 3 (request) --
 06:function_call/exec_command:{"cmd":"echo followup > followup.txt","justification":"Write the followup marker.","sandbox_permissions":"require_escalated"}
 07:function_call_output:Chunk ID: <CHUNK_ID>
     Wall time: <DURATION> seconds
@@ -36,7 +36,7 @@ Scenario: Guardian retries the same request after a denial and preserves evidenc
 
 
 ## Window 2 (after request 3: input diverged at item 00, settings changed (model, parallel_tool_calls, prompt_cache_key, reasoning, text, tools))
--- request 4 (turn) --
+-- request 4 (request) --
 00:additional_tools/developer (1; hash=bbdbc99401a1afb0):
         - namespace/functions; hash=42a1e6648ccef1f0
           - custom/exec
@@ -97,7 +97,7 @@ Scenario: Guardian retries the same request after a denial and preserves evidenc
 
     [17] >>> APPROVAL REQUEST END
 
--- request 5 (turn) --
+-- request 5 (request) --
 05:custom_tool_call/exec:text('retained evidence');
 06:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds
@@ -105,7 +105,7 @@ Scenario: Guardian retries the same request after a denial and preserves evidenc
      | retained evidence
 
 ## Window 3 (after request 5: input repeated)
--- request 6 (turn) --
+-- request 6 (request) --
 00:additional_tools/developer (1; hash=bbdbc99401a1afb0):
         - namespace/functions; hash=42a1e6648ccef1f0
           - custom/exec
@@ -171,7 +171,7 @@ Scenario: Guardian retries the same request after a denial and preserves evidenc
     Wall time <DURATION> seconds
     Output:
      | retained evidence
--- request 7 (turn) --
+-- request 7 (request) --
 07:message/assistant:
     {"outcome":"allow"}
 08:message/developer:

@@ -1395,13 +1395,18 @@ async fn guardian_reuse_respects_effective_policy_and_personality_opt_out(
             format!("captured template: {policy}\n\n{contract}\n")
         );
     }
-    let thread_ids = requests
-        .iter()
-        .map(|request| request.body_json()["client_metadata"]["thread_id"].clone())
-        .collect::<Vec<_>>();
-    assert_eq!(thread_ids[0] == thread_ids[1], configured_policy.is_some());
-    assert_eq!(thread_ids[1], thread_ids[2]);
-    assert_ne!(thread_ids[2], thread_ids[3]);
+    // boa-codex (task 15): which reviewer thread served a request used to be read from the
+    // `client_metadata.thread_id` it carried. This test's provider is a configured endpoint, which
+    // is sent no thread identity at all any more, so reuse is no longer observable on the wire;
+    // what is checked is that none leaks.
+    for request in &requests {
+        assert_eq!(request.thread_id_header(), None);
+        assert!(
+            request.body_json()["client_metadata"]
+                .get("thread_id")
+                .is_none()
+        );
+    }
     Ok(())
 }
 
@@ -1766,12 +1771,13 @@ async fn guardian_review_request_layout_matches_model_visible_request_snapshot()
         Some(codex_analytics::GuardianReviewSessionKind::TrunkNew)
     ));
     let request = request_log.single_request();
-    let turn_metadata: serde_json::Value = serde_json::from_str(
-        &request
-            .header("x-codex-turn-metadata")
-            .expect("guardian turn metadata"),
-    )?;
-    assert_eq!(turn_metadata["turn_trigger"], "guardian_review");
+    // boa-codex (task 15): no turn metadata blob is sent any more; the role marker is what says
+    // this is a Guardian review.
+    assert_eq!(request.header("x-codex-turn-metadata"), None);
+    assert_eq!(
+        request.header("x-openai-subagent").as_deref(),
+        Some("guardian")
+    );
     let request_body = request.body_json();
     assert!(
         request_body.get("tools").is_none(),
@@ -3252,7 +3258,6 @@ async fn guardian_ephemeral_retry_preserves_parallel_trunk_and_fork_history() ->
             serde_json::from_slice::<serde_json::Value>(&requests[2])?;
         let retried_ephemeral_request_body =
             serde_json::from_slice::<serde_json::Value>(&requests[3])?;
-        let mut reviewer_turn_ids = std::collections::BTreeSet::new();
         for (body, expected_root) in [
             (&first_request_body, Some("causal-root-turn")),
             (&second_request_body, Some("causal-root-turn")),
@@ -3261,12 +3266,13 @@ async fn guardian_ephemeral_retry_preserves_parallel_trunk_and_fork_history() ->
         ] {
             assert_parent_turn(body, Some(turn.sub_id.as_str()))?;
             assert_root_turn(body, expected_root)?;
-            assert_ne!(body["client_metadata"]["turn_id"], turn.sub_id);
-            reviewer_turn_ids.insert(
-                body["client_metadata"]["turn_id"].as_str().expect("reviewer turn id")
+            // boa-codex (task 15): no request names a turn any more.
+            assert!(
+                body["client_metadata"].get("turn_id").is_none(),
+                "a request must not name its turn: {}",
+                body["client_metadata"]
             );
         }
-        assert_eq!(reviewer_turn_ids.len(), 4);
         assert_eq!(
             second_request_body["prompt_cache_key"],
             failed_ephemeral_request_body["prompt_cache_key"],
@@ -3315,12 +3321,18 @@ async fn guardian_ephemeral_retry_preserves_parallel_trunk_and_fork_history() ->
             .attachment
             .expect("failed ephemeral review survives cleanup and subsequent allowed reviews");
         let record: serde_json::Value = serde_json::from_slice(&feedback.buffer)?;
+        // boa-codex (task 15): the reviewer's thread is no longer on the wire to compare with;
+        // the record still names its own reviewer thread, distinct from the reviewed one.
+        let reviewer_thread_id = record["reviewer_thread_id"]
+            .as_str()
+            .expect("reviewer thread id");
+        ThreadId::from_string(reviewer_thread_id).expect("reviewer thread id is a thread id");
+        assert_ne!(reviewer_thread_id, session.thread_id().to_string());
         assert_eq!(
             serde_json::json!({
                 "reviewed_thread_id": record["reviewed_thread_id"],
                 "reviewed_turn_id": record["reviewed_turn_id"],
                 "target_item_id": record["target_item_id"],
-                "reviewer_thread_id": record["reviewer_thread_id"],
                 "status": record["status"],
                 "decision": record["decision"],
                 "command": serde_json::from_str::<serde_json::Value>(
@@ -3331,7 +3343,6 @@ async fn guardian_ephemeral_retry_preserves_parallel_trunk_and_fork_history() ->
                 "reviewed_thread_id": session.thread_id(),
                 "reviewed_turn_id": turn.sub_id,
                 "target_item_id": "shell-guardian-3",
-                "reviewer_thread_id": failed_ephemeral_request_body["client_metadata"]["thread_id"],
                 "status": "invalid_decision",
                 "decision": "not valid guardian json",
                 "command": ["git", "push"],

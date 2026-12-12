@@ -571,6 +571,22 @@ impl ModelProviderInfo {
         self.name == OPENAI_PROVIDER_NAME
     }
 
+    /// boa-codex (task 15): whether requests go to OpenAI's own service, the only endpoint that is
+    /// sent session affinity (`prompt_cache_key`, `session-id`, `thread-id`). The provider's name
+    /// alone is not enough: a `[model_providers]` block named "OpenAI" that points at another
+    /// server is a configured endpoint and gets no session identity. The built-in provider
+    /// ([`Self::create_openai_provider`], marked by the runtime-only
+    /// `include_internal_metadata`, which no config file can set) and a block whose `base_url` is
+    /// an OpenAI host are first party.
+    pub fn is_first_party_endpoint(&self) -> bool {
+        self.is_openai()
+            && (self.include_internal_metadata
+                || self
+                    .base_url
+                    .as_deref()
+                    .is_none_or(codex_http_client::is_openai_api_url))
+    }
+
     pub fn supports_codex_backend_routes(&self) -> bool {
         self.is_openai()
             && self.base_url.as_deref().is_none_or(|base_url| {

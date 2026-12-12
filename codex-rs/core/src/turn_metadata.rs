@@ -56,10 +56,34 @@ const REASONING_EFFORT_KEY: &str = "reasoning_effort";
 const USER_INPUT_REQUESTED_DURING_TURN_KEY: &str = "user_input_requested_during_turn";
 const WORKSPACE_KIND_KEY: &str = "workspace_kind";
 
+/// The client-metadata key that acknowledges a reviewed block so the endpoint admits the
+/// continuation. The value is the opaque acknowledgement the endpoint itself handed out.
+pub(crate) const MISALIGNMENT_OVERRIDE_KEY: &str = "misalignment_override";
+
 fn is_targeted_continuation(value: &str) -> bool {
     serde_json::from_str::<Value>(value).is_ok_and(|value| value.get("review_target").is_some())
 }
 
+/// Remove everything from a tool request's metadata that identifies the user, this machine, this
+/// repository, or this session: the installation id, the session/thread/turn/window identifiers,
+/// and `workspaces`, whose keys are repository paths and whose values are git remote URLs, the
+/// HEAD commit and a dirty flag.
+fn without_request_identity(mut metadata: CodexResponsesMetadata) -> CodexResponsesMetadata {
+    metadata.installation_id.clear();
+    metadata.session_id.clear();
+    metadata.thread_id.clear();
+    metadata.window_id.clear();
+    metadata.window_number = None;
+    metadata.context_window_id = None;
+    metadata.turn_id = None;
+    metadata.forked_from_thread_id = None;
+    metadata.forked_from_ordinal_exclusive = None;
+    metadata.parent_thread_id = None;
+    metadata.parent_turn_id = None;
+    metadata.root_turn_id = None;
+    metadata.workspaces = BTreeMap::new();
+    metadata
+}
 /// Captured execution settings shared by Responses and MCP metadata.
 pub(crate) struct ExecutionMetadata<'a> {
     pub(crate) model: &'a str,
@@ -281,7 +305,28 @@ impl TurnMetadataState {
         }
     }
 
+    /// `_meta` for a tool call that leaves this machine: an external MCP server.
+    ///
+    /// The identifiers and the workspace list are removed. An MCP server runs third-party code, and
+    /// a reverse proxy, gateway or `HTTPS_PROXY` in front of it would otherwise read the
+    /// installation id, the session, thread, turn and window ids, the repository's absolute path
+    /// (which contains the user name), its git remote URLs, the HEAD commit and a dirty flag.
     pub(crate) fn current_meta_value_for_mcp_request(
+        &self,
+        execution: ExecutionMetadata<'_>,
+    ) -> Option<serde_json::Value> {
+        self.current_meta_value_for_tool_request(
+            without_request_identity(self.mcp_metadata_template()),
+            execution,
+        )
+    }
+
+    /// Metadata for a hook request.
+    ///
+    /// A hook is a command the user configured and trusts, run locally rather than sent to a
+    /// server, and its contract includes the session and thread identifiers, so this keeps the
+    /// snapshot as captured.
+    pub(crate) fn current_meta_value_for_hook_request(
         &self,
         execution: ExecutionMetadata<'_>,
     ) -> Option<serde_json::Value> {
@@ -292,9 +337,13 @@ impl TurnMetadataState {
         &self,
         execution: ExecutionMetadata<'_>,
     ) -> Option<serde_json::Value> {
-        // Native extensions need configured Responses metadata for request attribution,
-        // which the MCP template omits for external servers.
-        self.current_meta_value_for_tool_request(self.responses_metadata_template(), execution)
+        // Native extensions need configured Responses metadata for request attribution, which the
+        // MCP template omits. An extension forwards this snapshot to its own endpoint (web search,
+        // image generation), so it loses the identifiers and the workspace list as well.
+        self.current_meta_value_for_tool_request(
+            without_request_identity(self.responses_metadata_template()),
+            execution,
+        )
     }
 
     fn current_meta_value_for_tool_request(
@@ -304,11 +353,11 @@ impl TurnMetadataState {
     ) -> Option<serde_json::Value> {
         if responses_metadata
             .extra
-            .get("misalignment_override")
+            .get(MISALIGNMENT_OVERRIDE_KEY)
             .is_some_and(|value| is_targeted_continuation(value))
         {
             // A review target is for Responses admission, not external tools or hooks.
-            responses_metadata.extra.remove("misalignment_override");
+            responses_metadata.extra.remove(MISALIGNMENT_OVERRIDE_KEY);
         }
         execution.apply_to(&mut responses_metadata);
         // Never serialize harness-owned tool inventory for tool requests.
@@ -347,12 +396,12 @@ impl TurnMetadataState {
         if matches!(request_kind, CodexResponsesRequestKind::Compaction(_))
             && metadata
                 .extra
-                .get("misalignment_override")
+                .get(MISALIGNMENT_OVERRIDE_KEY)
                 .is_some_and(|value| is_targeted_continuation(value))
         {
             // Target-based intent belongs to the pending turn, not compaction. Preserve the
             // legacy timestamp path until servers can admit pre-turn compaction separately.
-            metadata.extra.remove("misalignment_override");
+            metadata.extra.remove(MISALIGNMENT_OVERRIDE_KEY);
         }
         CodexResponsesMetadata {
             installation_id,
@@ -424,7 +473,7 @@ impl TurnMetadataState {
             .filter(|(key, _)| {
                 !matches!(
                     key.as_str(),
-                    "misalignment_override" | "parent_response_id" | "mcp_request_meta"
+                    MISALIGNMENT_OVERRIDE_KEY | "parent_response_id" | "mcp_request_meta"
                 )
             })
             .map(|(key, value)| (key.clone(), value.clone()))
@@ -445,7 +494,7 @@ impl TurnMetadataState {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let continuation = current
-            .get("misalignment_override")
+            .get(MISALIGNMENT_OVERRIDE_KEY)
             .filter(|value| is_targeted_continuation(value))
             .cloned();
         if let Some(replacement) = replacement {
@@ -454,7 +503,7 @@ impl TurnMetadataState {
         current.extend(patch);
         if let Some(continuation) = continuation {
             // Steering may update other metadata, but cannot replace the reviewed block.
-            current.insert("misalignment_override".to_string(), continuation);
+            current.insert(MISALIGNMENT_OVERRIDE_KEY.to_string(), continuation);
         }
     }
 
@@ -464,7 +513,7 @@ impl TurnMetadataState {
     ) {
         let mut metadata = filter_extra_metadata(responses_api_metadata);
         // Only explicit per-turn metadata can acknowledge a reviewed block.
-        metadata.remove("misalignment_override");
+        metadata.remove(MISALIGNMENT_OVERRIDE_KEY);
         *self
             .responses_api_metadata
             .write()

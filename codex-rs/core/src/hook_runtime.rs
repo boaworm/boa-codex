@@ -364,7 +364,7 @@ fn build_request_metadata(
         .unwrap_or(turn_context.initial_settings.as_ref());
     turn_context
         .turn_metadata_state
-        .current_meta_value_for_mcp_request(ExecutionMetadata::from_settings(settings))
+        .current_meta_value_for_hook_request(ExecutionMetadata::from_settings(settings))
         .map(|turn_metadata| {
             Map::from_iter([(
                 crate::X_CODEX_TURN_METADATA_HEADER.to_string(),

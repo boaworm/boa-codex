@@ -17,6 +17,7 @@ use axum::Router;
 use axum::extract::State;
 use axum::extract::ws::Message;
 use axum::extract::ws::WebSocketUpgrade;
+use axum::http::HeaderMap;
 use axum::http::header;
 use axum::response::IntoResponse;
 use axum::routing::get;
@@ -176,7 +177,6 @@ struct MockResponsesState {
     luna_requests: Mutex<Vec<Value>>,
     luna_connections: AtomicUsize,
     luna_completions: AtomicUsize,
-    root_thread_id: Mutex<Option<String>>,
     allow_luna: Notify,
     luna_gates: Vec<Notify>,
     allow_guardian_review: Notify,
@@ -382,8 +382,26 @@ async fn wait_for_guardian_reviews(state: &MockResponsesState, expected: usize) 
     Ok(())
 }
 
+/// Whether a request comes from an internal review session.
+///
+/// A request carries no `client_metadata` at all for an endpoint that is not the first-party service,
+/// and this suite talks to a mock, so the marker a mock can still read is the `x-openai-subagent`
+/// header: it names the kind of agent that asks and identifies nobody.
+fn is_review_request(headers: &HeaderMap) -> bool {
+    headers
+        .get("x-openai-subagent")
+        .and_then(|value| value.to_str().ok())
+        == Some("guardian")
+}
+
+/// Whether the request comes from a spawned agent rather than from the root conversation.
+fn is_child_agent_request(headers: &HeaderMap) -> bool {
+    headers.contains_key("x-openai-subagent")
+}
+
 async fn parent_response(
     State(state): State<Arc<MockResponsesState>>,
+    headers: HeaderMap,
     Json(request): Json<Value>,
 ) -> impl IntoResponse {
     let events = if request["input"].as_array().is_some_and(|input| {
@@ -407,11 +425,7 @@ async fn parent_response(
         ]
     } else if request["model"] == "gpt-5.6-luna" {
         luna_response(&state, request).await
-    } else if request
-        .pointer("/client_metadata/x-openai-subagent")
-        .and_then(Value::as_str)
-        == Some("guardian")
-    {
+    } else if is_review_request(&headers) {
         state
             .guardian_requests
             .lock()
@@ -451,11 +465,9 @@ async fn parent_response(
             responses::ev_assistant_message("guardian-assessment", &assessment),
             responses::ev_completed("guardian-review"),
         ]
-    } else if state.root_worker
-        && request
-            .pointer("/client_metadata/x-codex-parent-thread-id")
-            .is_none()
-    {
+    } else if state.root_worker && !is_child_agent_request(&headers) {
+        // The root conversation sends no role marker; a spawned worker's request carries its own.
+        // Which thread spawned which agent is no longer on the request at all.
         let root_request = state.root_requests.fetch_add(1, Ordering::SeqCst);
         if state.compact_root_after_answer && root_request == 4 {
             let input = request["input"].as_array().expect("root model input");
@@ -598,15 +610,15 @@ async fn parent_response(
 }
 
 async fn luna_response(state: &MockResponsesState, request: Value) -> Vec<Value> {
-    let is_root_sample = state.root_worker
-        && state
-            .root_thread_id
-            .lock()
-            .expect("root thread lock should not be poisoned")
-            .as_ref()
-            .is_some_and(|thread_id| {
-                request["prompt_cache_key"] == format!("guardian-v2:{thread_id}")
-            });
+    // A classification request no longer names the thread it scores: the cache key that scoped it to a
+    // thread is session identity and stays home from an endpoint that is not the first-party service.
+    // A sample of the root's own action is still told apart by what it scores - only the root makes
+    // collaboration calls - because the root's score must not wait on a gate that only a worker's
+    // review can release.
+    let is_root_sample = state.root_worker && {
+        let input = request["input"].to_string();
+        input.contains("spawn_agent") || input.contains("followup_task")
+    };
     if !is_root_sample {
         let index = {
             let mut requests = state.luna_requests.lock().expect("Luna request lock");
@@ -1024,10 +1036,6 @@ async fn guardian_v2_routes_scoped_tool_approvals(
         }
     };
     let thread_id = thread.id;
-    *responses_state
-        .root_thread_id
-        .lock()
-        .expect("root thread lock should not be poisoned") = Some(thread_id.clone());
     let mut turn_input = vec![UserInput::Text {
         text: if matches!(lifecycle, ThreadLifecycle::RootUserInputCompaction) {
             // Exceed the full-text storage cap; the bounded root excerpt must survive
@@ -1081,9 +1089,13 @@ async fn guardian_v2_routes_scoped_tool_approvals(
 
     if classifier_in_scope {
         let luna_request = wait_for_luna_request(responses_state.as_ref(), /*index*/ 0).await?;
-        assert_eq!(
-            luna_request["prompt_cache_key"],
-            format!("guardian-v2:{reviewed_thread_id}")
+        // The classifier request does not say which thread it scores - the cache key that scoped it
+        // was that thread's id, and an endpoint that is not the first-party service is sent neither it
+        // nor any other request metadata. The thread under review comes from the protocol instead.
+        responses::assert_no_codex_identity(&luna_request)?;
+        assert!(
+            luna_request.get("prompt_cache_key").is_none(),
+            "a configured endpoint is sent no session-derived cache key"
         );
         if let Some(skill_path) = root_skill.as_ref() {
             let trusted_message = luna_request["input"]
@@ -1619,10 +1631,13 @@ async fn guardian_v2_routes_scoped_tool_approvals(
             .guardian_requests
             .lock()
             .expect("Guardian requests");
-        assert_eq!(
-            reviews[0]["client_metadata"]["thread_id"],
-            reviews[1]["client_metadata"]["thread_id"]
-        );
+        // Which reviewer session answered both reviews is not on the requests: a reviewer's request
+        // carries no session identity for an endpoint that is not the first-party service, and this
+        // suite talks to a mock. The reuse shows up in what the second review sends - it does not
+        // repeat the omission notice, checked above - and the requests say nothing about this session.
+        for review in [&reviews[0], &reviews[1]] {
+            responses::assert_no_codex_identity(review)?;
+        }
         for (review, start, end) in [
             (&reviews[0], ">>> TRANSCRIPT START", ">>> TRANSCRIPT END"),
             (
@@ -1891,9 +1906,14 @@ async fn guardian_v2_routes_scoped_tool_approvals(
                 "rebuilding must restore the earlier user instructions"
             );
         }
-        assert_eq!(
-            post_authorization_change_sample["prompt_cache_key"],
-            format!("guardian-v2:{reviewed_thread_id}")
+        // Nothing on this request says which thread it scores, and it carries no cache key for a
+        // configured endpoint; the thread it scores is the one the protocol named for the review.
+        responses::assert_no_codex_identity(&post_authorization_change_sample)?;
+        assert!(
+            post_authorization_change_sample
+                .get("prompt_cache_key")
+                .is_none(),
+            "a configured endpoint is sent no session-derived cache key"
         );
         assert!(
             sync_review_fragments(&post_authorization_change_sample).is_empty(),
@@ -2014,18 +2034,16 @@ async fn guardian_v2_routes_scoped_tool_approvals(
                     .contains("The destination is not authorized.")
             );
         }
-        let reviewer_id = responses_state
-            .guardian_requests
-            .lock()
-            .expect("Guardian requests")[0]["client_metadata"]["thread_id"]
-            .as_str()
-            .expect("reviewer ID")
-            .to_owned();
-        let state_db = StateRuntime::init(
-            codex_state::SqliteConfig::new_for_testing(codex_home.path().abs()),
-            "mock_provider".to_owned(),
-        )
-        .await?;
+        // No request names the reviewer's thread any more, so it is taken from where it is recorded:
+        // the persisted thread whose session source says it is a Guardian review.
+        let sqlite = codex_state::SqliteConfig::new_for_testing(codex_home.path().abs());
+        let reviewer_id = codex_state::read_thread_state_audit_rows(&sqlite)
+            .await?
+            .into_iter()
+            .find(|row| row.source == r#"{"subagent":{"other":"guardian"}}"#)
+            .map(|row| row.id)
+            .expect("the reviewer's thread should be persisted");
+        let state_db = StateRuntime::init(sqlite, "mock_provider".to_owned()).await?;
         let metadata = state_db
             .get_thread(codex_protocol::ThreadId::from_string(&reviewer_id)?)
             .await?
@@ -2121,16 +2139,14 @@ async fn guardian_v2_trusts_invoked_user_skills_but_rejects_repository_forgery()
         .route(
             "/v1/responses",
             get(luna_websocket).post(
-                move |State(state): State<Arc<MockResponsesState>>, Json(request): Json<Value>| {
+                move |State(state): State<Arc<MockResponsesState>>,
+                      headers: HeaderMap,
+                      Json(request): Json<Value>| {
                     let parent_responses = Arc::clone(&parent_responses);
                     let parent_requests = Arc::clone(&recorded_parent_requests);
                     async move {
-                        if request
-                            .pointer("/client_metadata/x-openai-subagent")
-                            .and_then(Value::as_str)
-                            == Some("guardian")
-                        {
-                            return parent_response(State(state), Json(request))
+                        if is_review_request(&headers) {
+                            return parent_response(State(state), headers, Json(request))
                                 .await
                                 .into_response();
                         }

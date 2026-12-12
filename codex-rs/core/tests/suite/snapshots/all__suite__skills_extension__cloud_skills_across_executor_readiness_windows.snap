@@ -27,7 +27,7 @@ Settings:
       - function/read
     - tool_search: # Tool discovery  Searches over deferred tool metadata with BM25 and exposes matching tools for t...; args=[limit, query]; hash=b573ed69c0b0e6c7
     - web_search; hash=f103e327c6870a46
--- request 1 (turn) --
+-- request 1 (request) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
 01:message/developer[4]:
@@ -54,7 +54,7 @@ Settings:
 Settings: relative to window 1
   tools (9; hash=bb0e8f9a4afbaf27):
     ~ function/exec_command: Runs a command in a PTY, returning output or a session ID for ongoing interaction.; args=[cmd, justification, login, max_output_tokens, prefix_rule, sandbox_permissions, shell, tty, workdir, yield_time_ms]; hash=24f4b6739dd5d940
--- request 2 (turn) --
+-- request 2 (request) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
 01:message/developer[4]:
@@ -83,7 +83,7 @@ Settings: relative to window 1
 07:message/developer[2]:
     [01] <SKILLS_INSTRUCTIONS>
     [02] <SKILLS_INSTRUCTIONS>
--- request 3 (turn) --
+-- request 3 (request) --
 08:message/user:
     Inspect the available skills again.
 
@@ -100,7 +100,7 @@ Settings: relative to window 2
     - removed namespace/skills
     - removed tool_search
     - removed web_search
--- request 4 (compaction) --
+-- request 4 (request) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
 01:message/developer[4]:
@@ -136,7 +136,7 @@ Settings: relative to window 2
 
 ## Window 4 (after request 4: input diverged at item 01)
 Settings: same as window 1
--- request 5 (turn) --
+-- request 5 (request) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
 01:message/user:
@@ -173,7 +173,7 @@ Settings: same as window 1
 
 ## Window 5 (after request 5)
 Settings: same as window 2
--- request 6 (turn) --
+-- request 6 (request) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
 01:message/user:

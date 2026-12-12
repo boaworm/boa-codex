@@ -696,21 +696,9 @@ async fn recover_turn_if_idle_preserves_id_and_resumes_plan_mode() {
     .await;
 
     let request = response_mock.single_request();
-    let turn_metadata: Value = serde_json::from_str(
-        request
-            .header("x-codex-turn-metadata")
-            .as_deref()
-            .expect("recovered turn should include turn metadata"),
-    )
-    .expect("recovered turn metadata should be valid JSON");
-    assert_eq!(
-        (
-            turn_metadata.get("turn_trigger"),
-            turn_metadata.get("parent_turn_id"),
-            turn_metadata["root_turn_id"].as_str(),
-        ),
-        (None, None, Some(turn_id))
-    );
+    // A recovered turn is attributed locally. Which turn it recovers, what triggered it and what
+    // started the chain are facts of the host, and the endpoint is told none of them.
+    responses::assert_request_has_no_identity(&request, &[turn_id]);
     let user_input_groups = request.message_input_text_groups("user");
     assert_eq!(user_input_groups.len(), 1);
     assert_eq!(user_input_groups[0].len(), 1);
@@ -954,20 +942,16 @@ async fn recovery_preserves_durable_turn_attribution(
         )
         .await?;
         let request = response.single_request();
-        let metadata: Value = serde_json::from_str(
-            &request
-                .header("x-codex-turn-metadata")
-                .expect("turn metadata"),
-        )?;
-        assert_eq!(
-            (
-                metadata["turn_id"].as_str(),
-                metadata["turn_trigger"].as_str(),
-                metadata["parent_turn_id"].as_str(),
-                metadata["root_turn_id"].as_str(),
-            ),
-            (Some(turn_id.as_str()), trigger, parent, Some(root)),
-            "recovery attempt {attempt}",
+        // The lineage this turn was started with stays in the host: the request carries no turn id,
+        // no trigger, no parent turn and no causal root, whatever the caller passed in.
+        responses::assert_request_has_no_identity(
+            &request,
+            &[
+                turn_id.as_str(),
+                root,
+                trigger.unwrap_or_default(),
+                parent.unwrap_or_default(),
+            ],
         );
     }
     test.codex.submit(Op::Interrupt).await?;
@@ -1007,19 +991,7 @@ async fn recovery_preserves_durable_turn_attribution(
     })
     .await;
     let request = response.single_request();
-    let metadata: Value = serde_json::from_str(
-        &request
-            .header("x-codex-turn-metadata")
-            .expect("turn metadata"),
-    )?;
-    assert_eq!(
-        (
-            metadata["turn_trigger"].as_str(),
-            metadata.get("parent_turn_id"),
-            metadata["root_turn_id"].as_str()
-        ),
-        (Some("composer"), None, Some(next_turn_id.as_str())),
-    );
+    responses::assert_request_has_no_identity(&request, &["composer", next_turn_id.as_str()]);
     Ok(())
 }
 
@@ -1107,13 +1079,8 @@ async fn continue_turn_if_idle_starts_new_turn_with_internal_input() {
             .iter()
             .any(|item| item["name"] == "recovery_info" && item["output"] == "active tab")
     );
-    let metadata: Value = serde_json::from_str(
-        &request
-            .header("x-codex-turn-metadata")
-            .expect("turn metadata"),
-    )
-    .unwrap();
-    assert_eq!(metadata["root_turn_id"], "originating-turn");
+    // The turn this continuation belongs to is the host's business; the endpoint is not told it.
+    responses::assert_request_has_no_identity(&request, &["originating-turn"]);
     let body = request.body_json();
     assert_eq!(body["text"]["format"]["schema"], schema);
     assert_eq!(body["service_tier"], "priority");

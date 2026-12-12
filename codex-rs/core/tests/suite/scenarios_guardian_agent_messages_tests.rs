@@ -295,8 +295,9 @@ async fn encrypted_parent_reply_survives_incremental_guardian_reviews(
         .collect::<Vec<_>>();
     assert_eq!(reviews.len(), 2);
     assert_eq!(
-        reviews[0].body_json()["client_metadata"]["thread_id"],
-        reviews[1].body_json()["client_metadata"]["thread_id"]
+        reviews[0].thread_id_header(),
+        reviews[1].thread_id_header(),
+        "both reviews run in the same Guardian session"
     );
     assert!(reviews[1].input().starts_with(&reviews[0].input()));
     if native_call_namespace.is_none() {

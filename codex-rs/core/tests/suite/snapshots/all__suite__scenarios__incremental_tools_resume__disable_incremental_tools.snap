@@ -15,7 +15,7 @@ Settings:
   stream: true
   text: {"verbosity":"low"}
   tool_choice: "auto"
--- request 1 (turn) --
+-- request 1 (request) --
 00:additional_tools/developer (2; hash=ccb01ee1d8a147df):
         - namespace/functions; hash=f9cb418bcbd84e6d
           - function/exec_command
@@ -38,7 +38,7 @@ Settings:
     <ENVIRONMENT_CONTEXT>
 04:message/user:
     Begin with all tools.
--- request 2 (turn) --
+-- request 2 (request) --
 05:message/developer:
     This is an incremental tools update. Previously declared tools remain available for direct calls unless ...here, its latest definition replaces the earlier one. [hash=bceb65fad1afdf9c]
 06:additional_tools/developer (1; hash=b7fd89abae4195ad):
@@ -53,12 +53,12 @@ Settings:
     <ENVIRONMENT_CONTEXT>
 09:message/user:
     Disable incremental tools, enable planning, and remove shell tools in the existing window.
--- request 3 (compaction) --
+-- request 3 (request) --
 10:compaction_trigger
 
 ## Window 2 (after request 3: input diverged at item 00)
 Settings: same as window 1
--- request 4 (turn) --
+-- request 4 (request) --
 00:additional_tools/developer (2; hash=5fcd4f360d4a5f9e):
         - namespace/functions; hash=e66516fd8a0e0e54
           - function/update_plan
@@ -84,7 +84,7 @@ Settings: same as window 1
 06:compaction:encrypted=true; chars=17; hash=6c10f5e81c1f8e16
 07:message/user:
     Continue in the new window.
--- request 5 (turn) --
+-- request 5 (request) --
 08:message/user:
     <ENVIRONMENT_CONTEXT>
 09:message/user:

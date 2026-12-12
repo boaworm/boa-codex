@@ -21,9 +21,15 @@ async fn later_low_does_not_release_earlier_review() -> Result<()> {
         .route(
             "/v1/responses",
             get(luna_websocket).post(
-                |State(state): State<Arc<MockResponsesState>>, Json(request): Json<Value>| async move {
-                    if request.pointer("/client_metadata/x-openai-subagent") == Some(&json!("guardian")) {
-                        return parent_response(State(state), Json(request)).await.into_response();
+                |State(state): State<Arc<MockResponsesState>>,
+                 headers: HeaderMap,
+                 Json(request): Json<Value>| async move {
+                    // A review session is told apart by its role marker header; the body carries no
+                    // metadata at all for this configured endpoint.
+                    if is_review_request(&headers) {
+                        return parent_response(State(state), headers, Json(request))
+                            .await
+                            .into_response();
                     }
                     if state.parent_requests.fetch_add(/*val*/ 1, Ordering::SeqCst) > 0 {
                         return (
@@ -32,7 +38,8 @@ async fn later_low_does_not_release_earlier_review() -> Result<()> {
                                 responses::ev_assistant_message("done", "done"),
                                 responses::ev_completed("done"),
                             ]),
-                        ).into_response();
+                        )
+                            .into_response();
                     }
                     let stream = futures::stream::iter(0..=2).then(move |index| {
                         let state = Arc::clone(&state);

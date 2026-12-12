@@ -5,7 +5,7 @@ expression: "context_snapshot::format_request_history_snapshot(\"A worker inheri
 Scenario: A worker inherits the parent prefix, then receives its own window hint and instructions. Requests are grouped by parent, then child.
 
 ## Window 1
--- request 1 (turn) --
+-- request 1 (request) --
 00:additional_tools/developer (2; hash=0661cff791bfe74c):
         - namespace/functions; hash=aebb1e20714bc946
           - custom/exec
@@ -45,7 +45,7 @@ Scenario: A worker inherits the parent prefix, then receives its own window hint
     <ENVIRONMENT_CONTEXT>
 07:message/user:
     Give me both results.
--- request 2 (turn) --
+-- request 2 (request) --
 08:message/assistant:
     The first result is ready.
 09:message/assistant:
@@ -54,12 +54,12 @@ Scenario: A worker inherits the parent prefix, then receives its own window hint
     The second result is ready.
 11:message/user:
     Have a worker check both results.
--- request 3 (turn) --
+-- request 3 (request) --
 12:function_call/collaboration.spawn_agent:{"fork_turns":"all","message":"Check both inherited results.","task_name":"worker"}
 13:function_call_output:{"task_name":"/root/worker"}
 
 ## Window 2 (after request 3: input diverged at item 13)
--- request 4 (turn) --
+-- request 4 (request) --
 00:additional_tools/developer (2; hash=0661cff791bfe74c):
         - namespace/functions; hash=aebb1e20714bc946
           - custom/exec

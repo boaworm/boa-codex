@@ -656,7 +656,9 @@ async fn live_reviewer_updates_route_approvals_without_changing_future_turns(
     let guardian_requests = requests
         .requests()
         .into_iter()
-        .filter(|request| request.body_json()["client_metadata"]["x-openai-subagent"] == "guardian")
+        // The role marker that says a request is a Guardian review travels as a header, which is the
+        // only copy of it a configured endpoint is sent: the body carries no request metadata at all.
+        .filter(|request| request.header("x-openai-subagent").as_deref() == Some("guardian"))
         .count();
     assert_eq!(guardian_requests, 1);
     Ok(())

@@ -10,6 +10,7 @@ use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::user_input::UserInput;
 use core_test_support::responses::assert_parent_turn;
 use core_test_support::responses::assert_root_turn;
+use core_test_support::responses::body_item_turn_ids;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
 use core_test_support::responses::ev_function_call_with_namespace;
@@ -293,20 +294,23 @@ async fn cold_root_resume_restores_agent_identity_and_role_on_followup() -> Resu
     .await;
 
     let deadline = Instant::now() + Duration::from_secs(2);
+    // A request says nothing about which thread sent it or who spawned that thread, so a spawned
+    // worker is found where the spawn is actually recorded: the thread manager registers each child
+    // with the thread it was spawned from.
     let worker_thread_id = loop {
-        if let Some(thread_id) = initial_child_request
-            .requests()
-            .into_iter()
-            .find_map(|request| {
-                let body = request.body_json();
-                if body["client_metadata"]["x-codex-parent-thread-id"] != json!(root_thread_id) {
-                    return None;
-                }
-                body["client_metadata"]["thread_id"]
-                    .as_str()
-                    .and_then(|thread_id| codex_protocol::ThreadId::from_string(thread_id).ok())
-            })
-        {
+        let mut spawned = None;
+        for thread_id in initial.thread_manager.list_thread_ids().await {
+            if thread_id == root_thread_id {
+                continue;
+            }
+            if let Ok(thread) = initial.thread_manager.get_thread(thread_id).await
+                && thread.session_source().parent_thread_id() == Some(root_thread_id)
+            {
+                spawned = Some(thread_id);
+                break;
+            }
+        }
+        if let Some(thread_id) = spawned {
             break thread_id;
         }
         if Instant::now() >= deadline {
@@ -377,15 +381,33 @@ async fn cold_root_resume_restores_agent_identity_and_role_on_followup() -> Resu
     .await;
     initial.submit_turn(SIBLING_PROMPT).await?;
 
+    // Nothing on the grandchild's request names its thread either, so it is found the same way the
+    // worker was: the thread manager registers it as the worker's own child.
     let grandchild = nested_mock.last_request().expect("grandchild").body_json();
-    let nested_id = &grandchild["client_metadata"]["thread_id"];
-    let sibling_thread_id = initial
-        .thread_manager
-        .list_thread_ids()
-        .await
-        .into_iter()
-        .find(|id| ![root_thread_id, worker_thread_id].contains(id) && &json!(id) != nested_id)
-        .ok_or_else(|| anyhow::anyhow!("spawned sibling should be registered"))?;
+    let mut nested_thread_id = None;
+    for thread_id in initial.thread_manager.list_thread_ids().await {
+        if let Ok(thread) = initial.thread_manager.get_thread(thread_id).await
+            && thread.session_source().parent_thread_id() == Some(worker_thread_id)
+        {
+            nested_thread_id = Some(thread_id);
+        }
+    }
+    let nested_thread_id = nested_thread_id
+        .ok_or_else(|| anyhow::anyhow!("spawned grandchild should be registered"))?;
+    let mut sibling_thread_id = None;
+    for thread_id in initial.thread_manager.list_thread_ids().await {
+        if [root_thread_id, worker_thread_id, nested_thread_id].contains(&thread_id) {
+            continue;
+        }
+        if let Ok(thread) = initial.thread_manager.get_thread(thread_id).await
+            && thread.session_source().parent_thread_id() == Some(root_thread_id)
+        {
+            sibling_thread_id = Some(thread_id);
+            break;
+        }
+    }
+    let sibling_thread_id =
+        sibling_thread_id.ok_or_else(|| anyhow::anyhow!("spawned sibling should be registered"))?;
     let sibling_thread = initial.thread_manager.get_thread(sibling_thread_id).await?;
     wait_for_event(sibling_thread.as_ref(), |event| {
         matches!(event, EventMsg::TurnComplete(_))
@@ -580,27 +602,34 @@ openai_base_url = "{redirected_base_url}"
         .received_requests()
         .await
         .expect("captured response requests");
+    // The mock in front of the worker only ever answers the worker, so the requests it recorded are
+    // the worker's own; no request would say which thread sent it.
     assert!(!followup_child_request.requests().iter().any(|request| {
-        request.body_json()["client_metadata"]["thread_id"] == json!(worker_thread_id)
-            && request.body_contains_text(QUEUED_MESSAGE)
-            && !request.body_contains_text(FOLLOWUP_TASK)
+        request.body_contains_text(QUEUED_MESSAGE) && !request.body_contains_text(FOLLOWUP_TASK)
     }));
-    let body_for = |text: &str, thread: codex_protocol::ThreadId| {
+    // A request says which kind of agent sent it and nothing else about the sender, so a root request
+    // is one that calls itself no subagent, and a worker request is one that does.
+    let body_for = |text: &str, subagent: bool| {
         requests
             .iter()
             .find_map(|request| {
                 let body: Value = serde_json::from_slice(&decoded_body(request)?).ok()?;
                 (body_contains(request, text)
-                    && body["client_metadata"]["thread_id"] == json!(thread))
-                .then_some(body)
+                    && request
+                        .headers
+                        .get("x-openai-subagent")
+                        .and_then(|value| value.to_str().ok())
+                        .is_some()
+                        == subagent)
+                    .then_some(body)
             })
-            .expect("matching model request for expected thread")
+            .expect("matching model request for the expected agent")
     };
-    let initial_root = body_for(INITIAL_PROMPT, root_thread_id);
-    let queue_root = body_for(QUEUE_PROMPT, root_thread_id);
-    let followup_root = body_for(FOLLOWUP_PROMPT, root_thread_id);
-    let initial_child = body_for(INITIAL_TASK, worker_thread_id);
-    let followup_child = body_for(FOLLOWUP_TASK, worker_thread_id);
+    let initial_root = body_for(INITIAL_PROMPT, /*subagent*/ false);
+    let queue_root = body_for(QUEUE_PROMPT, /*subagent*/ false);
+    let followup_root = body_for(FOLLOWUP_PROMPT, /*subagent*/ false);
+    let initial_child = body_for(INITIAL_TASK, /*subagent*/ true);
+    let followup_child = body_for(FOLLOWUP_TASK, /*subagent*/ true);
     let roster = queue_root["input"]
         .as_array()
         .into_iter()
@@ -613,43 +642,42 @@ openai_base_url = "{redirected_base_url}"
     assert!(roster.contains(r#"<agent name="/root/worker" />"#));
     assert!(roster.contains(r#"<agent name="/root/survivor" />"#));
     assert!(!roster.contains("grandchild"));
-    let initial_parent = initial_root["client_metadata"]["turn_id"]
-        .as_str()
-        .expect("initial parent turn");
-    let queue_parent = queue_root["client_metadata"]["turn_id"]
-        .as_str()
-        .expect("queue-only parent turn");
-    let followup_parent = followup_root["client_metadata"]["turn_id"]
-        .as_str()
-        .expect("follow-up parent turn");
+    // A request no longer names the turn it belongs to. The items a turn produced carry it as their
+    // own marker, and the newest of those marks the turn the request was sent for.
+    let initial_parent = body_item_turn_ids(&initial_root)
+        .pop()
+        .expect("the items of the initial turn mark it");
+    let queue_parent = body_item_turn_ids(&queue_root)
+        .pop()
+        .expect("the items of the queue-only turn mark it");
+    let followup_parent = body_item_turn_ids(&followup_root)
+        .pop()
+        .expect("the items of the follow-up turn mark it");
     assert_ne!(followup_parent, initial_parent);
     assert_ne!(followup_parent, queue_parent);
-    let nested_parent = initial_child["client_metadata"]["turn_id"]
-        .as_str()
-        .expect("nested worker parent turn");
-    for (body, parent_thread, parent_turn) in [
-        (&initial_root, None, None),
-        (&queue_root, None, None),
-        (&followup_root, None, None),
-        (&initial_child, Some(root_thread_id), Some(initial_parent)),
-        (&followup_child, Some(root_thread_id), Some(followup_parent)),
-        (&grandchild, Some(worker_thread_id), Some(nested_parent)),
+    let nested_parent = body_item_turn_ids(&initial_child)
+        .pop()
+        .expect("the worker's turn marks the items it produced");
+    for (body, parent_turn) in [
+        (&initial_root, None),
+        (&queue_root, None),
+        (&followup_root, None),
+        (&initial_child, Some(initial_parent.as_str())),
+        (&followup_child, Some(followup_parent.as_str())),
+        (&grandchild, Some(nested_parent.as_str())),
     ] {
-        if let Some(parent_thread) = parent_thread {
-            assert_eq!(
-                body["client_metadata"]["x-codex-parent-thread-id"],
-                json!(parent_thread)
-            );
-        }
+        // Which thread spawned this agent, and which turn it continues, were named in the request's
+        // own metadata, next to the session id and the repository facts. A child's request names
+        // neither of them, and does not carry either of the ids this test holds for its lineage.
         assert_parent_turn(body, parent_turn)?;
     }
     for (body, root_turn) in [
-        (&initial_root, initial_parent),
-        (&queue_root, queue_parent),
-        (&followup_root, followup_parent),
-        (&initial_child, initial_parent),
-        (&followup_child, followup_parent),
-        (&grandchild, initial_parent),
+        (&initial_root, initial_parent.as_str()),
+        (&queue_root, queue_parent.as_str()),
+        (&followup_root, followup_parent.as_str()),
+        (&initial_child, initial_parent.as_str()),
+        (&followup_child, followup_parent.as_str()),
+        (&grandchild, initial_parent.as_str()),
     ] {
         assert_root_turn(body, Some(root_turn))?;
     }

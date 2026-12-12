@@ -5,7 +5,7 @@ expression: "context_snapshot::format_request_history_snapshot(if enabled\n{\n  
 Scenario: With retention disabled, the client can still send retain=true. Tool outputs use ordinary emergency trimming and are not retained after compaction and cold resume.
 
 ## Window 1
--- request 1 (turn) --
+-- request 1 (request) --
 00:additional_tools/developer (3; hash=cb1a53e1a38e3536):
         - namespace/functions; hash=1c982c6eac19c218
           - custom/exec
@@ -33,17 +33,17 @@ Scenario: With retention disabled, the client can still send retain=true. Tool o
     <ENVIRONMENT_CONTEXT>
 06:function_call_output/codex_app.send_message_to_thread:Investigate the failing tests; report your findings without changing files.
 07:configuration_update:reasoning={"effort":"low"}
--- request 2 (turn) --
+-- request 2 (request) --
 08:message/assistant:
     I will investigate the tests.
 09:function_call_output/codex_app.task_details:Investigate the failing tests carefully. Investigate the failing tests carefully. Investigate the failin...s carefully. Investigate the failing tests carefully. [hash=3c65017b6f98a38f]
--- request 3 (turn) --
+-- request 3 (request) --
 10:message/assistant:
     I will use those task details.
 11:function_call_output/codex_app.send_message_to_thread:Report your findings without changing files.
 
 ## Window 2 (after request 3: input diverged at item 11)
--- request 4 (compaction) --
+-- request 4 (request) --
 00:additional_tools/developer (3; hash=cb1a53e1a38e3536):
         - namespace/functions; hash=1c982c6eac19c218
           - custom/exec
@@ -81,7 +81,7 @@ Scenario: With retention disabled, the client can still send retain=true. Tool o
 13:compaction_trigger
 
 ## Window 3 (after request 4: input diverged at item 06)
--- request 5 (turn) --
+-- request 5 (request) --
 00:additional_tools/developer (3; hash=cb1a53e1a38e3536):
         - namespace/functions; hash=1c982c6eac19c218
           - custom/exec

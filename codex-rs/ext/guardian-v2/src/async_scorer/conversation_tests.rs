@@ -82,7 +82,11 @@ async fn pending_request(
             sampling: LunaSamplingRequest {
                 instructions,
                 input: Vec::new(),
-                ..sample_request(label)
+                // `label` names the owning turn for whoever reads the test. A sampling request
+                // carries turn lineage nowhere: the parent response id is the only correlation it
+                // offers, and only to the first-party classifier.
+                parent_response_id: Some(format!("resp-{label}")),
+                ..sample_request()
             },
         },
         async move { score.await.map(|result| result.map(SampledScore::accept)) },
@@ -384,16 +388,9 @@ async fn delayed_preparation_does_not_block_newer_requests_and_capacity_is_bound
     prepared.run().await;
     assert_eq!(score.await??, "low");
     let requests = mock.requests();
-    let turns = requests
-        .iter()
-        .map(|request| {
-            request.body_json()["client_metadata"]["parent_turn_id"]
-                .as_str()
-                .unwrap()
-                .to_owned()
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(turns, ["C", "B", "A", "D"]);
+    // A recorded request no longer names the turn that owns it, so completion order is observed
+    // through what each request kept: only the last one (D) carries C's scored evidence.
+    assert_eq!(requests.len(), 4);
     let retained = requests
         .iter()
         .map(|request| {

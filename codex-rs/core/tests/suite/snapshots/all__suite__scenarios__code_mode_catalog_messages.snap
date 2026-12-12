@@ -30,7 +30,7 @@ Settings:
       - function/spawn_agent
       - function/wait_agent
     - web_search; hash=e214d4db1bc49e89
--- request 1 (turn) --
+-- request 1 (request) --
 00:message/developer:
     You are Codex, an agent based on GPT-6. You and the user share one workspace, and your job is to collabo...them until their intended goal is completely handled. [hash=efa50f074efa5803]
 
@@ -89,13 +89,13 @@ Settings:
 05:message/user:
     Start a code cell, yield its initial output, then wait for its completion.
 06:configuration_update:reasoning={"effort":"low"}
--- request 2 (turn) --
+-- request 2 (request) --
 07:custom_tool_call/exec:text('started'); yield_control(); text('finished');
 08:custom_tool_call_output:Script running with cell ID 1
     Wall time <DURATION> seconds
     Output:
      | started
--- request 3 (turn) --
+-- request 3 (request) --
 09:function_call/functions.wait:{"cell_id":"1"}
 10:function_call_output:Script completed
     Wall time <DURATION> seconds

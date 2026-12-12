@@ -454,14 +454,12 @@ async fn token_budget_history_notes_can_be_enabled_without_experimental_context(
                 .any(|name| name == "new_context")
         );
         assert_eq!(token_budget_contexts(&request).len(), 1);
-        let turn_metadata: Value = serde_json::from_str(
-            &request
-                .header("x-codex-turn-metadata")
-                .expect("request should include turn metadata"),
-        )?;
+        // Whether history notes are in use is a local setting; the flag for it used to be copied to
+        // the endpoint inside the turn metadata blob and is not sent any more.
         assert_eq!(
-            turn_metadata["history_ingest_requested"].as_bool(),
-            use_history_notes.then_some(true)
+            request.header("x-codex-turn-metadata"),
+            None,
+            "no request may copy the turn metadata blob"
         );
     }
     Ok(())
@@ -1268,14 +1266,13 @@ async fn token_budget_context_uses_new_window_after_compaction(
     assert_eq!(initial_token_budget.len(), 1);
     let (initial_first_window_id, initial_previous_window_id, initial_window_id) =
         token_budget_window_ids(&initial_token_budget[0], "/root");
-    let initial_turn_metadata: Value = serde_json::from_str(
-        &requests[0]
-            .header("x-codex-turn-metadata")
-            .expect("initial context window metadata"),
-    )?;
+    // The context window the budget is measured over is stated in the budget context the model is
+    // given; it is not repeated in request metadata, where it used to sit next to the session,
+    // thread and window ids and the workspace list.
     assert_eq!(
-        initial_turn_metadata["context_window_id"].as_str(),
-        Some(initial_window_id.as_str())
+        requests[0].header("x-codex-turn-metadata"),
+        None,
+        "no request may copy the turn metadata blob"
     );
     let post_compaction_token_budget = token_budget_contexts(&requests[1]);
     assert_eq!(post_compaction_token_budget.len(), 1);
@@ -1284,14 +1281,10 @@ async fn token_budget_context_uses_new_window_after_compaction(
         post_compaction_previous_window_id,
         post_compaction_window_id,
     ) = token_budget_window_ids(&post_compaction_token_budget[0], "/root");
-    let post_compaction_turn_metadata: Value = serde_json::from_str(
-        &requests[1]
-            .header("x-codex-turn-metadata")
-            .expect("post-compaction context window metadata"),
-    )?;
     assert_eq!(
-        post_compaction_turn_metadata["context_window_id"].as_str(),
-        Some(post_compaction_window_id.as_str())
+        requests[1].header("x-codex-turn-metadata"),
+        None,
+        "no request may copy the turn metadata blob"
     );
     assert_eq!(initial_previous_window_id, None);
     assert_eq!(initial_first_window_id, initial_window_id);

@@ -32,13 +32,14 @@ use std::collections::HashMap;
 use tempfile::TempDir;
 use tokio::time::timeout;
 
-
 // Bazel CI can spend tens of seconds starting app-server subprocesses or
 // processing turn RPCs under load.
 const DEFAULT_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
+// A host's `responsesapi_client_metadata` enriches the local turn snapshot that hooks and tools
+// see; no `client_metadata` is sent to an endpoint, so none of it reaches the network.
 #[tokio::test]
-async fn turn_start_forwards_client_metadata_to_responses_request_v2() -> Result<()> {
+async fn turn_start_client_metadata_stays_out_of_the_responses_request_v2() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
     let server = responses::start_mock_server().await;
@@ -107,48 +108,38 @@ async fn turn_start_forwards_client_metadata_to_responses_request_v2() -> Result
     .await??;
 
     let request = response_mock.single_request();
-    let metadata = request
-        .header("x-codex-turn-metadata")
-        .as_deref()
-        .map(parse_json_header)
-        .expect("x-codex-turn-metadata header should be present");
+    // The request is a plain model request: no turn metadata header, no `client_metadata` body
+    // field, and none of the identifiers the host and Codex hold for this turn.
+    for header in [
+        "x-codex-turn-metadata",
+        "x-codex-window-id",
+        "x-codex-installation-id",
+    ] {
+        assert_eq!(
+            request.header(header),
+            None,
+            "a request must not send the {header} header"
+        );
+    }
     let body = request.body_json();
-    let body_turn_metadata = parse_json_header(
-        body["client_metadata"]["x-codex-turn-metadata"]
-            .as_str()
-            .expect("turn metadata"),
-    );
-    assert_eq!(
-        (
-            metadata["parent_response_id"].as_str(),
-            body_turn_metadata["parent_response_id"].as_str(),
-            body["client_metadata"].get("parent_response_id"),
-        ),
-        (Some("client-correlation"), Some("client-correlation"), None),
-    );
-    assert_eq!(metadata["fiber_run_id"].as_str(), Some("fiber-start-123"));
-    assert_eq!(metadata["origin"].as_str(), Some("gaas"));
-    assert_eq!(metadata["thread_source"].as_str(), Some("automation"));
-    assert_eq!(metadata["turn_trigger"].as_str(), Some("user"));
-    assert_eq!(metadata["turn_id"].as_str(), Some(turn.id.as_str()));
-    assert!(metadata.get("installation_id").is_some());
-    assert!(metadata.get("session_id").is_some());
-    assert_eq!(
-        metadata["window_id"].as_str(),
-        request.header("x-codex-window-id").as_deref()
-    );
-    assert_eq!(metadata["window_number"].as_u64(), Some(0));
-    assert!(
-        metadata["context_window_id"]
-            .as_str()
-            .is_some_and(|window_id| uuid::Uuid::parse_str(window_id).is_ok())
-    );
+    responses::assert_no_codex_identity(&body).expect("the body carries no identity");
+    for value in [
+        "client-correlation",
+        "fiber-start-123",
+        "gaas",
+        turn.id.as_str(),
+    ] {
+        assert!(
+            !body.to_string().contains(value),
+            "the request body must not carry {value}"
+        );
+    }
 
     Ok(())
 }
 
 #[tokio::test]
-async fn turn_start_sends_fork_lineage_in_turn_metadata_for_thread_fork_v2() -> Result<()> {
+async fn turn_start_sends_no_fork_lineage_for_thread_fork_v2() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
     let server = responses::start_mock_server().await;
@@ -206,24 +197,22 @@ async fn turn_start_sends_fork_lineage_in_turn_metadata_for_thread_fork_v2() -> 
     .await??;
 
     let request = response_mock.single_request();
-    let metadata = request
-        .header("x-codex-turn-metadata")
-        .as_deref()
-        .map(parse_json_header)
-        .expect("x-codex-turn-metadata header should be present");
-    assert_eq!(
-        metadata["forked_from_thread_id"].as_str(),
-        Some(source_thread_id.as_str())
+    // A fork keeps its lineage locally; the endpoint is not told which thread was forked, which
+    // request is whose child, or even which thread or turn it is serving.
+    responses::assert_request_has_no_identity(
+        &request,
+        &[
+            source_thread_id.as_str(),
+            thread.id.as_str(),
+            turn.id.as_str(),
+        ],
     );
-    assert!(metadata.get("forked_from_ordinal_exclusive").is_none());
-    assert_eq!(metadata["thread_id"].as_str(), Some(thread.id.as_str()));
-    assert_eq!(metadata["turn_id"].as_str(), Some(turn.id.as_str()));
 
     Ok(())
 }
 
 #[tokio::test]
-async fn review_start_sends_parent_lineage_in_turn_metadata_for_thread_fork_v2() -> Result<()> {
+async fn review_start_sends_no_parent_lineage_for_thread_fork_v2() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
     let review_payload = serde_json::json!({
@@ -288,38 +277,18 @@ async fn review_start_sends_parent_lineage_in_turn_metadata_for_thread_fork_v2()
     .await??;
 
     let request = response_mock.single_request();
-    let metadata = request
-        .header("x-codex-turn-metadata")
-        .as_deref()
-        .map(parse_json_header)
-        .expect("x-codex-turn-metadata header should be present");
+    // A review is still marked as a subagent request, but it names no parent thread.
     assert_eq!(
         request.header("x-openai-subagent").as_deref(),
         Some("review")
     );
-    assert!(metadata.get("forked_from_thread_id").is_none());
-    assert_eq!(
-        metadata["parent_thread_id"].as_str(),
-        Some(review_thread_id.as_str())
-    );
-    let review_request_thread_id = metadata["thread_id"]
-        .as_str()
-        .expect("review request thread_id should be present");
-    assert!(review_request_thread_id != review_thread_id.as_str());
-    assert_eq!(
-        request
-            .header("x-codex-window-id")
-            .as_deref()
-            .and_then(|window_id| window_id.split_once(':').map(|(thread_id, _)| thread_id)),
-        Some(review_request_thread_id)
-    );
-    assert!(metadata["turn_id"].as_str().is_some());
+    responses::assert_request_has_no_identity(&request, &[review_thread_id.as_str()]);
 
     Ok(())
 }
 
 #[tokio::test]
-async fn turn_start_sends_nested_subagent_lineage_after_cold_thread_resume_v2() -> Result<()> {
+async fn turn_start_sends_no_nested_subagent_lineage_after_cold_thread_resume_v2() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
     let server = responses::start_mock_server().await;
@@ -399,23 +368,17 @@ async fn turn_start_sends_nested_subagent_lineage_after_cold_thread_resume_v2() 
     .await??;
 
     let request = response_mock.single_request();
-    let metadata = request
-        .header("x-codex-turn-metadata")
-        .as_deref()
-        .map(parse_json_header)
-        .expect("x-codex-turn-metadata header should be present");
-    assert_eq!(
-        metadata["parent_thread_id"].as_str(),
-        Some(parent_thread_id_str.as_str())
+    // The resumed subagent still runs as its own thread, but the endpoint is told nothing about
+    // the lineage: no parent thread, no session, no thread, no turn.
+    responses::assert_request_has_no_identity(
+        &request,
+        &[
+            parent_thread_id_str.as_str(),
+            thread.session_id.as_str(),
+            thread.id.as_str(),
+            turn.id.as_str(),
+        ],
     );
-    assert_eq!(metadata["subagent_kind"].as_str(), Some("guardian"));
-    assert_eq!(
-        metadata["session_id"].as_str(),
-        Some(thread.session_id.as_str())
-    );
-    assert_eq!(metadata["thread_id"].as_str(), Some(thread.id.as_str()));
-    assert_eq!(metadata["turn_id"].as_str(), Some(turn.id.as_str()));
-    assert!(metadata.get("forked_from_thread_id").is_none());
 
     Ok(())
 }
@@ -423,7 +386,7 @@ async fn turn_start_sends_nested_subagent_lineage_after_cold_thread_resume_v2() 
 #[test_case::test_case(false; "replacement")]
 #[test_case::test_case(true; "patch")]
 #[tokio::test]
-async fn turn_steer_updates_client_metadata_on_follow_up_responses_request_v2(
+async fn turn_steer_sends_no_client_metadata_on_follow_up_responses_request_v2(
     patch_steer: bool,
 ) -> Result<()> {
     skip_if_no_network!(Ok(()));
@@ -538,43 +501,30 @@ async fn turn_steer_updates_client_metadata_on_follow_up_responses_request_v2(
     .await??;
 
     let requests = request_log.requests();
-    assert_eq!(requests.len(), 2);
-    let first_metadata = requests[0]
-        .header("x-codex-turn-metadata")
-        .as_deref()
-        .map(parse_json_header)
-        .expect("first x-codex-turn-metadata header should be present");
     assert_eq!(
-        first_metadata["fiber_run_id"].as_str(),
-        Some("fiber-start-123")
+        requests.len(),
+        2,
+        "both the replaced and the patched case send two requests (patch_steer={patch_steer})"
     );
-    assert_eq!(first_metadata["turn_id"].as_str(), Some(turn_id.as_str()));
-    assert_eq!(first_metadata["turn_trigger"].as_str(), Some("user"));
-    assert_eq!(first_metadata["source"].as_str(), Some("initial-source"));
-    assert!(first_metadata.get("codex_app_used_dictation").is_none());
-
-    let second_metadata = requests[1]
-        .header("x-codex-turn-metadata")
-        .as_deref()
-        .map(parse_json_header)
-        .expect("second x-codex-turn-metadata header should be present");
-    assert_eq!(
-        second_metadata["fiber_run_id"].as_str(),
-        Some("fiber-steer-456")
-    );
-    assert_eq!(second_metadata["origin"].as_str(), Some("gaas"));
-    assert_eq!(second_metadata["turn_id"].as_str(), Some(turn_id.as_str()));
-    assert_eq!(second_metadata["turn_trigger"].as_str(), Some("user"));
-    assert_eq!(second_metadata["source"].as_str(), Some("steer-source"));
-    assert!(second_metadata.get("codex_app_used_dictation").is_none());
-    assert_eq!(
-        second_metadata["start_only"].as_str(),
-        patch_steer.then_some("start-value")
-    );
-    assert_eq!(
-        second_metadata["misalignment_override"],
-        first_metadata["misalignment_override"],
-    );
+    // A steer that patches or replaces the host's metadata changes nothing on the wire: neither
+    // request carries `client_metadata`, the turn id, or any of the host's own values.
+    for request in &requests {
+        responses::assert_request_has_no_identity(request, &[turn_id.as_str()]);
+        let body = request.body_json().to_string();
+        for value in [
+            "fiber-start-123",
+            "fiber-steer-456",
+            "initial-source",
+            "steer-source",
+            "gaas",
+            "start-value",
+        ] {
+            assert!(
+                !body.contains(value),
+                "a follow-up request must not carry the host value {value}"
+            );
+        }
+    }
 
     Ok(())
 }
@@ -738,41 +688,24 @@ async fn subagents_inherit_spawn_metadata_without_live_parent_updates(
             .unwrap_or(&body);
         assert!(tools.to_string().contains("### `web__run`"));
     }
-    let metadata = [child_first, child_next, grandchild].map(|request| {
-        let body = request.body_json();
-        let metadata = parse_json_header(
-            body["client_metadata"]["x-codex-turn-metadata"]
-                .as_str()
-                .expect("canonical turn metadata"),
-        );
-        assert_eq!(metadata["thread_id"], body["client_metadata"]["thread_id"]);
-        assert_eq!(metadata["turn_id"], body["client_metadata"]["turn_id"]);
-        assert_ne!(metadata["thread_id"], json!(thread.id));
-        assert_ne!(metadata["turn_id"], json!(turn.id));
-        assert_ne!(metadata["thread_id"], json!("spoofed-thread"));
-        assert_ne!(metadata["turn_id"], json!("spoofed-turn"));
-        metadata
-    });
-    assert_eq!(
-        metadata.each_ref().map(|metadata| (
-            metadata["cost_center"].as_str(),
-            metadata["misalignment_override"].as_str(),
-            metadata["parent_response_id"].as_str(),
-            metadata["mcp_request_meta"].as_str(),
-        )),
-        [(Some("before"), None, None, None); 3],
-    );
-    assert_eq!(metadata[0]["turn_id"], metadata[1]["turn_id"]);
-    assert_eq!(metadata[0]["parent_turn_id"], json!(turn.id));
-    assert_eq!(metadata[2]["parent_turn_id"], metadata[0]["turn_id"]);
-    assert_ne!(metadata[2]["thread_id"], metadata[0]["thread_id"]);
-    assert_ne!(metadata[2]["turn_id"], metadata[0]["turn_id"]);
+    // A subagent request carries no identity of its own, so it can neither forward a spoofed
+    // thread or turn id nor inherit the parent's live metadata: there is nothing to inherit.
+    for request in [child_first, child_next, grandchild] {
+        responses::assert_frame_has_no_identity(
+            &request,
+            &[
+                thread.id.as_str(),
+                turn.id.as_str(),
+                "spoofed-thread",
+                "spoofed-turn",
+            ],
+        )?;
+    }
     Ok(())
 }
 
 #[tokio::test]
-async fn turn_start_forwards_client_metadata_to_responses_websocket_request_body_v2() -> Result<()>
-{
+async fn turn_start_sends_no_client_metadata_in_the_responses_websocket_frame_v2() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
     let websocket_server = responses::start_websocket_server(vec![vec![
@@ -851,32 +784,21 @@ async fn turn_start_forwards_client_metadata_to_responses_websocket_request_body
     assert_eq!(request["type"].as_str(), Some("response.create"));
     assert_eq!(request["previous_response_id"].as_str(), Some("warm-1"));
 
-    let metadata = request["client_metadata"]["x-codex-turn-metadata"]
-        .as_str()
-        .map(parse_json_header)
-        .expect("websocket x-codex-turn-metadata client metadata should be present");
-    assert_eq!(
-        (
-            metadata["parent_response_id"].as_str(),
-            request["client_metadata"].get("parent_response_id"),
-        ),
-        (Some("client-correlation"), None),
-    );
-    assert_eq!(metadata["fiber_run_id"].as_str(), Some("fiber-start-123"));
-    assert_eq!(metadata["origin"].as_str(), Some("gaas"));
-    assert_eq!(metadata["thread_source"].as_str(), Some("automation"));
-    assert_eq!(metadata["turn_trigger"].as_str(), Some("user"));
-    assert_eq!(metadata["turn_id"].as_str(), Some(turn.id.as_str()));
-    assert!(metadata.get("session_id").is_some());
-    assert_eq!(
-        metadata["window_id"].as_str(),
-        request["client_metadata"]["x-codex-window-id"].as_str()
-    );
-    assert!(
-        metadata["context_window_id"]
-            .as_str()
-            .is_some_and(|window_id| uuid::Uuid::parse_str(window_id).is_ok())
-    );
+    // A frame carries at most the Responses Lite flag: no `client_metadata`, no host value and no
+    // Codex identifier.
+    responses::assert_no_codex_identity(&request)
+        .expect("a websocket frame must not carry Codex identity");
+    for value in [
+        "client-correlation",
+        "fiber-start-123",
+        "gaas",
+        turn.id.as_str(),
+    ] {
+        assert!(
+            !request.to_string().contains(value),
+            "a websocket frame must not carry {value}"
+        );
+    }
 
     websocket_server.shutdown().await;
     Ok(())
@@ -894,10 +816,6 @@ async fn fork_fake_rollout_thread(
         })
         .await?;
     timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(fork_req)).await?
-}
-
-fn parse_json_header(value: &str) -> serde_json::Value {
-    serde_json::from_str(value).expect("metadata header should contain valid JSON")
 }
 
 async fn wait_for_request_count(

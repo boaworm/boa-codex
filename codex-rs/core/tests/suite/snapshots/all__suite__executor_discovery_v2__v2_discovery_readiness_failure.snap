@@ -5,7 +5,7 @@ expression: "context_snapshot::format_request_history_snapshot(\"Readiness waits
 Scenario: Readiness waits for prewarm; unchanged turns reuse inventory or errors, and failures recover after cooldown.
 
 ## Window 1
--- request 1 (turn) --
+-- request 1 (request) --
 00:message/developer:
     You are Codex, a coding agent based on GPT-5. You and the user share one workspace, and your job is to c...rate with them until their goal is genuinely handled. [hash=2a3efec66e7f8963]
 
@@ -67,7 +67,7 @@ Scenario: Readiness waits for prewarm; unchanged turns reuse inventory or errors
     </environment_context>
 03:message/user:
     Inspect the environment's available skills once it is ready.
--- request 2 (turn) --
+-- request 2 (request) --
 04:function_call/wait_for_environment:{"environment_id":"preparing-executor"}
 05:function_call_output:{"environment_id":"preparing-executor","status":"ready"}
 06:message/user:
@@ -78,10 +78,10 @@ Scenario: Readiness waits for prewarm; unchanged turns reuse inventory or errors
       <timezone><HOST_TIMEZONE></timezone>
       <filesystem><workspace_roots><root><CWD></root></workspace_roots><permission_profile type="managed"><f...ntry></file_system></permission_profile></filesystem> [hash=e8c1de60307d0a3d]
     </environment_context>
--- request 3 (turn) --
+-- request 3 (request) --
 07:message/user:
     Inspect the same environment again.
--- request 4 (turn) --
+-- request 4 (request) --
 08:message/developer:
     <skills_instructions>
     ## Skills

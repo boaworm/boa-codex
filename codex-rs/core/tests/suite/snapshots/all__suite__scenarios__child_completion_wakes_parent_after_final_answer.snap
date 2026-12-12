@@ -15,7 +15,7 @@ Settings:
   stream: true
   text: {"verbosity":"low"}
   tool_choice: "auto"
--- request 1 (turn) --
+-- request 1 (request) --
 00:additional_tools/developer (3; hash=e57f1e23d0a8f1ca):
         - namespace/functions; hash=6fc4e02bb1b27b58
           - custom/exec
@@ -42,17 +42,17 @@ Settings:
 05:message/user:
     Ask a worker to check the release, then finish your turn.
 06:configuration_update:reasoning={"effort":"medium"}
--- request 2 (turn) --
+-- request 2 (request) --
 07:function_call/collaboration.spawn_agent:{"fork_turns":"none","message":"Check whether the release is ready.","task_name":"worker"}
 08:function_call_output:{"task_name":"/root/worker"}
--- request 3 (turn) --
+-- request 3 (request) --
 09:message/assistant:
     I have delegated the release check.
 10:agent_message
 
 ## Window 2 (after request 3: input diverged at item 00)
 Settings: same as window 1
--- request 4 (turn) --
+-- request 4 (request) --
 00:additional_tools/developer (3; hash=97d5aff7dee02fdd):
         - namespace/functions; hash=95724d86c765b8b3
           - custom/exec
@@ -77,7 +77,7 @@ Settings: same as window 1
     <MULTI_AGENT_MODE>
 05:agent_message
 06:configuration_update:reasoning={"effort":"medium"}
--- request 5 (turn) --
+-- request 5 (request) --
 07:function_call/check_release:{}
 08:function_call_output:All release checks passed.
 

@@ -28,7 +28,7 @@ Settings:
       - function/spawn_agent
       - function/wait_agent
     - web_search; hash=8586237e354ee5ed
--- request 1 (turn) --
+-- request 1 (request) --
 00:message/developer:
     Test model instructions.
 01:message/developer[2]:
@@ -41,13 +41,13 @@ Settings:
         </model_catalog>
 02:message/user:
     hello
--- request 2 (turn) --
+-- request 2 (request) --
 03:message/developer:
     <model_catalog>
     - `visible-model`: Updated picker copy Reasoning efforts: low, medium (default), high. Service tiers: priority.
     </model_catalog>
 04:message/user:
     after catalog refresh
--- request 3 (turn) --
+-- request 3 (request) --
 05:message/user:
     without another catalog change

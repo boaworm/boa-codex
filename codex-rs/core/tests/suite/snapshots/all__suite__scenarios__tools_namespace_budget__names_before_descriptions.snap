@@ -5,7 +5,7 @@ expression: "context_snapshot::format_request_history_snapshot(\"A crowded tool 
 Scenario: A crowded tool catalog retains every namespace, discovers a late namespace, and stays unchanged on follow-up.
 
 ## Window 1
--- request 1 (turn) --
+-- request 1 (request) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
 01:message/developer[2]:
@@ -37,10 +37,10 @@ Scenario: A crowded tool catalog retains every namespace, discovers a late names
     <ENVIRONMENT_CONTEXT>
 03:message/user:
     Find the record search tool for Zulu Travel.
--- request 2 (turn) --
+-- request 2 (request) --
 04:tool_search_call
 05:tool_search_output
--- request 3 (turn) --
+-- request 3 (request) --
 06:message/assistant:
     Zulu Travel provides a record search tool.
 07:message/user:

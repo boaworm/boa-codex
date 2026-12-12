@@ -600,8 +600,7 @@ async fn guardian_review_recovers_after_compaction(
         .collect::<Vec<_>>();
     assert_eq!(guardian_requests.len(), 3);
     assert_eq!(
-        guardian_requests[0].body_json()["client_metadata"]["thread_id"]
-            == guardian_requests[1].body_json()["client_metadata"]["thread_id"],
+        guardian_requests[0].thread_id_header() == guardian_requests[1].thread_id_header(),
         !with_parent_checkpoint,
         "checkpoint recovery should retire the compacted reviewer"
     );
@@ -670,8 +669,8 @@ async fn guardian_review_recovers_after_compaction(
         );
     }
     assert_eq!(
-        guardian_requests[1].body_json()["client_metadata"]["thread_id"],
-        guardian_requests[2].body_json()["client_metadata"]["thread_id"]
+        guardian_requests[1].thread_id_header(),
+        guardian_requests[2].thread_id_header()
     );
     let following_review = guardian_requests[2]
         .message_input_text_groups("user")
@@ -970,9 +969,15 @@ async fn guardian_session_prewarms_and_is_reused_for_first_review(
         );
         assert_eq!(guardian_prewarm["input"], json!([]));
     }
-    let guardian_thread_id = guardian_prewarm["client_metadata"]["thread_id"]
-        .as_str()
-        .expect("guardian thread id");
+    // A frame carries no thread id: the Guardian warm-up is recognised by the role marker it sends,
+    // not by the session it belongs to.
+    assert!(
+        guardian_prewarm["client_metadata"]
+            .get("thread_id")
+            .is_none(),
+        "a frame must not name its thread: {}",
+        guardian_prewarm["client_metadata"]
+    );
 
     test.codex
         .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
@@ -987,11 +992,20 @@ async fn guardian_session_prewarms_and_is_reused_for_first_review(
     .await?
     .body_json();
     let parent_request = server.connections()[2][0].body_json();
-    let parent_turn_id = parent_request["client_metadata"]["turn_id"]
-        .as_str()
-        .expect("reviewed parent turn id");
+    // Nothing in the request names the turn any more. The items that turn produced carry its id as
+    // a per-item passthrough, which is the marker Core still needs back, so the newest item names the
+    // reviewed turn.
+    let parent_turn_id = parent_request["input"]
+        .as_array()
+        .and_then(|items| {
+            items.iter().rev().find_map(|item| {
+                item["internal_chat_message_metadata_passthrough"]["turn_id"].as_str()
+            })
+        })
+        .expect("the reviewed turn marks the items it produced")
+        .to_owned();
     assert_parent_turn(&parent_request, /*expected*/ None)?;
-    assert_parent_turn(&guardian_review, Some(parent_turn_id))?;
+    assert_parent_turn(&guardian_review, Some(parent_turn_id.as_str()))?;
     assert_eq!(
         (
             guardian_review["client_metadata"]
@@ -1021,7 +1035,7 @@ async fn guardian_session_prewarms_and_is_reused_for_first_review(
             .contains(parent_response_id)
     );
     for request in [&parent_request, &guardian_review] {
-        assert_root_turn(request, Some(parent_turn_id))?;
+        assert_root_turn(request, Some(parent_turn_id.as_str()))?;
     }
     assert_eq!(
         guardian_review["client_metadata"]["x-openai-subagent"].as_str(),
@@ -1053,16 +1067,27 @@ async fn guardian_session_prewarms_and_is_reused_for_first_review(
     assert!(guardian_instructions.contains("final message must be strict JSON"));
     for request in [guardian_prewarm, &guardian_review] {
         assert_eq!(request.get("service_tier"), None);
-        let metadata: serde_json::Value = serde_json::from_str(
-            request["client_metadata"]["x-codex-turn-metadata"]
-                .as_str()
-                .expect("guardian turn metadata"),
-        )?;
-        assert_eq!(metadata["thread_source"], "guardian_review");
+        // A frame says what kind of request it is and nothing about the turn or the machine: the
+        // role marker stays, the turn metadata blob - thread source, sandbox state, workspace list -
+        // is gone.
+        assert_eq!(
+            request["client_metadata"]["x-openai-subagent"].as_str(),
+            Some("guardian")
+        );
+        assert!(
+            request["client_metadata"]
+                .get("x-codex-turn-metadata")
+                .is_none(),
+            "a frame must not carry a copy of the turn metadata: {}",
+            request["client_metadata"]
+        );
     }
-    assert_eq!(
-        guardian_review["client_metadata"]["thread_id"].as_str(),
-        Some(guardian_thread_id)
+    assert!(
+        guardian_review["client_metadata"]
+            .get("thread_id")
+            .is_none(),
+        "a frame must not name its thread: {}",
+        guardian_review["client_metadata"]
     );
     let guardian_review_text = guardian_review.to_string();
     assert!(guardian_review_text.contains("Retry reason:"));
@@ -1081,21 +1106,25 @@ async fn guardian_session_prewarms_and_is_reused_for_first_review(
             .contains(&format!("<current_date>{current_date}</current_date>")),
         "guardian's environment context should use the simulated current date"
     );
-    let guardian_thread_id = ThreadId::from_string(guardian_thread_id)?;
-    {
-        let thread_ids = time_provider
-            .thread_ids
-            .lock()
-            .expect("time-provider thread ids lock should not be poisoned");
-        assert!(thread_ids.contains(&root_thread_id));
-        assert!(thread_ids.contains(&guardian_thread_id));
-        assert!(
-            thread_ids
-                .iter()
-                .all(|thread_id| thread_id == &root_thread_id || thread_id == &guardian_thread_id),
-            "clock requests should use the corresponding agent's own thread id: {thread_ids:?}"
-        );
-    }
+    // Nothing on the wire names the reviewer's thread any more, so take it from the external clock:
+    // each agent asks for the clock with its own thread id, so the id that is not the root's belongs
+    // to the reviewer.
+    let clock_thread_ids = time_provider
+        .thread_ids
+        .lock()
+        .expect("time-provider thread ids lock should not be poisoned")
+        .clone();
+    assert!(clock_thread_ids.contains(&root_thread_id));
+    let guardian_thread_id = *clock_thread_ids
+        .iter()
+        .find(|thread_id| **thread_id != root_thread_id)
+        .expect("the reviewer should ask for the clock with its own thread id");
+    assert!(
+        clock_thread_ids
+            .iter()
+            .all(|thread_id| thread_id == &root_thread_id || thread_id == &guardian_thread_id),
+        "clock requests should use the corresponding agent's own thread id: {clock_thread_ids:?}"
+    );
     assert_eq!(guardian_review.get("generate"), None);
 
     let guardian_rollout_path = test
@@ -1285,13 +1314,14 @@ async fn guardian_node_repl_policy_follows_production_approval_path(
         .auto_review()
         .node_repl_policy;
     let policy = node_repl_policy.unwrap_or(bundled_policy);
-    let first_guardian_thread = guardian_requests[0].body_json()["client_metadata"]["thread_id"]
-        .as_str()
-        .expect("Guardian reviewer thread id")
-        .to_string();
+    // The reviewer thread is named by the affinity header the first-party service uses, which is
+    // the only place a thread id still travels.
+    let first_guardian_thread = guardian_requests[0]
+        .thread_id_header()
+        .expect("Guardian reviewer thread id");
     for (index, request) in guardian_requests.iter().enumerate() {
         assert_eq!(
-            request.body_json()["client_metadata"]["thread_id"].as_str(),
+            request.thread_id_header().as_deref(),
             Some(first_guardian_thread.as_str()),
             "shell and Node approvals must reuse the same Guardian reviewer"
         );
@@ -2022,8 +2052,6 @@ async fn guardian_session_is_reused_for_consecutive_tool_reviews_without_prewarm
             permission_section.as_slice()
         );
     }
-    let first_guardian_request = guardian_requests[0].body_json();
-    let second_guardian_request = guardian_requests[2].body_json();
     let second_input = guardian_requests[2]
         .message_input_text_groups("user")
         .last()
@@ -2036,38 +2064,46 @@ async fn guardian_session_is_reused_for_consecutive_tool_reviews_without_prewarm
         1
     );
     assert!(!second_input.contains("run the first command that requires Guardian review"));
-    let first_parent_request = requests[0].body_json();
-    let second_parent_request = requests[4].body_json();
-    let first_parent_turn_id = first_parent_request["client_metadata"]["turn_id"]
-        .as_str()
+    // A turn is named only by the items it produced, so the newest item of a parent request names the
+    // turn that request belongs to. Nothing else in the request says which turn it is.
+    let first_parent_turn_id = requests[0]
+        .item_turn_ids()
+        .pop()
         .expect("first owning turn id");
-    let second_parent_turn_id = second_parent_request["client_metadata"]["turn_id"]
-        .as_str()
+    let second_parent_turn_id = requests[4]
+        .item_turn_ids()
+        .pop()
         .expect("second owning turn id");
     assert_ne!(first_parent_turn_id, second_parent_turn_id);
     for (request, parent_turn_id) in guardian_requests.iter().zip([
-        first_parent_turn_id,
-        first_parent_turn_id,
-        second_parent_turn_id,
+        &first_parent_turn_id,
+        &first_parent_turn_id,
+        &second_parent_turn_id,
     ]) {
         let body = request.body_json();
-        assert_parent_turn(&body, Some(parent_turn_id))?;
-        assert_root_turn(&body, Some(parent_turn_id))?;
-        assert_ne!(body["client_metadata"]["turn_id"], parent_turn_id);
+        assert_parent_turn(&body, Some(parent_turn_id.as_str()))?;
+        assert_root_turn(&body, Some(parent_turn_id.as_str()))?;
+        assert_ne!(
+            request.item_turn_ids().pop(),
+            Some(parent_turn_id.clone()),
+            "a review request carries its own turn, never the turn it reviews"
+        );
         assert_eq!(
-            body["client_metadata"]["session_id"],
-            first_parent_request["client_metadata"]["session_id"]
+            request.session_id_header(),
+            requests[0].session_id_header(),
+            "a reviewer is asked inside the session it reviews, and nowhere else"
         );
     }
     assert_ne!(
-        first_guardian_request["client_metadata"]["turn_id"],
-        second_guardian_request["client_metadata"]["turn_id"]
+        guardian_requests[0].item_turn_ids().pop(),
+        guardian_requests[2].item_turn_ids().pop(),
+        "each review is its own turn"
     );
-    let first_guardian_thread_id = first_guardian_request["client_metadata"]["thread_id"]
-        .as_str()
+    let first_guardian_thread_id = guardian_requests[0]
+        .thread_id_header()
         .expect("first Guardian review should have a thread id");
-    let second_guardian_thread_id = second_guardian_request["client_metadata"]["thread_id"]
-        .as_str()
+    let second_guardian_thread_id = guardian_requests[2]
+        .thread_id_header()
         .expect("second Guardian review should have a thread id");
     assert_eq!(first_guardian_thread_id, second_guardian_thread_id);
     assert!(
@@ -2529,7 +2565,7 @@ async fn guardian_denial_rejects_tool_call_with_rationale(
             }),
             json!({
                 "reviewed_thread_id": test.session_configured.thread_id,
-                "reviewer_thread_id": guardian_request.body_json()["client_metadata"]["thread_id"],
+                "reviewer_thread_id": guardian_request.thread_id_header(),
                 "status": "denied",
                 "decision": {
                     "risk_level": "high",
@@ -2588,10 +2624,9 @@ async fn guardian_denial_rejects_tool_call_with_rationale(
     )?;
     // Finalization converts the accepted review prompt into response items;
     // it must still emit exactly one prompt event, even across inspection steps.
-    let guardian_thread_id = guardian_request.body_json()["client_metadata"]["thread_id"]
-        .as_str()
-        .expect("Guardian thread ID")
-        .to_owned();
+    let guardian_thread_id = guardian_request
+        .thread_id_header()
+        .expect("Guardian thread ID");
     let prompt_events: Vec<_> = logs
         .lines()
         .filter(|line| {

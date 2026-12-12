@@ -12,6 +12,7 @@ use app_test_support::write_models_cache_with_models;
 use axum::Json;
 use axum::Router;
 use axum::extract::State;
+use axum::http::HeaderMap;
 use axum::http::header;
 use axum::routing::get;
 use codex_app_server_protocol::ApprovalsReviewer;
@@ -50,6 +51,7 @@ use super::TEST_SERVER_NAME;
 use super::TEST_TOOL_NAME;
 use super::TIMEOUT;
 use super::USER_INPUT_RESTRICTION;
+use super::is_review_request;
 use super::luna_response;
 use super::luna_websocket;
 use super::start_mcp_server;
@@ -169,6 +171,7 @@ async fn guardians_retain_evidence_after_compaction_and_resume(
                 let compact_requests = Arc::clone(&compact_requests);
                 let checkpoint = checkpoint.clone();
                 move |State(classifier): State<Arc<MockResponsesState>>,
+                      headers: HeaderMap,
                       Json(request): Json<Value>| {
                     let parent_requests = Arc::clone(&parent_requests);
                     let review_requests = Arc::clone(&review_requests);
@@ -194,7 +197,7 @@ async fn guardians_retain_evidence_after_compaction_and_resume(
                             ]
                         } else if request["model"] == "gpt-5.6-luna" {
                             luna_response(&classifier, request).await
-                        } else if request["client_metadata"]["x-openai-subagent"] == "guardian" {
+                        } else if is_review_request(&headers) {
                             review_requests
                                 .lock()
                                 .expect("request log lock")

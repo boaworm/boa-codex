@@ -28,6 +28,26 @@ use tokio::sync::oneshot;
 
 type ReportedOutcome = (ThreadId, String, AgentStatus, Option<CodexErrorInfo>);
 
+/// The thread a request is cached for, which is the only place a thread id still travels, and only
+/// for the first-party service that derives cache affinity from it.
+fn thread_id_of(request: &wiremock::Request) -> Option<String> {
+    request
+        .headers
+        .get("thread-id")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned)
+}
+
+/// Which kind of agent sent a request. It is all a request says about its sender: no request names
+/// its thread, its session or the thread it was spawned from.
+fn subagent_marker(request: &wiremock::Request) -> Option<String> {
+    request
+        .headers
+        .get("x-openai-subagent")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned)
+}
+
 #[derive(Clone, Default)]
 struct CompletionReports(Arc<Mutex<Vec<ReportedOutcome>>>);
 
@@ -98,17 +118,11 @@ async fn guardian_circuit_breaker_notifies_parent(action: CircuitBreakAction) ->
         .await?;
     let root = test.session_configured.thread_id;
     let is_root = move |request: &wiremock::Request| {
-        decoded_body(request)
-            .and_then(|body| serde_json::from_slice::<Value>(&body).ok())
-            .is_some_and(|body| body["client_metadata"]["thread_id"] == json!(root))
+        thread_id_of(request).is_some_and(|thread_id| thread_id == root.to_string())
     };
     let is_worker = move |request: &wiremock::Request| {
-        decoded_body(request)
-            .and_then(|body| serde_json::from_slice::<Value>(&body).ok())
-            .is_some_and(|body| {
-                body["client_metadata"]["x-codex-parent-thread-id"] == json!(root)
-                    && body["client_metadata"]["x-openai-subagent"] != "guardian"
-            })
+        subagent_marker(request).as_deref() != Some("guardian")
+            && thread_id_of(request).is_some_and(|thread_id| thread_id != root.to_string())
     };
     let spawn = mount_sse_once_match(
         &server,
@@ -155,9 +169,7 @@ async fn guardian_circuit_breaker_notifies_parent(action: CircuitBreakAction) ->
         reviews.push(mount_sse_once_match(
             &server,
             |request: &wiremock::Request| {
-                decoded_body(request)
-                    .and_then(|body| serde_json::from_slice::<Value>(&body).ok())
-                    .is_some_and(|body| body["client_metadata"]["x-openai-subagent"] == "guardian")
+                subagent_marker(request).as_deref() == Some("guardian")
             },
             sse(vec![
                 ev_assistant_message(
@@ -257,7 +269,12 @@ async fn guardian_circuit_breaker_notifies_parent(action: CircuitBreakAction) ->
     let continued_request = received_responses_requests(&server)
         .await
         .into_iter()
-        .rfind(|request| request.body_json()["client_metadata"]["turn_id"] == turn_id)
+        .rfind(|request| {
+            request
+                .item_turn_ids()
+                .iter()
+                .any(|marked| marked == &turn_id.to_string())
+        })
         .expect("model request for the parent's follow-up turn");
     let messages = continued_request.inputs_of_type("agent_message");
     let expected = if action == CircuitBreakAction::Strict {
@@ -280,11 +297,12 @@ async fn guardian_circuit_breaker_notifies_parent(action: CircuitBreakAction) ->
         json!(expected),
     );
     assert_eq!(
-        spawn.single_request().body_json()["client_metadata"]["thread_id"],
-        json!(root)
+        spawn.single_request().thread_id_header().as_deref(),
+        Some(root.to_string().as_str()),
+        "the request that spawns the worker is the root's own, named only by its cache affinity"
     );
     assert!(parent_idle.requests().iter().any(|request| {
-        request.body_json()["client_metadata"]["thread_id"] == json!(root)
+        request.thread_id_header().as_deref() == Some(root.to_string().as_str())
             && request.function_call_output(SPAWN_CALL_ID)["output"].is_string()
     }));
     assert_eq!(
@@ -294,7 +312,7 @@ async fn guardian_circuit_breaker_notifies_parent(action: CircuitBreakAction) ->
                 .requests()
                 .into_iter()
                 .filter(|request| {
-                    request.body_json()["client_metadata"]["x-openai-subagent"] == "guardian"
+                    request.header("x-openai-subagent").as_deref() == Some("guardian")
                 })
                 .count())
             .collect::<Vec<_>>(),
@@ -307,9 +325,10 @@ async fn guardian_circuit_breaker_notifies_parent(action: CircuitBreakAction) ->
                 .requests()
                 .into_iter()
                 .filter(|request| {
-                    request.body_json()["client_metadata"]["x-codex-parent-thread-id"]
-                        == json!(root)
-                        && request.body_json()["client_metadata"]["x-openai-subagent"] != "guardian"
+                    request
+                        .thread_id_header()
+                        .is_some_and(|thread_id| thread_id != root.to_string())
+                        && request.header("x-openai-subagent").as_deref() != Some("guardian")
                 })
                 .count())
             .collect::<Vec<_>>(),

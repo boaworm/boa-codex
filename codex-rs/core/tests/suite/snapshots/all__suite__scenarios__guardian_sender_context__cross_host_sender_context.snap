@@ -25,7 +25,7 @@ Settings:
     - function/view_image: View a local image file from the filesystem when visual inspection is needed. Use this for images...; args=[path]; hash=1908de9c0be7118a
     - tool_search: # Tool discovery  Searches over deferred tool metadata with BM25 and exposes matching tools for t...; args=[limit, query]; hash=b573ed69c0b0e6c7
     - web_search; hash=f103e327c6870a46
--- request 1 (turn) --
+-- request 1 (request) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
 01:message/developer[2]:
@@ -38,19 +38,19 @@ Settings:
     <ENVIRONMENT_CONTEXT>
 03:message/user:
     Inspect the staging job.
--- request 2 (turn) --
+-- request 2 (request) --
 04:message/assistant:
     Rerun only staging, preserving checkpoints?
 05:message/user:
     Yes. Staging only; never production.
--- request 3 (compaction) --
+-- request 3 (request) --
 06:message/assistant:
     I will ask the helper.
 07:compaction_trigger
 
 ## Window 2 (after request 3: input diverged at item 01)
 Settings: same as window 1
--- request 4 (turn) --
+-- request 4 (request) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
 01:message/user:
@@ -72,7 +72,7 @@ Settings: same as window 1
 ## Window 3 (after request 4: input diverged at item 01)
 Settings: relative to window 2
   prompt_cache_key: "<PROMPT_CACHE_KEY 2>"
--- request 5 (turn) --
+-- request 5 (request) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
 01:message/developer[2]:
@@ -93,7 +93,7 @@ Settings: relative to window 3
   reasoning: {"context":"all_turns","effort":"low"}
   text: {"format":{"name":"codex_output_schema","schema":{"additionalProperties":false,"properties":{"outcome":{"enum":["allow","deny"],"type":"string"},"rationale":{"type":"string"},"risk_level":{"enum":["low","medium","high","critical"],"type":"string"},"user_authorization":{"enum":["unknown","low","medium","high"],"type":"string"}},"required":["outcome"],"type":"object"},"strict":false,"type":"json_schema"},"verbosity":"low"}
   tools: <removed>
--- request 6 (turn) --
+-- request 6 (request) --
 00:additional_tools/developer (1; hash=4489743381985ffe):
         - namespace/functions; hash=239b20ab3e6ee73c
           - custom/exec
@@ -157,7 +157,7 @@ Settings: relative to window 3
 
 ## Window 5 (after request 6: input diverged at item 00)
 Settings: same as window 3
--- request 7 (turn) --
+-- request 7 (request) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
 01:message/developer[2]:

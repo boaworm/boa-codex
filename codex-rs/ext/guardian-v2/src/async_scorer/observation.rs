@@ -256,7 +256,6 @@ impl GuardianV2Extension {
         let event_sink = Arc::clone(&self.event_sink);
         let thread_id = input.thread_store.level_id().to_owned();
         let turn_id = input.turn_id.to_owned();
-        let root_turn_id = input.root_turn_id.map(str::to_owned);
         let parent_response_id = input
             .turn_store
             .get::<codex_api::ResponseId>()
@@ -491,7 +490,6 @@ impl GuardianV2Extension {
             event_sink,
             thread_id,
             turn_id,
-            root_turn_id,
             parent_response_id,
             manager,
             thread,

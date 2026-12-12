@@ -359,13 +359,13 @@ async fn guardian_retry_executes_only_after_a_completed_approval() -> Result<()>
         expected_messages[0]["id"],
         requests[1].inputs_of_type("agent_message")[0]["id"],
     );
-    let reviewer_thread_id =
-        guardian_requests[0].body_json()["client_metadata"]["thread_id"].clone();
-    assert!(reviewer_thread_id.is_string());
+    let reviewer_thread_id = guardian_requests[0]
+        .thread_id_header()
+        .expect("the reviewer request names its own thread");
     for request in guardian_requests {
         assert_eq!(
-            request.body_json()["client_metadata"]["thread_id"],
-            reviewer_thread_id,
+            request.thread_id_header().as_deref(),
+            Some(reviewer_thread_id.as_str()),
             "the failed review must reuse its Guardian session",
         );
         assert_eq!(request.inputs_of_type("agent_message"), expected_messages);

@@ -9,13 +9,12 @@ Settings:
   include: ["reasoning.encrypted_content"]
   model: "gpt-6-astra"
   parallel_tool_calls: false
-  prompt_cache_key: "<PROMPT_CACHE_KEY 1>"
   reasoning: {"context":"all_turns","effort":"low"}
   store: false
   stream: true
   text: {"verbosity":"low"}
   tool_choice: "auto"
--- request 1 (turn; Initial policy A) --
+-- request 1 (request; Initial policy A) --
 00:additional_tools/developer (3; hash=cb1a53e1a38e3536):
         - namespace/functions; hash=1c982c6eac19c218
           - custom/exec
@@ -86,19 +85,19 @@ Settings:
     </environment_context>
 07:message/user:
     Plan the release.
--- request 2 (turn; Unchanged policy A) --
+-- request 2 (request; Unchanged policy A) --
 08:message/assistant:
     Plan ready.
 09:message/user:
     Check the plan.
--- request 3 (turn; Policy B appends to existing history) --
+-- request 3 (request; Policy B appends to existing history) --
 10:message/assistant:
     Plan checked.
 11:message/developer:
     <scenario_instructions>scenario_prefix: B</scenario_instructions>
 12:message/user:
     Update the plan.
--- request 4 (compaction; Compaction request) --
+-- request 4 (request; Compaction request) --
 13:message/assistant:
     Plan updated.
 14:message/user:
@@ -196,7 +195,7 @@ Settings: unavailable (items only)
 
 ## Window 3 (after request 5)
 Settings: same as window 1
--- request 6 (turn; Unchanged policy C after compaction) --
+-- request 6 (request; Unchanged policy C after compaction) --
 00:additional_tools/developer (3; hash=cb1a53e1a38e3536):
         - namespace/functions; hash=1c982c6eac19c218
           - custom/exec

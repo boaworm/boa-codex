@@ -806,10 +806,9 @@ async fn shell_snapshot_v2_guardian_uses_its_resolved_permissions_and_tools(
         .filter(|request| request.body_json()["client_metadata"]["x-openai-subagent"] == "guardian")
         .collect::<Vec<_>>();
     assert_eq!(guardian_requests.len(), 2);
-    let guardian_id = guardian_requests[0].body_json()["client_metadata"]["thread_id"]
-        .as_str()
-        .expect("Guardian thread ID")
-        .to_string();
+    let guardian_id = guardian_requests[0]
+        .thread_id_header()
+        .expect("Guardian thread ID");
     assert_ne!(guardian_id, test.session_configured.thread_id.to_string());
     assert_eq!(
         fs::read_to_string(profile_home.path().join("captures")).await?,

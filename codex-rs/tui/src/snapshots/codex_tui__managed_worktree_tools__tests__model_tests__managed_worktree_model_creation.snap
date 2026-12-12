@@ -9,7 +9,6 @@ Settings:
   include: ["reasoning.encrypted_content"]
   model: "mock-model"
   parallel_tool_calls: true
-  prompt_cache_key: "<PROMPT_CACHE_KEY 1>"
   reasoning: {"summary":"auto"}
   store: false
   stream: true

@@ -182,16 +182,14 @@ async fn base_instructions_use_input_items(responses_lite: bool) -> Result<()> {
         assert!(tools.iter().any(|tool| tool["name"] == "exec"));
         assert!(tools.iter().any(|tool| tool["name"] == "wait"));
     }
-    let client_metadata = body["client_metadata"]
-        .as_object()
-        .context("Responses request should include client metadata")?;
-    let turn_metadata: Value = serde_json::from_str(
-        client_metadata["x-codex-turn-metadata"]
-            .as_str()
-            .context("Responses request should include turn metadata")?,
-    )?;
-
-    assert!(turn_metadata.get("tool_namespaces_info").is_none());
+    // boa-codex (task 15): the turn metadata blob (and with it any tool namespace info) is no
+    // longer sent to the endpoint at all.
+    assert!(
+        body.get("client_metadata")
+            .and_then(|metadata| metadata.get("x-codex-turn-metadata"))
+            .is_none(),
+        "a request must not carry the turn metadata blob: {body}"
+    );
 
     let followup = responses::mount_sse_once(
         &server,

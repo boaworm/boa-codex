@@ -723,19 +723,21 @@ async fn websocket_model_switch_to_responses_lite_omits_top_level_tools() -> Res
 
     assert_eq!(non_lite_turn["model"].as_str(), Some("gpt-5.2"));
     assert_eq!(lite_turn["model"].as_str(), Some("gpt-5.4"));
-    for (request, auto_review_required, disabled) in
-        [(&non_lite_turn, true, false), (&lite_turn, false, true)]
-    {
-        let metadata: Value = serde_json::from_str(
-            request["client_metadata"]["x-codex-turn-metadata"]
-                .as_str()
-                .expect("websocket request should include turn metadata"),
-        )?;
-        assert_eq!(
-            metadata["node_repl_auto_review_required"],
-            auto_review_required
-        );
-        assert_eq!(metadata["node_repl_disabled"], disabled);
+    // Which Node REPL policy a turn ran under was a label in the turn metadata copy that every frame
+    // carried. It is a local fact now, so a frame says nothing about it - and nothing else about this
+    // session, machine or repository either.
+    for frame in [&non_lite_turn, &lite_turn] {
+        let frame = frame.to_string();
+        for label in [
+            "x-codex-turn-metadata",
+            "node_repl_auto_review_required",
+            "node_repl_disabled",
+        ] {
+            assert!(
+                !frame.contains(label),
+                "a frame must not mention {label}: {frame}"
+            );
+        }
     }
     assert!(
         non_lite_turn
@@ -886,16 +888,20 @@ async fn websocket_first_turn_uses_startup_prewarm_and_create(
     }
     assert_eq!(warmup["type"].as_str(), Some("response.create"));
     assert_eq!(warmup["generate"].as_bool(), Some(false));
-    let warmup_metadata: Value = serde_json::from_str(
-        warmup["client_metadata"]["x-codex-turn-metadata"]
-            .as_str()
-            .expect("warmup turn metadata"),
-    )?;
-    assert_eq!(warmup_metadata["request_kind"].as_str(), Some("prewarm"));
-    assert_eq!(warmup_metadata["analytics_enabled"].as_bool(), Some(false));
+    // Prewarm or turn, the analytics opt-out, the window number and the context window identity all
+    // travelled in the blob that every frame copied. They are local facts now; a frame says what it is
+    // only by what it sends.
     assert_eq!(
-        warmup_metadata["window_id"].as_str(),
-        warmup["client_metadata"]["x-codex-window-id"].as_str()
+        warmup["client_metadata"].get("x-codex-turn-metadata"),
+        None,
+        "a frame must not carry a copy of the turn metadata: {}",
+        warmup["client_metadata"]
+    );
+    assert_eq!(
+        warmup["client_metadata"].get("x-codex-window-id"),
+        None,
+        "a frame must not name its window: {}",
+        warmup["client_metadata"]
     );
     assert_eq!(
         turn["tools"]
@@ -905,22 +911,17 @@ async fn websocket_first_turn_uses_startup_prewarm_and_create(
     );
     assert_eq!(turn["type"].as_str(), Some("response.create"));
     assert_eq!(turn.get("generate"), None);
-    let turn_metadata: Value = serde_json::from_str(
-        turn["client_metadata"]["x-codex-turn-metadata"]
-            .as_str()
-            .expect("turn metadata"),
-    )?;
-    assert_eq!(turn_metadata["request_kind"].as_str(), Some("turn"));
-    assert_eq!(turn_metadata["analytics_enabled"].as_bool(), Some(false));
-    assert_eq!(warmup_metadata["window_number"].as_u64(), Some(0));
     assert_eq!(
-        warmup_metadata["window_number"],
-        turn_metadata["window_number"]
+        turn["client_metadata"].get("x-codex-turn-metadata"),
+        None,
+        "a frame must not carry a copy of the turn metadata: {}",
+        turn["client_metadata"]
     );
-    assert!(warmup_metadata["context_window_id"].is_string());
     assert_eq!(
-        warmup_metadata["context_window_id"],
-        turn_metadata["context_window_id"]
+        turn["client_metadata"].get("x-codex-window-id"),
+        None,
+        "a frame must not name its window: {}",
+        turn["client_metadata"]
     );
 
     server.shutdown().await;

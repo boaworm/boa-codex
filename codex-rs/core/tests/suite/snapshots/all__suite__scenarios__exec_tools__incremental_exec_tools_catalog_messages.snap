@@ -5,7 +5,7 @@ expression: snapshot
 Scenario: Configured exec updates and removals use the catalog wording. Empty overrides omit that wording while retaining the changed definitions and removal keys. Compaction restores the current catalog.
 
 ## Window 1
--- request 1 (turn) --
+-- request 1 (request) --
 00:additional_tools/developer (1; hash=373e8385ab0acd9e):
         - namespace/functions; hash=f1bf7403cd94e938
           - custom/exec
@@ -23,7 +23,7 @@ Scenario: Configured exec updates and removals use the catalog wording. Empty ov
     <ENVIRONMENT_CONTEXT>
 04:message/user:
     Initial eager catalog: echo.
--- request 2 (turn) --
+-- request 2 (request) --
 05:message/developer:
     Catalog exec updates: retain {{ literal }} text.
 
@@ -37,7 +37,7 @@ Scenario: Configured exec updates and removals use the catalog wording. Empty ov
     ```
 06:message/user:
     Nested tool addition: cwd.
--- request 3 (turn) --
+-- request 3 (request) --
 07:message/developer:
     Catalog exec updates: retain {{ literal }} text.
 
@@ -46,7 +46,7 @@ Scenario: Configured exec updates and removals use the catalog wording. Empty ov
     Echo service instructions. Durations are milliseconds.
 08:message/user:
     Namespace instructions redefinition: durations.
--- request 4 (turn) --
+-- request 4 (request) --
 09:message/developer:
     Catalog exec removals: retain {{ literal }} text.
     - Tool: tools.mcp__echo_service__cwd
@@ -54,7 +54,7 @@ Scenario: Configured exec updates and removals use the catalog wording. Empty ov
     Nested tool removal: cwd.
 
 ## Window 2 (after request 4: settings changed (model))
--- request 5 (turn) --
+-- request 5 (request) --
 00:additional_tools/developer (1; hash=373e8385ab0acd9e):
         - namespace/functions; hash=f1bf7403cd94e938
           - custom/exec
@@ -104,12 +104,12 @@ Scenario: Configured exec updates and removals use the catalog wording. Empty ov
     </model_instructions>
 12:message/user:
     Unchanged catalog: emit no update.
--- request 6 (turn) --
+-- request 6 (request) --
 13:message/developer:
     - Namespace instructions: mcp__echo_service
 14:message/user:
     Namespace instructions removal: keep echo.
--- request 7 (turn) --
+-- request 7 (request) --
 15:message/developer:
     - Tool: tools.mcp__echo_service__echo
 16:message/developer:
@@ -119,7 +119,7 @@ Scenario: Configured exec updates and removals use the catalog wording. Empty ov
     </tools>
 17:message/user:
     Eager to deferred: echo.
--- request 8 (turn) --
+-- request 8 (request) --
 18:message/developer:
     ## Namespace: functions
     ## mcp__echo_service
@@ -139,13 +139,13 @@ Scenario: Configured exec updates and removals use the catalog wording. Empty ov
     </tools>
 20:message/user:
     Deferred to eager: echo.
--- request 9 (turn) --
+-- request 9 (request) --
 21:message/developer:
     - Namespace instructions: mcp__echo_service
     - Tool: tools.mcp__echo_service__echo
 22:message/user:
     Remove all echo service entries.
--- request 10 (turn) --
+-- request 10 (request) --
 23:message/developer:
     ## Namespace: functions
     ## mcp__echo_service
@@ -170,7 +170,7 @@ Scenario: Configured exec updates and removals use the catalog wording. Empty ov
     Re-enable echo service entries: echo and cwd.
 
 ## Window 3 (after request 10: settings changed (model))
--- request 11 (turn) --
+-- request 11 (request) --
 00:additional_tools/developer (1; hash=373e8385ab0acd9e):
         - namespace/functions; hash=f1bf7403cd94e938
           - custom/exec
@@ -296,7 +296,7 @@ Scenario: Configured exec updates and removals use the catalog wording. Empty ov
     Combined redefinition: resource revision, common instructions, and shared types.
 
 ## Window 4 (after request 11: settings changed (model))
--- request 12 (turn) --
+-- request 12 (request) --
 00:additional_tools/developer (1; hash=373e8385ab0acd9e):
         - namespace/functions; hash=f1bf7403cd94e938
           - custom/exec
@@ -426,11 +426,11 @@ Scenario: Configured exec updates and removals use the catalog wording. Empty ov
     </model_instructions>
 29:message/user:
     Only common instructions and shared types change: wait for compaction.
--- request 13 (compaction) --
+-- request 13 (request) --
 30:compaction_trigger
 
 ## Window 5 (after request 13: input diverged at item 00)
--- request 14 (turn) --
+-- request 14 (request) --
 00:additional_tools/developer (1; hash=908ca539896f4d5f):
         - namespace/functions; hash=c95ab691dadb6a89
           - custom/exec

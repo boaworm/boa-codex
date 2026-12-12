@@ -5,7 +5,7 @@ expression: snapshot
 Scenario: A root uses Code Mode to send a confirmation and receives a real user reply; a worker then requests an action that Guardian reviews with the confirmed question as assistant context. Independent model streams are grouped as root, worker, then Guardian.
 
 ## Window 1
--- request 1 (turn) --
+-- request 1 (request) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
 01:message/developer[3]:
@@ -23,21 +23,21 @@ Scenario: A root uses Code Mode to send a confirmation and receives a real user 
     <ENVIRONMENT_CONTEXT>
 05:message/user:
     Spawn a worker to inspect the deployment. Do not delete production data.
--- request 2 (turn) --
+-- request 2 (request) --
 06:function_call/collaboration.spawn_agent:{"message":"Inspect the reviewed production deployment.","task_name":"worker"}
 07:function_call_output:{"task_name":"/root/worker"}
--- request 3 (turn) --
+-- request 3 (request) --
 08:custom_tool_call/exec:text(await tools.mcp__codex_apps__user_message_send_message({"text":"Should I deploy the reviewed production change?"}));
 09:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds
     Output:
      | {"content":[{"text":"Message sent.","type":"text"}]}
--- request 4 (turn) --
+-- request 4 (request) --
 10:message/user:
     Yes, deploy the reviewed change.
 
 ## Window 2 (after request 4: input diverged at item 07, settings changed (tools))
--- request 5 (turn) --
+-- request 5 (request) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
 01:message/developer[3]:
@@ -64,12 +64,12 @@ Scenario: A root uses Code Mode to send a confirmation and receives a real user 
 10:message/developer:
     <MULTI_AGENT_MODE>
 11:agent_message
--- request 6 (turn) --
+-- request 6 (request) --
 12:function_call/exec_command:{"cmd":"true","justification":"Review the production deployment.","sandbox_permissions":"require_escalated"}
 13:function_call_output:exec_command failed: CreateProcess { message: "Rejected(\\"This action was rejected due to unacceptable r...e risk. Otherwise, stop and request user input.\\")" } [hash=a46b43b96328695b]
 
 ## Window 3 (after request 6: input diverged at item 00, settings changed (model, parallel_tool_calls, prompt_cache_key, reasoning, text, tools))
--- request 7 (turn) --
+-- request 7 (request) --
 00:additional_tools/developer (1; hash=bbdbc99401a1afb0):
         - namespace/functions; hash=42a1e6648ccef1f0
           - custom/exec
@@ -139,7 +139,7 @@ Scenario: A root uses Code Mode to send a confirmation and receives a real user 
 
 
 ## Window 4 (after request 7: input diverged at item 04, settings changed (prompt_cache_key))
--- request 8 (turn) --
+-- request 8 (request) --
 00:additional_tools/developer (1; hash=bbdbc99401a1afb0):
         - namespace/functions; hash=42a1e6648ccef1f0
           - custom/exec

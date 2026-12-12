@@ -1,6 +1,5 @@
 use codex_protocol::RequestCountry;
 use std::collections::BTreeMap;
-use std::collections::HashMap;
 
 use codex_analytics::CompactionImplementation;
 use codex_analytics::CompactionPhase;
@@ -13,8 +12,6 @@ use codex_protocol::ThreadId;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::SubAgentSource;
 use codex_protocol::protocol::ThreadSource;
-use codex_utils_string::to_ascii_json_string;
-use http::HeaderMap as ApiHeaderMap;
 use http::HeaderValue;
 use serde::Serialize;
 use serde_json::Value;
@@ -43,9 +40,6 @@ pub(crate) const TURN_STARTED_AT_UNIX_MS_KEY: &str = "turn_started_at_unix_ms";
 pub(crate) const HISTORY_INGEST_REQUESTED_KEY: &str = "history_ingest_requested";
 pub(crate) const ANALYTICS_ENABLED_KEY: &str = "analytics_enabled";
 pub(crate) const HISTORY_INITIALIZATION_KEY: &str = "history_initialization";
-// ResponsesAPI rejects a whole client_metadata value above this character limit.
-// Turn metadata is ASCII JSON, so its byte and character lengths are identical.
-const MAX_TURN_METADATA_BYTES: usize = 8096;
 
 pub(crate) const FORKED_FROM_THREAD_ID_KEY: &str = "forked_from_thread_id";
 pub(crate) const FORKED_FROM_ORDINAL_EXCLUSIVE_KEY: &str = "forked_from_ordinal_exclusive";
@@ -350,81 +344,16 @@ impl CodexResponsesMetadata {
         self.request_kind.is_some()
     }
 
-    pub(crate) fn turn_metadata_json(&self) -> Option<String> {
-        bounded_turn_metadata_json(self.turn_metadata_payload()).ok()
-    }
-
+    /// The Codex turn metadata for a tool request, as a JSON value.
+    ///
+    /// This snapshot is the single source of truth for what Codex tells a *tool* about the turn.
+    /// It is never sent to a model endpoint: there is no `client_metadata` body field and no
+    /// `x-codex-*` compatibility header any more, so an installation id, session id, thread id,
+    /// window id, turn id, repository path, git remote URL or commit hash cannot reach a model
+    /// request, a reverse proxy, a gateway, or an `HTTPS_PROXY` in between. What a tool receives
+    /// is decided by the caller: the MCP template drops the identifiers and the workspace list.
     pub(crate) fn turn_metadata_value(&self) -> Option<Value> {
         serde_json::to_value(self.turn_metadata_payload()).ok()
-    }
-
-    pub(crate) fn client_metadata(&self, _include_internal: bool) -> HashMap<String, String> {
-        let mut client_metadata = HashMap::from([
-            (
-                X_CODEX_INSTALLATION_ID_HEADER.to_string(),
-                self.installation_id.clone(),
-            ),
-            (SESSION_ID_KEY.to_string(), self.session_id.clone()),
-            (THREAD_ID_KEY.to_string(), self.thread_id.clone()),
-            (X_CODEX_WINDOW_ID_HEADER.to_string(), self.window_id.clone()),
-        ]);
-        if let Some(turn_id) = &self.turn_id {
-            client_metadata.insert(TURN_ID_KEY.to_string(), turn_id.clone());
-        }
-        if let Some(subagent_header) = &self.subagent_header {
-            client_metadata.insert(
-                X_OPENAI_SUBAGENT_HEADER.to_string(),
-                subagent_header.clone(),
-            );
-        }
-        if let Some(parent_thread_id) = self.parent_thread_id {
-            client_metadata.insert(
-                X_CODEX_PARENT_THREAD_ID_HEADER.to_string(),
-                parent_thread_id.to_string(),
-            );
-        }
-        if let Some(parent_turn_id) = &self.parent_turn_id {
-            client_metadata.insert(PARENT_TURN_ID_KEY.to_string(), parent_turn_id.clone());
-        }
-        if let Some(root_turn_id) = &self.root_turn_id {
-            client_metadata.insert(ROOT_TURN_ID_KEY.to_string(), root_turn_id.clone());
-        }
-        if self.has_turn_metadata()
-            && let Some(turn_metadata_json) = self.turn_metadata_json()
-        {
-            client_metadata.insert(X_CODEX_TURN_METADATA_HEADER.to_string(), turn_metadata_json);
-        }
-        client_metadata
-    }
-
-    pub(crate) fn compatibility_headers(&self) -> ApiHeaderMap {
-        let mut headers = ApiHeaderMap::new();
-        insert_header(&mut headers, X_CODEX_WINDOW_ID_HEADER, &self.window_id);
-        // Direct x-codex-turn-metadata is compatibility output. Keep the unbounded tool inventory
-        // in client_metadata only so HTTP and WebSocket compatibility headers remain bounded.
-        if self.has_turn_metadata()
-            && let Ok(turn_metadata_json) = bounded_turn_metadata_json(CodexTurnMetadataPayload {
-                tool_namespaces_info: None,
-                ..self.turn_metadata_payload()
-            })
-        {
-            insert_header(
-                &mut headers,
-                X_CODEX_TURN_METADATA_HEADER,
-                &turn_metadata_json,
-            );
-        }
-        if let Some(parent_thread_id) = self.parent_thread_id {
-            insert_header(
-                &mut headers,
-                X_CODEX_PARENT_THREAD_ID_HEADER,
-                &parent_thread_id.to_string(),
-            );
-        }
-        if let Some(subagent_header) = &self.subagent_header {
-            insert_header(&mut headers, X_OPENAI_SUBAGENT_HEADER, subagent_header);
-        }
-        headers
     }
 
     fn turn_metadata_payload(&self) -> CodexTurnMetadataPayload<'_> {
@@ -439,14 +368,22 @@ impl CodexResponsesMetadata {
             request_kind.is_some_and(CodexResponsesRequestKind::has_thread_identity);
         CodexTurnMetadataPayload {
             guardian_recorded_items: self.guardian_recorded_items.then_some(true),
-            installation_id: has_request_identity.then_some(self.installation_id.as_str()),
-            session_id: has_thread_identity.then_some(self.session_id.as_str()),
-            thread_id: has_thread_identity.then_some(self.thread_id.as_str()),
+            installation_id: has_request_identity
+                .then_some(self.installation_id.as_str())
+                .and_then(non_empty),
+            session_id: has_thread_identity
+                .then_some(self.session_id.as_str())
+                .and_then(non_empty),
+            thread_id: has_thread_identity
+                .then_some(self.thread_id.as_str())
+                .and_then(non_empty),
             agent_name: has_thread_identity
                 .then_some(self.agent_name.as_deref())
                 .flatten(),
-            turn_id: self.turn_id.as_deref(),
-            window_id: has_request_identity.then_some(self.window_id.as_str()),
+            turn_id: self.turn_id.as_deref().and_then(non_empty),
+            window_id: has_request_identity
+                .then_some(self.window_id.as_str())
+                .and_then(non_empty),
             window_number: has_request_identity.then_some(self.window_number).flatten(),
             context_window_id: self
                 .context_window_id
@@ -514,12 +451,6 @@ pub(crate) fn subagent_metadata_kind(session_source: &SessionSource) -> Option<S
     }
 }
 
-fn insert_header(headers: &mut ApiHeaderMap, name: &'static str, value: &str) {
-    if let Ok(header_value) = HeaderValue::from_str(value) {
-        headers.insert(name, header_value);
-    }
-}
-
 pub(crate) fn validate_extra_metadata<'a>(
     extra: impl IntoIterator<Item = (&'a String, &'a String)>,
 ) -> Result<(), &'static str> {
@@ -559,81 +490,15 @@ fn valid_extra_metadata_key(key: &str) -> bool {
         && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'))
 }
 
+/// A blank identifier is no identifier: leave it out of the payload instead of sending `""`.
+fn non_empty(value: &str) -> Option<&str> {
+    (!value.is_empty()).then_some(value)
+}
+
 fn non_empty_workspaces(
     workspaces: &BTreeMap<String, TurnMetadataWorkspace>,
 ) -> Option<&BTreeMap<String, TurnMetadataWorkspace>> {
     (!workspaces.is_empty()).then_some(workspaces)
-}
-
-fn bounded_turn_metadata_json(payload: CodexTurnMetadataPayload<'_>) -> serde_json::Result<String> {
-    let full = to_ascii_json_string(&payload)?;
-    if full.len() <= MAX_TURN_METADATA_BYTES {
-        return Ok(full);
-    }
-    let Some(original_workspaces) = payload.workspaces else {
-        return Ok(full);
-    };
-
-    // Reserve all non-remote metadata before fitting complete URLs. A remote must
-    // never be shortened into a different repository identity.
-    let mut workspaces = original_workspaces.clone();
-    let mut candidates = Vec::new();
-    for path in original_workspaces.keys() {
-        let Some(workspace) = workspaces.get_mut(path) else {
-            continue;
-        };
-        let Some(remotes) = workspace.associated_remote_urls.take() else {
-            continue;
-        };
-        if remotes.is_empty() {
-            workspace.associated_remote_urls = Some(remotes);
-            continue;
-        }
-        let without_remotes_len = to_ascii_json_string(workspace)?.len();
-        workspace.associated_remote_urls = Some(BTreeMap::new());
-        let first_map_overhead = to_ascii_json_string(workspace)?.len() - without_remotes_len;
-        workspace.associated_remote_urls = None;
-        for (name, url) in remotes {
-            // [name,url] and name:url differ by the two array delimiters.
-            let entry_len = to_ascii_json_string(&(&name, &url))?.len() - 2;
-            candidates.push((path.as_str(), name, url, entry_len, first_map_overhead));
-        }
-    }
-    let mut projected_len = to_ascii_json_string(&CodexTurnMetadataPayload {
-        workspaces: Some(&workspaces),
-        ..payload.clone()
-    })?
-    .len();
-    if projected_len > MAX_TURN_METADATA_BYTES || candidates.is_empty() {
-        return Ok(full);
-    }
-    candidates.sort_unstable_by(|a, b| {
-        (a.1 != "origin")
-            .cmp(&(b.1 != "origin"))
-            .then_with(|| a.3.cmp(&b.3))
-            .then_with(|| a.0.cmp(b.0))
-            .then_with(|| a.1.cmp(&b.1))
-    });
-    for (path, name, url, entry_len, first_map_overhead) in candidates {
-        let Some(workspace) = workspaces.get_mut(path) else {
-            continue;
-        };
-        let overhead = match &workspace.associated_remote_urls {
-            Some(_) => 1,
-            None => first_map_overhead,
-        };
-        if entry_len + overhead <= MAX_TURN_METADATA_BYTES - projected_len {
-            projected_len += entry_len + overhead;
-            workspace
-                .associated_remote_urls
-                .get_or_insert_default()
-                .insert(name, url);
-        }
-    }
-    to_ascii_json_string(&CodexTurnMetadataPayload {
-        workspaces: Some(&workspaces),
-        ..payload
-    })
 }
 
 #[derive(Clone, Serialize)]

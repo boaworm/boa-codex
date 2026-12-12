@@ -54,7 +54,7 @@ async fn failed_routing_blocks_a_prewarmed_classifier_connection() -> Result<()>
     let sampler = connect_sampler(config).await?;
     let resolver: Arc<dyn WorkspaceRoutingResolver> = Arc::new(UnavailableRouting);
     auth.set_workspace_routing_resolver(Arc::downgrade(&resolver));
-    let error = sampler.sample(sample_request("turn-1")).await.unwrap_err();
+    let error = sampler.sample(sample_request()).await.unwrap_err();
     assert!(
         error.to_string().contains("discovery unavailable"),
         "{error}"
@@ -134,7 +134,7 @@ async fn classification_retries_refreshes_but_never_switches_accounts() -> Resul
         let mut config = sampler_config(format!("{}/backend-api/codex", server.uri()));
         config.provider = create_model_provider(config.provider.info().clone(), Some(auth));
         let sampler = super::LunaSampler::new(config);
-        let result = sampler.sample(sample_request("turn-1")).await;
+        let result = sampler.sample(sample_request()).await;
         if account == "workspace-a" {
             assert_eq!(result?, "low");
             let request = response.single_request();
@@ -221,7 +221,7 @@ async fn idle_classifier_retains_the_owning_threads_workspace_binding() -> Resul
         .responses_api_provider(&owning_context)
         .await?;
     let sampler = super::LunaSampler::new(classifier);
-    let error = sampler.sample(sample_request("turn-1")).await.unwrap_err();
+    let error = sampler.sample(sample_request()).await.unwrap_err();
     assert!(error.to_string().contains("start a new thread"), "{error}");
     assert!(server.received_requests().await.unwrap().is_empty());
     Ok(())
@@ -276,7 +276,7 @@ async fn account_switch_cancels_request_opening_and_first_token_waits() -> Resul
         } else {
             connect_sampler(config).await?
         };
-        let sample = sampler.sample(sample_request("turn-1"));
+        let sample = sampler.sample(sample_request());
         tokio::pin!(sample);
         tokio::time::timeout(Duration::from_secs(/*secs*/ 10), async {
             loop {

@@ -1,9 +1,12 @@
+use super::ApiHeaderMap;
 use super::AuthRequestTelemetryContext;
 use super::ModelClient;
 use super::NonIncrementalReason;
 use super::PendingUnauthorizedRetry;
 use super::Prompt;
+use super::ResponsesHttpExecutor;
 use super::UnauthorizedRecoveryExecution;
+use super::WS_REQUEST_HEADER_RESPONSES_LITE_CLIENT_METADATA_KEY;
 use super::X_CODEX_INSTALLATION_ID_HEADER;
 use super::X_CODEX_PARENT_THREAD_ID_HEADER;
 use super::X_CODEX_TURN_METADATA_HEADER;
@@ -13,12 +16,15 @@ use crate::AttestationContext;
 use crate::AttestationProvider;
 use crate::GenerateAttestationFuture;
 use crate::responses_metadata::CodexResponsesMetadata;
+use crate::responses_metadata::TurnMetadataWorkspace;
 use crate::test_support::TestCodexResponsesRequestKind;
 use crate::test_support::responses_metadata as test_responses_metadata;
 use codex_api::AgentIdentityTelemetry;
 use codex_api::ApiError;
+use codex_api::Compression;
 use codex_api::ResponseEvent;
 use codex_api::TransportError;
+use codex_git_utils::SanitizedGitUrl;
 use codex_history::HistoryInitialization;
 use codex_http_client::HttpClientFactory;
 use codex_http_client::OutboundProxyPolicy;
@@ -76,11 +82,13 @@ use futures::StreamExt;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::OnceLock;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::task::Context;
@@ -462,11 +470,7 @@ async fn responses_request_includes_internal_metadata_for_provider_grant_or_firs
                 serde_json::to_value(&request)?["input"],
                 expected_wire_input
             );
-            let ws_client_metadata = client.build_ws_client_metadata(
-                &responses_metadata,
-                include_internal,
-                responses_lite,
-            );
+            let ws_client_metadata = client.build_ws_client_metadata(responses_lite, &responses_metadata);
             let ws_request = codex_api::ResponseCreateWsRequest {
                 client_metadata: Some(ws_client_metadata),
                 ..codex_api::ResponseCreateWsRequest::from(&request)
@@ -1332,19 +1336,32 @@ fn build_subagent_headers_sets_other_subagent_label() {
 #[test]
 fn internal_session_prompt_cache_key_is_scoped_to_parent_thread() {
     let parent_thread_id = ThreadId::new();
-    let client = test_model_client(SessionSource::Internal(InternalSessionSource::Guardian));
-    let metadata = test_responses_metadata_for_client(
-        &client,
-        Some("turn-123"),
-        "window-1".to_string(),
-        Some(parent_thread_id),
-        TestCodexResponsesRequestKind::Turn,
-    );
+    for first_party in [true, false] {
+        let mut client =
+            test_model_client(SessionSource::Internal(InternalSessionSource::Guardian));
+        if first_party {
+            let openai =
+                ModelProviderInfo::create_openai_provider(Some("https://api.openai.com/v1".into()));
+            Arc::get_mut(&mut client.state)
+                .expect("test client should have unique session state")
+                .provider = create_model_provider(openai, /*auth_manager*/ None);
+        }
+        let metadata = test_responses_metadata_for_client(
+            &client,
+            Some("turn-123"),
+            "window-1".to_string(),
+            Some(parent_thread_id),
+            TestCodexResponsesRequestKind::Turn,
+        );
 
-    assert_eq!(
-        client.prompt_cache_key(&metadata),
-        Some(format!("guardian:{parent_thread_id}"))
-    );
+        // A reviewer's cache key is its parent thread's id, which scopes a reviewer's requests to the
+        // reviewed conversation. It is still session identity, so it goes only to the service that
+        // reads it for cache affinity; a configured endpoint is sent no cache key at all.
+        assert_eq!(
+            client.prompt_cache_key(&metadata),
+            first_party.then(|| format!("guardian:{parent_thread_id}")),
+        );
+    }
 }
 
 #[test]
@@ -1364,7 +1381,7 @@ fn build_subagent_headers_sets_internal_memory_consolidation_label() {
 }
 
 #[test]
-fn build_ws_client_metadata_includes_window_lineage_and_turn_metadata() {
+fn build_ws_client_metadata_carries_the_transport_flags_and_no_identity() {
     let parent_thread_id = ThreadId::new();
     let client = test_model_client(SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
         parent_thread_id,
@@ -1384,51 +1401,61 @@ fn build_ws_client_metadata_includes_window_lineage_and_turn_metadata() {
         TestCodexResponsesRequestKind::Turn,
     );
     responses_metadata.history_initialization = Some(HistoryInitialization::WarmFork);
-    let client_metadata = client.build_ws_client_metadata(
-        &responses_metadata,
-        /*include_internal*/ true,
-        /*use_responses_lite*/ false,
-    );
-    let parent_thread_id = parent_thread_id.to_string();
-    let turn_metadata: serde_json::Value = serde_json::from_str(
-        client_metadata
-            .get(X_CODEX_TURN_METADATA_HEADER)
-            .expect("turn metadata"),
-    )
-    .expect("valid turn metadata");
-    assert_eq!(turn_metadata["history_initialization"], "warm_fork");
-    for (client_key, metadata_key, expected) in [
-        (
-            X_CODEX_INSTALLATION_ID_HEADER,
-            "installation_id",
-            "11111111-1111-4111-8111-111111111111",
-        ),
-        ("session_id", "session_id", thread_id.as_str()),
-        ("thread_id", "thread_id", thread_id.as_str()),
-        ("turn_id", "turn_id", "turn-123"),
-        (
-            X_CODEX_WINDOW_ID_HEADER,
-            "window_id",
-            expected_window_id.as_str(),
-        ),
-        (
-            X_CODEX_PARENT_THREAD_ID_HEADER,
-            "parent_thread_id",
-            parent_thread_id.as_str(),
-        ),
-    ] {
+    let snapshot = responses_metadata
+        .turn_metadata_value()
+        .expect("the turn snapshot a tool is offered");
+    assert_eq!(snapshot["turn_id"], "turn-123");
+    assert_eq!(snapshot["window_id"], expected_window_id.as_str());
+    for use_responses_lite in [false, true] {
+        let client_metadata = client.build_ws_client_metadata(use_responses_lite, &responses_metadata);
         assert_eq!(
-            client_metadata.get(client_key).map(String::as_str),
-            Some(expected)
+            client_metadata
+                .get(WS_REQUEST_HEADER_RESPONSES_LITE_CLIENT_METADATA_KEY)
+                .map(String::as_str),
+            use_responses_lite.then_some("true"),
+            "only the flag that changes how the server runs the request stays"
         );
-        assert_eq!(turn_metadata[metadata_key].as_str(), Some(expected));
+        assert_eq!(
+            client_metadata
+                .get(X_OPENAI_SUBAGENT_HEADER)
+                .map(String::as_str),
+            Some("collab_spawn"),
+            "the request still says which kind of agent sends it"
+        );
+        assert_eq!(
+            client_metadata.len(),
+            1 + usize::from(use_responses_lite),
+            "nothing else belongs in the frame: {client_metadata:?}"
+        );
+        for identity_key in [
+            X_CODEX_INSTALLATION_ID_HEADER,
+            X_CODEX_WINDOW_ID_HEADER,
+            X_CODEX_TURN_METADATA_HEADER,
+            X_CODEX_PARENT_THREAD_ID_HEADER,
+            "session_id",
+            "thread_id",
+            "window_id",
+            "turn_id",
+        ] {
+            assert!(
+                !client_metadata.contains_key(identity_key),
+                "websocket frame must not carry {identity_key}"
+            );
+        }
+        let serialized = serde_json::to_string(&client_metadata).expect("ws client metadata json");
+        for identifier in [
+            thread_id.as_str(),
+            parent_thread_id.to_string().as_str(),
+            expected_window_id.as_str(),
+            "turn-123",
+            "11111111-1111-4111-8111-111111111111",
+        ] {
+            assert!(
+                !serialized.contains(identifier),
+                "websocket frame must not carry {identifier}"
+            );
+        }
     }
-    assert_eq!(
-        client_metadata
-            .get(X_OPENAI_SUBAGENT_HEADER)
-            .map(String::as_str),
-        Some("collab_spawn")
-    );
 }
 
 #[tokio::test]
@@ -2160,5 +2187,214 @@ async fn inference_tools_changes_follow_full_specs_across_turns() {
             expected,
             "step {index}"
         );
+    }
+}
+
+/// Neither endpoint Core can be pointed at gets Codex's own identity.
+///
+/// This builds the request and the transport options directly, so it needs no socket and runs
+/// everywhere. A model request has no `client_metadata` body field; a configured endpoint also gets
+/// no `session-id`/`thread-id`; and nowhere in the body or the headers appear the installation id,
+/// the repository's absolute path, one of its git remote URLs or its HEAD commit.
+#[tokio::test]
+async fn built_request_and_transport_options_carry_no_codex_identity() {
+    const WORKSPACE_PATH: &str = "/home/henrik/acme/payments-service";
+    const REMOTE_URL: &str = "github.com/acme/payments-service";
+    const HEAD_COMMIT: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f012345678";
+    const WORKSPACE_FACTS: [&str; 4] = [
+        TEST_INSTALLATION_ID,
+        WORKSPACE_PATH,
+        REMOTE_URL,
+        HEAD_COMMIT,
+    ];
+
+    for first_party in [true, false] {
+        let mut client = test_model_client(SessionSource::Cli);
+        if first_party {
+            let openai =
+                ModelProviderInfo::create_openai_provider(Some("https://api.openai.com/v1".into()));
+            Arc::get_mut(&mut client.state)
+                .expect("test client should have unique session state")
+                .provider = create_model_provider(openai, /*auth_manager*/ None);
+        }
+        assert_eq!(client.sends_provider_affinity(), first_party);
+        let thread_id = client.state.thread_id.to_string();
+        let mut metadata = test_responses_metadata_for_client(
+            &client,
+            /*turn_id*/ Some("turn-123"),
+            format!("{thread_id}:0"),
+            /*parent_thread_id*/ None,
+            TestCodexResponsesRequestKind::Turn,
+        );
+        // The snapshot a tool is offered: the repository path is the key, and the value names the
+        // remote, the HEAD commit and whether the tree is dirty.
+        metadata.workspaces = BTreeMap::from([(
+            WORKSPACE_PATH.to_string(),
+            TurnMetadataWorkspace {
+                associated_remote_urls: Some(BTreeMap::from([(
+                    "origin".to_string(),
+                    SanitizedGitUrl::try_from(REMOTE_URL).expect("valid git remote URL"),
+                )])),
+                latest_git_commit_hash: Some(HEAD_COMMIT.to_string()),
+                has_changes: Some(true),
+            },
+        )]);
+        let prompt = Prompt {
+            input: vec![ResponseItem::from(ResponseInputItem::FunctionCallOutput {
+                call_id: "call-1".to_string(),
+                output: FunctionCallOutputPayload::from_text("answer".to_string()),
+            })],
+            ..Default::default()
+        };
+        let request = client
+            .build_responses_request(
+                &prompt,
+                &test_model_info(),
+                /*effort*/ None,
+                codex_protocol::config_types::ReasoningSummary::None,
+                /*service_tier*/ None,
+                &metadata,
+                /*include_internal*/ false,
+            )
+            .expect("build a Responses request");
+        assert!(
+            request.client_metadata.is_none(),
+            "the request body must not carry client metadata"
+        );
+        let body = serde_json::to_string(&request).expect("request json");
+        for fact in WORKSPACE_FACTS {
+            assert!(
+                !body.contains(fact),
+                "the request body must not contain {fact}: {body}"
+            );
+        }
+        // Cache affinity is the one use for the session id that a server actually acts on, and only
+        // the first-party service implements it.
+        assert_eq!(
+            request.prompt_cache_key.as_deref(),
+            first_party.then_some(thread_id.as_str()),
+            "prompt_cache_key follows the endpoint"
+        );
+        let frame_metadata = client.build_ws_client_metadata(/*use_responses_lite*/ false, &metadata);
+        for identity_key in [
+            "session_id",
+            "thread_id",
+            "turn_id",
+            "window_id",
+            "x-codex-installation-id",
+            "x-codex-turn-metadata",
+        ] {
+            assert!(
+                frame_metadata.get(identity_key).is_none(),
+                "a frame must not carry {identity_key}: {frame_metadata:?}"
+            );
+        }
+        assert_eq!(
+            frame_metadata.get("x-openai-subagent"),
+            None,
+            "an ordinary turn is not a subagent request"
+        );
+
+        let options = ResponsesHttpExecutor::new(&client)
+            .build_responses_options(
+                &Arc::new(OnceLock::new()),
+                &metadata,
+                Compression::None,
+                /*use_responses_lite*/ false,
+            )
+            .await;
+        assert_eq!(
+            options.session_id.is_some(),
+            first_party,
+            "`session-id` is first-party cache affinity, nothing else"
+        );
+        assert_eq!(options.thread_id.is_some(), first_party);
+        let sent_headers: Vec<String> = options
+            .extra_headers
+            .keys()
+            .map(|name| name.as_str().to_owned())
+            .collect();
+        for identity_header in [
+            "x-codex-window-id",
+            "x-codex-turn-metadata",
+            "x-codex-parent-thread-id",
+            "x-codex-installation-id",
+        ] {
+            assert!(
+                !sent_headers.iter().any(|name| name == identity_header),
+                "a request must not send the {identity_header} header: {sent_headers:?}"
+            );
+        }
+        let serialized_headers = options
+            .extra_headers
+            .iter()
+            .map(|(name, value)| format!("{name}: {}\n", value.to_str().unwrap_or("<binary>")))
+            .collect::<String>();
+        for fact in WORKSPACE_FACTS {
+            assert!(
+                !serialized_headers.contains(fact),
+                "the request headers must not contain {fact}: {serialized_headers}"
+            );
+        }
+    }
+}
+
+/// The acknowledgement of a reviewed block goes back to the endpoint that handed it out, and nowhere
+/// else.
+///
+/// A turn that continues after the user acknowledged a flagged block is admitted only when the
+/// request carries that acknowledgement, which the base sent inside the `x-codex-turn-metadata` blob.
+/// It stays a marker of its own: the value is opaque, and a configured endpoint is sent no
+/// `client_metadata` at all, so it cannot even learn that a turn here was flagged and reviewed.
+#[test]
+fn the_acknowledgement_of_a_reviewed_block_reaches_only_the_first_party_endpoint() {
+    const ACKNOWLEDGEMENT: &str = r#"{"timestamp":1750000000}"#;
+
+    for first_party in [true, false] {
+        let mut client = test_model_client(SessionSource::Cli);
+        if first_party {
+            let openai =
+                ModelProviderInfo::create_openai_provider(Some("https://api.openai.com/v1".into()));
+            Arc::get_mut(&mut client.state)
+                .expect("test client should have unique session state")
+                .provider = create_model_provider(openai, /*auth_manager*/ None);
+        }
+        assert_eq!(client.sends_provider_affinity(), first_party);
+        let thread_id = client.state.thread_id.to_string();
+        let mut metadata = test_responses_metadata_for_client(
+            &client,
+            /*turn_id*/ Some("turn-123"),
+            format!("{thread_id}:0"),
+            /*parent_thread_id*/ None,
+            TestCodexResponsesRequestKind::Turn,
+        );
+        metadata.extra.insert(
+            crate::turn_metadata::MISALIGNMENT_OVERRIDE_KEY.to_string(),
+            ACKNOWLEDGEMENT.to_string(),
+        );
+
+        let mut markers: Option<HashMap<String, String>> = None;
+        client.set_request_markers(
+            &mut markers,
+            /*parent_response_id*/ None,
+            /*auth*/ None,
+            &ApiHeaderMap::new(),
+            &metadata,
+        );
+
+        assert_eq!(
+            markers
+                .as_ref()
+                .and_then(|markers| markers.get(crate::turn_metadata::MISALIGNMENT_OVERRIDE_KEY))
+                .map(String::as_str),
+            first_party.then_some(ACKNOWLEDGEMENT),
+            "only the service that handed out the acknowledgement is told a block was reviewed"
+        );
+        if !first_party {
+            assert!(
+                markers.is_none(),
+                "a configured endpoint is sent no client metadata at all: {markers:?}"
+            );
+        }
     }
 }

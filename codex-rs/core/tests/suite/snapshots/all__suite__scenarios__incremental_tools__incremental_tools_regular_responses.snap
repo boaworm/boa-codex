@@ -18,7 +18,7 @@ Settings:
   tool_choice: "auto"
   tools (1; hash=16d317804b13dd3d):
     - web_search; hash=e214d4db1bc49e89
--- request 1 (turn) --
+-- request 1 (request) --
 00:additional_tools/developer (2; hash=b3f9de88bb863770):
         - namespace/functions; hash=ee349513b63bdca2
           - custom/exec
@@ -41,14 +41,14 @@ Settings:
     <ENVIRONMENT_CONTEXT>
 04:message/user:
     Begin work.
--- request 2 (turn) --
+-- request 2 (request) --
 05:message/user:
     Continue with the same tools.
 
 ## Window 2 (after request 2)
 Settings: relative to window 1
   model: "updated-tools-model"
--- request 3 (turn) --
+-- request 3 (request) --
 00:additional_tools/developer (2; hash=b3f9de88bb863770):
         - namespace/functions; hash=ee349513b63bdca2
           - custom/exec
@@ -87,15 +87,15 @@ Settings: relative to window 1
     </model_instructions>
 09:message/user:
     Continue with the updated execution instructions.
--- request 4 (turn) --
+-- request 4 (request) --
 10:message/user:
     Continue with the same updated tools.
--- request 5 (compaction) --
+-- request 5 (request) --
 11:compaction_trigger
 
 ## Window 3 (after request 5: input diverged at item 00)
 Settings: same as window 2
--- request 6 (turn) --
+-- request 6 (request) --
 00:additional_tools/developer (2; hash=2bfff69f5a101a44):
         - namespace/functions; hash=427bc355d0340fb0
           - custom/exec

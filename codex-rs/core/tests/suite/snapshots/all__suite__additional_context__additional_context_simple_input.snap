@@ -5,7 +5,7 @@ expression: "context_snapshot::format_labeled_requests_snapshot(\"additional con
 Scenario: additional context is inserted before the user turn input.
 
 ## Window 1
--- request 1 (turn; Request) --
+-- request 1 (request; Request) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
 01:message/developer[2]:

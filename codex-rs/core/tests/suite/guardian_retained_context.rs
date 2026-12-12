@@ -1184,7 +1184,7 @@ async fn forked_parent_instructions_do_not_become_local_authorization(
     let requests = child_requests.requests();
     let child_request = requests
         .iter()
-        .find(|request| request.body_json()["client_metadata"]["thread_id"] == child_id)
+        .find(|request| request.thread_id_header().as_deref() == Some(child_id.as_str()))
         .context("child model request")?;
     assert!(serde_json::to_string(&child_request.input())?.contains(PARENT_GRANT));
     assert_eq!(

@@ -134,7 +134,7 @@ stream_max_retries = 0
                 ]),
             )
             .await;
-            let turn = app_server
+            app_server
                 .turn_start(
                     started.session.thread_id,
                     "user",
@@ -188,23 +188,10 @@ stream_max_retries = 0
                     .expect("server's web search tool");
                 assert_eq!(web_search["external_web_access"], json!(true));
             }
-            let metadata: serde_json::Value = serde_json::from_str(
-                body["client_metadata"]["x-codex-turn-metadata"]
-                    .as_str()
-                    .expect("canonical turn metadata"),
-            )?;
-            assert_eq!(
-                (
-                    &metadata["thread_id"],
-                    &metadata["turn_id"],
-                    &metadata["turn_trigger"],
-                ),
-                (
-                    &json!(started.session.thread_id),
-                    &json!(turn.turn.id),
-                    &json!("user"),
-                )
-            );
+            // Which thread the request belongs to, which turn it is, and what triggered that turn
+            // all lived in the blob copied into every request. None of it is on the request now.
+            responses::assert_no_codex_identity(&body)
+                .expect("a request body must not carry Codex identity");
         }
         app_server.shutdown().await?;
     }

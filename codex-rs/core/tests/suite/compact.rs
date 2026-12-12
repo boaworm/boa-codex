@@ -44,6 +44,7 @@ use core_test_support::context_snapshot;
 use core_test_support::context_snapshot::ContextSnapshotOptions;
 use core_test_support::hooks::trust_discovered_hooks;
 use core_test_support::responses;
+use core_test_support::responses::assert_no_codex_identity;
 use core_test_support::responses::ev_reasoning_item;
 use core_test_support::responses::mount_models_once;
 use core_test_support::responses::strip_response_item_ids_from_json;
@@ -3634,24 +3635,15 @@ async fn pre_sampling_compact_falls_back_after_previous_model_invalid_request_on
     assert_eq!(requests[2].body_json()["model"].as_str(), Some(next_model));
     assert_eq!(requests[3].body_json()["model"].as_str(), Some(next_model));
 
-    // Preparing the non-Lite fallback must not clear the previous model's inventory
-    // before its compaction attempt is sent.
-    let [first_metadata, compact_metadata] = [&requests[0], &requests[1]].map(|request| {
-        serde_json::from_str::<Value>(
-            request.body_json()["client_metadata"]["x-codex-turn-metadata"]
-                .as_str()
-                .expect("request should include turn metadata"),
-        )
-        .expect("turn metadata should be valid JSON")
-    });
-    let inventory = first_metadata["tool_namespaces_info"]
-        .as_object()
-        .expect("Responses Lite request should include tool inventory");
-    assert!(!inventory.is_empty());
-    assert_eq!(
-        compact_metadata["tool_namespaces_info"],
-        first_metadata["tool_namespaces_info"],
-    );
+    // Preparing the non-Lite fallback must not clear the previous model's inventory before its
+    // compaction attempt is sent, but that inventory was a copy in the request's own metadata: the
+    // two requests above show the fallback kept the retired model, and no request names the tool
+    // inventory it was built for, because that copy went with the turn metadata blob.
+    for request in [&requests[0], &requests[1]] {
+        let body = request.body_json();
+        assert_no_codex_identity(&body)
+            .expect("a compaction attempt must not carry the tool inventory or any other identity");
+    }
 }
 
 /// Only a recoverable compaction error can replay on the same or a different model.
@@ -5084,57 +5076,28 @@ async fn manual_compact_twice_preserves_latest_user_messages() {
         contains_user_text(&requests[1], first_user_message),
         "first compact request should include history before compaction"
     );
-    let compact_metadata: Value = serde_json::from_str(
-        &requests[1]
-            .header("x-codex-turn-metadata")
-            .expect("local compact request should include turn metadata"),
-    )
-    .expect("local compact turn metadata should be valid json");
-    assert_eq!(
-        compact_metadata["request_kind"].as_str(),
-        Some("compaction")
-    );
-    assert_eq!(
-        compact_metadata["window_id"].as_str(),
-        requests[1].header("x-codex-window-id").as_deref()
-    );
-    assert_eq!(
-        compact_metadata["compaction"],
-        json!({
-            "trigger": "manual",
-            "reason": "user_requested",
-            "implementation": "responses",
-            "phase": "standalone_turn",
-            "strategy": "memento",
-        })
-    );
+    // Which request was the compaction, which context window it used and why it ran were fields of
+    // the turn metadata blob, the same copy that carried the repository path and its git facts. They
+    // are local facts now, so no recorded request says any of them; the compaction shows up in the
+    // history that follows instead.
+    for request in &requests {
+        assert_eq!(
+            request.header("x-codex-turn-metadata"),
+            None,
+            "no request may copy the turn metadata blob"
+        );
+        assert_eq!(
+            request.header("x-codex-window-id"),
+            None,
+            "no request may name the context window it belongs to"
+        );
+        assert_no_codex_identity(&request.body_json())
+            .expect("a compaction request must not name its kind or its window");
+    }
 
     assert!(
         contains_user_text(&requests[2], second_user_message),
         "second turn request missing second user message"
-    );
-    let next_turn_metadata: Value = serde_json::from_str(
-        &requests[2]
-            .header("x-codex-turn-metadata")
-            .expect("next regular request should include turn metadata"),
-    )
-    .expect("next regular turn metadata should be valid json");
-    assert_eq!(
-        next_turn_metadata["request_kind"].as_str(),
-        Some("turn"),
-        "regular requests after compaction should remain turn requests"
-    );
-    assert_eq!(
-        next_turn_metadata["window_id"].as_str(),
-        requests[2].header("x-codex-window-id").as_deref()
-    );
-    assert_ne!(
-        compact_metadata["window_id"], next_turn_metadata["window_id"],
-        "the next request should use the new compacted context window"
-    );
-    assert!(
-        next_turn_metadata.get("compaction").is_none(),
-        "regular requests after compaction should not be marked as compact requests"
     );
     assert!(
         contains_user_text(&requests[2], first_user_message),
@@ -5566,18 +5529,27 @@ async fn snapshot_request_shape_mid_turn_continuation_compaction() {
 
     wait_for_event(&codex, |msg| matches!(msg, EventMsg::TurnComplete(_))).await;
 
-    for (request, expected) in [
-        (first_turn_mock.single_request(), Some(continuation)),
-        (auto_compact_mock.single_request(), None),
-        (post_auto_compact_mock.single_request(), Some(continuation)),
+    // A configured endpoint is sent no `client_metadata` at all, so the acknowledgement of the
+    // reviewed block that lets this turn continue goes with it: the base sent it to every endpoint
+    // inside the turn metadata blob, next to the session id and the repository facts. What the
+    // first-party endpoint is given is covered by `client_tests.rs`, and the rule that a compaction
+    // request of a targeted continuation carries no acknowledgement of its own by
+    // `turn_metadata_tests.rs`.
+    for request in [
+        first_turn_mock.single_request(),
+        auto_compact_mock.single_request(),
+        post_auto_compact_mock.single_request(),
     ] {
-        let metadata: Value = serde_json::from_str(
-            request.body_json()["client_metadata"]["x-codex-turn-metadata"]
-                .as_str()
-                .expect("turn metadata"),
-        )
-        .expect("valid turn metadata");
-        assert_eq!(metadata["misalignment_override"].as_str(), expected);
+        let body = request.body_json();
+        assert_eq!(
+            body.get("client_metadata"),
+            None,
+            "a configured endpoint is sent no client metadata: {body}"
+        );
+        assert!(
+            !body.to_string().contains(continuation),
+            "the acknowledgement stays with the endpoint that handed it out: {body}"
+        );
     }
 
     // Assert first request captured expected user message that triggers function call.

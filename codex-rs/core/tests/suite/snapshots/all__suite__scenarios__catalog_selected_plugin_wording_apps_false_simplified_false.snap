@@ -42,7 +42,7 @@ Settings:
       - function/sync
       - function/sync_readonly
     - web_search; hash=f103e327c6870a46
--- request 1 (turn) --
+-- request 1 (request) --
 00:message/developer[2]:
     [01] <skills_instructions>
         ## Skills
@@ -88,7 +88,7 @@ Settings:
     </environment_context>
 02:message/user:
     List the available capabilities.
--- request 2 (turn) --
+-- request 2 (request) --
 03:message/user:
     Use the selected plugin.
 04:message/developer:
@@ -96,14 +96,14 @@ Settings:
     Catalog skills notes.
     Catalog MCP `notes`.
     Catalog closing.
--- request 3 (turn) --
+-- request 3 (request) --
 05:message/user:
     Continue without a plugin selection.
 
 ## Window 2 (after request 3)
 Settings: relative to window 1
   model: "selected-fallback"
--- request 4 (turn) --
+-- request 4 (request) --
 00:message/developer[2]:
     [01] <skills_instructions>
         ## Skills

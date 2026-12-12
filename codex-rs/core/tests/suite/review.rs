@@ -204,37 +204,27 @@ async fn review_op_emits_lifecycle_and_review_output() {
     assert_eq!(expected, review);
     let _complete = wait_for_event(&codex, |ev| matches!(ev, EventMsg::TurnComplete(_))).await;
 
-    let path = codex.rollout_path().expect("rollout path");
-    let text = std::fs::read_to_string(&path).expect("read rollout file");
-    let parent_thread_id = text
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .find_map(|line| {
-            let rollout_line = codex_rollout::parse_rollout_line(line).expect("rollout line");
-            match rollout_line.item {
-                RolloutItem::SessionMeta(session_meta) => Some(session_meta.meta.id.to_string()),
-                _ => None,
-            }
-        })
-        .expect("parent session meta");
-
     let request = request_log.single_request();
     assert_eq!(
         request.header("x-openai-subagent").as_deref(),
         Some("review")
     );
-    let turn_metadata: serde_json::Value = serde_json::from_str(
-        &request
-            .header("x-codex-turn-metadata")
-            .expect("review request turn metadata"),
-    )
-    .expect("review request turn metadata json");
-    assert!(turn_metadata.get("forked_from_thread_id").is_none());
+    // A review request says nothing about where it came from: which thread forked it and which
+    // thread asked for it are host-side facts, and the blob that named them - along with the
+    // repository's absolute path and its git remote URLs - is not sent.
     assert_eq!(
-        turn_metadata["parent_thread_id"].as_str(),
-        Some(parent_thread_id.as_str())
+        request.header("x-codex-turn-metadata"),
+        None,
+        "no request may copy the turn metadata blob"
     );
     let request_body = request.body_json();
+    responses::assert_no_codex_identity(&request_body)
+        .expect("a review request must not carry Codex identity");
+    assert_eq!(
+        request.header("x-codex-parent-thread-id"),
+        None,
+        "a review request must not name the thread it was started from"
+    );
     responses::assert_root_turn(&request_body, Some(review_turn_id.as_str()))
         .expect("review request root turn metadata");
     responses::assert_parent_turn(&request_body, Some(review_turn_id.as_str()))
@@ -242,6 +232,8 @@ async fn review_op_emits_lifecycle_and_review_output() {
 
     // Also verify that a user message with the header and a formatted finding
     // was recorded back in the parent session's rollout.
+    let path = codex.rollout_path().expect("rollout path");
+    let text = std::fs::read_to_string(&path).expect("read rollout file");
     let mut saw_header = false;
     let mut saw_finding_line = false;
     let expected_assistant_text = render_review_output_text(&expected);
@@ -789,10 +781,9 @@ async fn review_uses_updated_turn_permissions_and_approval_policy() {
             .any(|text| text.contains("<permission_profile type=\"disabled\">")),
         "review should use the updated permission profile"
     );
-    let review_thread_id = request.body_json()["client_metadata"]["thread_id"]
-        .as_str()
-        .expect("review request should include its thread ID")
-        .to_string();
+    let review_thread_id = request
+        .thread_id_header()
+        .expect("review request should include its thread ID");
     let review_rollout_path = find_thread_path_by_id_str(
         codex_home.path(),
         &review_thread_id,
@@ -1043,14 +1034,13 @@ async fn review_uses_custom_review_model_from_config() {
     let body = request.body_json();
     assert_eq!(body["model"].as_str().unwrap(), "custom-review-model");
     assert_eq!(body["reasoning"]["effort"].as_str(), Some("max"));
-    let turn_metadata: serde_json::Value = serde_json::from_str(
-        &request
-            .header("x-codex-turn-metadata")
-            .expect("review request turn metadata"),
-    )
-    .expect("review request turn metadata json");
-    assert_eq!(turn_metadata["node_repl_auto_review_required"], true);
-    assert_eq!(turn_metadata["node_repl_disabled"], true);
+    // Whether node repl auto review was required is a fact about this machine's configuration. It
+    // travelled in the turn metadata blob and is not sent to the endpoint any more.
+    assert_eq!(
+        request.header("x-codex-turn-metadata"),
+        None,
+        "no request may copy the turn metadata blob"
+    );
     assert_eq!(models_mock.requests().len(), 1);
 
     let _codex_home_guard = codex_home;

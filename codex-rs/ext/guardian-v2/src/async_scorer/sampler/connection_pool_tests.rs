@@ -126,10 +126,7 @@ async fn stalled_handshake_does_not_delay_other_warm_sockets() -> Result<()> {
     })
     .await?;
     assert!(!opener.is_finished());
-    assert_eq!(
-        sampler.sample(sample_request("healthy-socket")).await?,
-        "low"
-    );
+    assert_eq!(sampler.sample(sample_request()).await?, "low");
     assert_eq!(healthy.single_connection().len(), 1);
     opener.abort();
     let _ = opener.await;
@@ -220,16 +217,13 @@ async fn cold_pool_uses_http_during_open_timeout_then_recovers_after_cooldown() 
             }
         })
         .await?;
-        let mut request = sample_request("parent-turn");
+        let mut request = sample_request();
         request.parent_response_id = Some("resp-parent".to_owned());
         assert_eq!(
             tokio::time::timeout(Duration::from_secs(5), sampler.sample(request)).await??,
             "low"
         );
-        assert_eq!(
-            sampler.sample(sample_request("parent-turn-2")).await?,
-            "low"
-        );
+        assert_eq!(sampler.sample(sample_request()).await?, "low");
         assert_eq!(
             gateway.opens.load(Ordering::SeqCst),
             INITIAL_WEBSOCKET_CONNECTIONS
@@ -242,10 +236,7 @@ async fn cold_pool_uses_http_during_open_timeout_then_recovers_after_cooldown() 
         opener.await?;
         tokio::time::resume();
         assert!(sampler.connections.replenish().is_none());
-        assert_eq!(
-            sampler.sample(sample_request("during-cooldown")).await?,
-            "low"
-        );
+        assert_eq!(sampler.sample(sample_request()).await?, "low");
         assert_eq!(
             gateway.opens.load(Ordering::SeqCst),
             INITIAL_WEBSOCKET_CONNECTIONS
@@ -287,10 +278,7 @@ async fn cold_pool_uses_http_during_open_timeout_then_recovers_after_cooldown() 
             gateway.opens.load(Ordering::SeqCst),
             2 * INITIAL_WEBSOCKET_CONNECTIONS
         );
-        assert_eq!(
-            sampler.sample(sample_request("after-cooldown")).await?,
-            "low"
-        );
+        assert_eq!(sampler.sample(sample_request()).await?, "low");
         assert_eq!(http_mock.requests().len(), 3);
     }
     Ok(())
@@ -368,10 +356,7 @@ async fn stalled_http_headers_exhaust_the_sampling_retry_budget() -> Result<()> 
     let sampler = LunaSampler::new(config);
 
     tokio::time::pause();
-    let sample = tokio::time::timeout(
-        Duration::from_secs(10),
-        sampler.sample(sample_request("stalled-headers")),
-    );
+    let sample = tokio::time::timeout(Duration::from_secs(10), sampler.sample(sample_request()));
     tokio::pin!(sample);
     let deadline = std::time::Instant::now() + Duration::from_secs(/*secs*/ 30);
     for expected_requests in 1..=3 {
@@ -450,7 +435,7 @@ async fn cancellation_closes_http_before_headers_and_while_draining_the_body() -
             }
             Ok::<_, std::io::Error>(())
         });
-        let mut request = sample_request("first");
+        let mut request = sample_request();
         let evidence = std::mem::take(&mut request.input)
             .into_iter()
             .map(ResponseItemEnvelope::new)
@@ -544,7 +529,7 @@ async fn sampling_uses_new_credentials_after_logout_and_login() -> Result<()> {
     *sampler.connections.retry_after.lock().unwrap() = Some(Instant::now() + CONNECT_COOLDOWN);
     assert_eq!(
         sampler
-            .sample(sample_request("before-logout"))
+            .sample(sample_request())
             .await
             .expect("sample before logout"),
         "low"
@@ -561,7 +546,7 @@ async fn sampling_uses_new_credentials_after_logout_and_login() -> Result<()> {
 
     assert_eq!(
         sampler
-            .sample(sample_request("after-login"))
+            .sample(sample_request())
             .await
             .expect("sample after signing in again"),
         "low"

@@ -30,7 +30,7 @@ Settings:
       - function/spawn_agent
       - function/wait_agent
     - web_search; hash=e214d4db1bc49e89
--- request 1 (turn) --
+-- request 1 (request) --
 00:message/developer:
     You are Codex, an agent based on GPT-6. You and the user share one workspace, and your job is to collabo...them until their intended goal is completely handled. [hash=efa50f074efa5803]
 
@@ -89,7 +89,7 @@ Settings:
 05:message/user:
     Find calendar timezone option 99, call it with UTC, then yield and wait for completion.
 06:configuration_update:reasoning={"effort":"low"}
--- request 2 (turn) --
+-- request 2 (request) --
 07:custom_tool_call/exec:const result = await tools.tool_search({query: "calendar_timezone_option_99", limit: 1});
     store("calendarToolName", result.tools[0].name);
     text(result.tools[0].name);
@@ -105,7 +105,7 @@ Settings:
     ```ts
     declare const tools: { mcp__codex_apps__calendar_timezone_option_99(args: { timezone?: string; }): Promise<CallToolResult>; };
     ```
--- request 3 (turn) --
+-- request 3 (request) --
 09:custom_tool_call/exec:const name = load("calendarToolName");
     text((await tools[name]({ timezone: "UTC" })).content[0].text);
     text('started'); yield_control(); text('finished');
@@ -113,7 +113,7 @@ Settings:
     Wall time <DURATION> seconds
     Output:
      | called calendar_timezone_option_99 for  at  with | started
--- request 4 (turn) --
+-- request 4 (request) --
 11:function_call/functions.wait:{"cell_id":"2"}
 12:function_call_output:Script completed
     Wall time <DURATION> seconds

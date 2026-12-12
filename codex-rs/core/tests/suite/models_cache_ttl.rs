@@ -180,12 +180,11 @@ async fn guardian_reused_reviewer_avoids_stale_catalog_lookup(with_cache: bool) 
             Some("codex-auto-review")
         );
     }
-    let guardian_thread = guardian_requests[0].body_json()["client_metadata"]["thread_id"]
-        .as_str()
-        .expect("Guardian reviewer thread id")
-        .to_string();
+    let guardian_thread = guardian_requests[0]
+        .thread_id_header()
+        .expect("Guardian reviewer thread id");
     assert_eq!(
-        guardian_requests[1].body_json()["client_metadata"]["thread_id"].as_str(),
+        guardian_requests[1].thread_id_header().as_deref(),
         Some(guardian_thread.as_str()),
         "the second approval must reuse the Guardian reviewer"
     );

@@ -15,7 +15,7 @@ Settings:
   stream: true
   text: {"verbosity":"low"}
   tool_choice: "auto"
--- request 1 (turn) --
+-- request 1 (request) --
 00:additional_tools/developer (3; hash=a7c46a0959d54866):
         - namespace/functions; hash=81846de5bc4e7474
           - custom/exec
@@ -89,10 +89,10 @@ Settings:
 06:message/user:
     Check the Settings release. Read release/diagnostics.log, inspect release/settings.png, confirm the loca...ell me whether another agent is working on this task. [hash=aa221f7aaa101eb2]
 07:configuration_update:reasoning={"effort":"low"}
--- request 2 (turn) --
+-- request 2 (request) --
 08:function_call/collaboration.list_agents:{}
 09:function_call_output:{"agents":[{"agent_name":"/root","agent_status":"running"}]}
--- request 3 (turn) --
+-- request 3 (request) --
 10:custom_tool_call/exec:const [log, ping] = await Promise.all([
       tools.exec_command({ cmd: "cat release/diagnostics.log", login: false, max_output_tokens: 4000 }),
       tools.mcp__rmcp__echo({ message: "settings-release-check" }),
@@ -119,13 +119,13 @@ Settings:
     diagnostic 119: rendering settings panel
     diagnostic 120: rendering settings panel
     UI-42: observed Settings button label: Save | MCP: ECHOING: settings-release-check
--- request 4 (turn) --
+-- request 4 (request) --
 12:custom_tool_call/exec:image(await tools.view_image({ path: "release/settings.png", detail: "original" }));
 13:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds
     Output:
      | <input_image>
--- request 5 (turn) --
+-- request 5 (request) --
 14:custom_tool_call/exec:text(await tools.apply_patch(`*** Begin Patch
     *** Update File: release/status.md
     @@
@@ -139,7 +139,7 @@ Settings:
     Wall time <DURATION> seconds
     Output:
      | {}
--- request 6 (turn) --
+-- request 6 (request) --
 16:custom_tool_call/exec:text((await tools.exec_command({ cmd: "cat release/status.md", login: false })).output);
 17:custom_tool_call_output:Script completed
     Wall time <DURATION> seconds

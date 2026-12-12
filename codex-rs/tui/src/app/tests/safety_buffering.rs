@@ -316,9 +316,15 @@ async fn safety_recourse_handles_a_policy_block() -> Result<()> {
                 &ContextSnapshotOptions::default().rewrite_known_segments(),
             )
         );
-        let header = requests[1].header("x-codex-turn-metadata").unwrap();
-        let metadata: Value = serde_json::from_str(&header)?;
-        assert_eq!(metadata["turn_trigger"], "safety_recourse_follow_up");
+        // Which host action started a turn is a local fact. It travelled inside the turn metadata
+        // blob, along with the repository path and its git remote URLs, and no request carries it now.
+        assert_eq!(
+            requests[1].header("x-codex-turn-metadata"),
+            None,
+            "a request must not copy the turn metadata blob"
+        );
+        core_test_support::responses::assert_no_codex_identity(&requests[1].body_json())
+            .expect("a request body must not carry Codex identity");
     }
     server.shutdown().await?;
     Ok(())

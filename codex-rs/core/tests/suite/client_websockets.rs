@@ -316,9 +316,17 @@ async fn responses_websocket_streams_request() {
         Some(codex_login::default_client::get_codex_user_agent())
     );
     assert_eq!(
-        body["client_metadata"]["x-codex-installation-id"].as_str(),
-        Some(TEST_INSTALLATION_ID)
+        body["client_metadata"].get("x-codex-installation-id"),
+        None,
+        "a frame must not carry the installation id"
     );
+    // The first-party endpoint is given the session id as its cache affinity, so the session and
+    // thread ids are not scanned for here; everything else the host holds must be absent.
+    core_test_support::responses::assert_frame_has_no_identity(
+        connection.first().expect("missing request"),
+        &[TEST_INSTALLATION_ID, TEST_WINDOW_ID],
+    )
+    .expect("a frame must carry no Codex identity");
     let stream_request_start_ms = body["client_metadata"]
         [X_CODEX_WS_STREAM_REQUEST_START_MS_CLIENT_METADATA_KEY]
         .as_str()
@@ -575,11 +583,18 @@ async fn responses_websocket_preconnect_reuses_connection_without_replacing_turn
         handshake.header(USER_AGENT_HEADER),
         Some(codex_login::default_client::get_codex_user_agent())
     );
-    assert_eq!(
-        handshake.header("x-codex-window-id"),
-        Some(TEST_WINDOW_ID.to_string())
-    );
-    assert_eq!(handshake.header("x-codex-turn-metadata"), None);
+    for identity_header in [
+        "x-codex-window-id",
+        "x-codex-turn-metadata",
+        "x-codex-parent-thread-id",
+        "x-codex-installation-id",
+    ] {
+        assert_eq!(
+            handshake.header(identity_header),
+            None,
+            "a websocket handshake must not send the {identity_header} header"
+        );
+    }
     assert_eq!(handshake.header(X_CODEX_ROUTING_HINT_HEADER), None);
     assert_eq!(
         handshake.header(OPENAI_BETA_HEADER),
@@ -601,13 +616,15 @@ async fn responses_websocket_preconnect_reuses_connection_without_replacing_turn
     assert_eq!(connection.len(), 1);
     let request = connection.first().expect("missing request").body_json();
     assert_request_trace_matches(&request, &expected_trace);
-    let turn_metadata: serde_json::Value = serde_json::from_str(
-        request["client_metadata"]["x-codex-turn-metadata"]
-            .as_str()
-            .expect("turn metadata"),
+    // The frame used to say which kind of request it was, in a copy of the turn metadata blob that
+    // also carried the absolute workspace paths and git remotes. Nothing in the frame names the
+    // session or the machine now; a turn frame is told apart from a prewarm frame by the request
+    // itself (`generate`, `previous_response_id`), which the assertions below cover.
+    core_test_support::responses::assert_frame_has_no_identity(
+        connection.first().expect("missing request"),
+        &[TEST_INSTALLATION_ID, TEST_WINDOW_ID],
     )
-    .expect("valid turn metadata");
-    assert_eq!(turn_metadata["request_kind"], "turn");
+    .expect("a frame must carry no Codex identity");
 
     server.shutdown().await;
 }
@@ -669,10 +686,18 @@ async fn responses_websocket_resume_prewarm_reuses_and_repairs_connection() -> a
     );
     assert_eq!(
         server.single_handshake().header("x-codex-window-id"),
-        Some(format!("{}:0", test.session_configured.thread_id))
+        None,
+        "the window id is a Codex-internal identifier and is not sent"
     );
     let connection = server.single_connection();
     assert_eq!(connection.len(), 3);
+    for request in &connection {
+        core_test_support::responses::assert_frame_has_no_identity(
+            request,
+            &[&format!("{}:0", test.session_configured.thread_id)],
+        )
+        .expect("a frame must carry no Codex identity");
+    }
     let prewarm = connection[0].body_json();
     assert_eq!(prewarm["input"].as_array().unwrap().len(), 1);
     assert_eq!(prewarm["input"][0]["role"], "developer");
@@ -827,26 +852,38 @@ async fn responses_websocket_request_prewarm_reuses_connection() {
         Some("sequential_cutoff")
     );
     assert_eq!(warmup["tools"], serde_json::json!([]));
-    let warmup_turn_metadata: serde_json::Value = serde_json::from_str(
-        warmup["client_metadata"]["x-codex-turn-metadata"]
-            .as_str()
-            .expect("warmup turn metadata"),
+    // A warmup frame is told apart from a turn frame by `generate: false` and its own input, which
+    // is asserted above and below; the `request_kind` label it used to carry lived in the turn
+    // metadata blob and is not on the wire any more.
+    core_test_support::responses::assert_frame_has_no_identity(
+        server
+            .single_connection()
+            .first()
+            .expect("missing warmup request"),
+        &[
+            TEST_INSTALLATION_ID,
+            &harness.session_id.to_string(),
+            &harness.thread_id.to_string(),
+            TEST_WINDOW_ID,
+        ],
     )
-    .expect("valid warmup turn metadata");
-    assert_eq!(
-        warmup_turn_metadata["request_kind"].as_str(),
-        Some("prewarm")
-    );
+    .expect("a warmup frame must carry no Codex identity");
     assert_eq!(follow_up["type"].as_str(), Some("response.create"));
     assert_eq!(follow_up["previous_response_id"].as_str(), Some("warm-1"));
     assert_eq!(follow_up["input"], serde_json::json!([]));
-    let follow_up_turn_metadata: serde_json::Value = serde_json::from_str(
-        follow_up["client_metadata"]["x-codex-turn-metadata"]
-            .as_str()
-            .expect("follow-up turn metadata"),
+    core_test_support::responses::assert_frame_has_no_identity(
+        server
+            .single_connection()
+            .get(1)
+            .expect("missing follow-up request"),
+        &[
+            TEST_INSTALLATION_ID,
+            &harness.session_id.to_string(),
+            &harness.thread_id.to_string(),
+            TEST_WINDOW_ID,
+        ],
     )
-    .expect("valid follow-up turn metadata");
-    assert_eq!(follow_up_turn_metadata["request_kind"], "turn");
+    .expect("a follow-up frame must carry no Codex identity");
     assert_eq!(
         follow_up["stream_options"]["reasoning_summary_delivery"].as_str(),
         Some("sequential_cutoff")
@@ -896,13 +933,22 @@ async fn responses_websocket_request_prewarm_uses_caller_supplied_metadata() {
         .first()
         .expect("missing warmup request")
         .body_json();
-    let warmup_turn_metadata: serde_json::Value = serde_json::from_str(
-        warmup["client_metadata"]["x-codex-turn-metadata"]
-            .as_str()
-            .expect("warmup turn metadata"),
+    // A caller that supplies its own turn metadata gets the same request as any other turn, and no
+    // more: the metadata never reaches the frame, whatever the caller put in it.
+    core_test_support::responses::assert_frame_has_no_identity(
+        server
+            .single_connection()
+            .first()
+            .expect("missing warmup request"),
+        &[
+            TEST_INSTALLATION_ID,
+            &harness.session_id.to_string(),
+            &harness.thread_id.to_string(),
+            TEST_WINDOW_ID,
+        ],
     )
-    .expect("valid warmup turn metadata");
-    assert_eq!(warmup_turn_metadata["request_kind"].as_str(), Some("turn"));
+    .expect("a warmup frame must carry no Codex identity");
+    assert_eq!(warmup["generate"].as_bool(), Some(false));
 
     server.shutdown().await;
 }
@@ -2091,39 +2137,49 @@ async fn responses_websocket_forwards_turn_metadata_on_initial_and_incremental_c
     assert_eq!(first["type"].as_str(), Some("response.create"));
     assert_eq!(second["type"].as_str(), Some("response.create"));
     assert_eq!(second["previous_response_id"].as_str(), Some("resp-1"));
-    let first_metadata: serde_json::Value = serde_json::from_str(
-        first["client_metadata"]["x-codex-turn-metadata"]
-            .as_str()
-            .expect("first turn metadata"),
-    )
-    .expect("first metadata should be valid json");
-    let second_metadata: serde_json::Value = serde_json::from_str(
-        second["client_metadata"]["x-codex-turn-metadata"]
-            .as_str()
-            .expect("second turn metadata"),
-    )
-    .expect("second metadata should be valid json");
-
-    assert_eq!(first_metadata["turn_id"].as_str(), Some("turn-123"));
-    assert_eq!(second_metadata["turn_id"].as_str(), Some("turn-456"));
+    // A frame names neither the turn it belongs to nor the turn before it: the turn metadata blob
+    // and the `client_metadata` copy of the turn id are gone, so the host's lineage stays on the
+    // host. The one turn marker that survives is the per-item marker the endpoint has to echo, and
+    // that belongs to the item that carries it, not to the request.
+    assert_eq!(first["client_metadata"].get("turn_id"), None);
+    assert_eq!(second["client_metadata"].get("turn_id"), None);
     core_test_support::responses::assert_parent_turn(&first, Some("parent-turn-123"))
-        .expect("initial WebSocket parent-turn metadata");
+        .expect("initial WebSocket frame must not name the parent turn");
     core_test_support::responses::assert_parent_turn(&second, Some("parent-turn-456"))
-        .expect("incremental WebSocket parent-turn metadata");
+        .expect("incremental WebSocket frame must not name the parent turn");
+    for request in server.single_connection() {
+        core_test_support::responses::assert_frame_has_no_identity(
+            &request,
+            &[
+                TEST_INSTALLATION_ID,
+                "parent-turn-123",
+                "parent-turn-456",
+                "turn-456",
+                &harness.session_id.to_string(),
+                &harness.thread_id.to_string(),
+                TEST_WINDOW_ID,
+            ],
+        )
+        .expect("a frame must carry no Codex identity");
+    }
+    // `turn-123` is the marker of the assistant item the second turn sends, so it appears on that
+    // item and nowhere in the first frame.
     assert_eq!(
-        first["client_metadata"]["turn_id"].as_str(),
-        first_metadata["turn_id"].as_str()
+        core_test_support::responses::scrubbed_body_for_identity_scan(&first).contains("turn-123"),
+        false,
+        "a frame must not name the turn it belongs to"
     );
     assert_eq!(
-        second["client_metadata"]["turn_id"].as_str(),
-        second_metadata["turn_id"].as_str()
+        core_test_support::responses::scrubbed_body_for_identity_scan(&second).contains("turn-123"),
+        false,
+        "the only turn marker is the one carried by an input item"
     );
 
     server.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn responses_websocket_sends_canonical_turn_metadata() {
+async fn responses_websocket_sends_no_turn_metadata() {
     skip_if_no_network!();
 
     let server = start_websocket_server(vec![vec![vec![
@@ -2153,17 +2209,19 @@ async fn responses_websocket_sends_canonical_turn_metadata() {
         .body_json();
 
     assert_eq!(body["type"].as_str(), Some("response.create"));
-    let turn_metadata: serde_json::Value = serde_json::from_str(
-        body["client_metadata"]["x-codex-turn-metadata"]
-            .as_str()
-            .expect("turn metadata"),
+    // The turn id the caller put in the metadata never reaches the endpoint, in the blob or
+    // anywhere else in the frame.
+    core_test_support::responses::assert_frame_has_no_identity(
+        server.single_connection().first().expect("missing request"),
+        &[
+            TEST_INSTALLATION_ID,
+            "turn-123",
+            &harness.session_id.to_string(),
+            &harness.thread_id.to_string(),
+            TEST_WINDOW_ID,
+        ],
     )
-    .expect("valid turn metadata");
-    assert_eq!(turn_metadata["turn_id"].as_str(), Some("turn-123"));
-    assert_eq!(
-        body["client_metadata"]["turn_id"].as_str(),
-        turn_metadata["turn_id"].as_str()
-    );
+    .expect("a frame must carry no Codex identity");
 
     server.shutdown().await;
 }

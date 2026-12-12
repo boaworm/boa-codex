@@ -5,7 +5,7 @@ expression: "context_snapshot::format_request_history_snapshot(\"An uploaded aud
 Scenario: An uploaded audio file ID is forwarded to Responses and retained across follow-up and resume.
 
 ## Window 1
--- request 1 (turn) --
+-- request 1 (request) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
 01:message/developer[2]:
@@ -19,12 +19,12 @@ Scenario: An uploaded audio file ID is forwarded to Responses and retained acros
 03:message/user[2]:
     [01] Listen to this recording.
     [02] <input_audio:file_id>
--- request 2 (turn) --
+-- request 2 (request) --
 04:message/assistant:
     I heard the recording.
 05:message/user:
     What did you hear?
--- request 3 (turn) --
+-- request 3 (request) --
 06:message/assistant:
     The recording contains speech.
 07:message/user:

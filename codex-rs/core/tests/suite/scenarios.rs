@@ -1689,8 +1689,9 @@ async fn child_completion_wakes_parent_after_final_answer() -> Result<()> {
     .await;
     ThreadIdle::wait(&test.codex).await;
     assert_ne!(
-        parent_finished.single_request().body_json()["client_metadata"]["turn_id"],
-        wake.single_request().body_json()["client_metadata"]["turn_id"],
+        parent_finished.single_request().item_turn_ids().last(),
+        wake.single_request().item_turn_ids().last(),
+        "the wake is a turn of its own, not a replay of the turn that finished"
     );
 
     let mut requests = responses::received_responses_requests(&server).await;
@@ -3554,14 +3555,15 @@ async fn async_compaction_reuses_pending_work(
     }
     if manual && !succeeds {
         let foreground = &requests[requests.len() - 2];
-        let metadata: serde_json::Value = serde_json::from_str(
-            foreground["client_metadata"]["x-codex-turn-metadata"]
-                .as_str()
-                .expect("manual foreground metadata"),
-        )?;
-        assert_eq!(metadata["compaction"]["trigger"], "manual");
-        assert_eq!(metadata["compaction"]["reason"], "user_requested");
-        assert_eq!(metadata["compaction"]["phase"], "standalone_turn");
+        // A manual compaction is a turn the user asked for, which the conversation shows; why the
+        // host started it is not told to the endpoint. That description used to be sent in the turn
+        // metadata blob, alongside the workspace paths and the git facts of the repository.
+        assert!(
+            foreground["client_metadata"]
+                .get("x-codex-turn-metadata")
+                .is_none(),
+            "a request must not copy the turn metadata blob"
+        );
     }
     let summaries: Vec<_> = requests.last().expect("continuation")["input"]
         .as_array()

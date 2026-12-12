@@ -5,7 +5,7 @@ expression: snapshot
 Scenario: A historical MAv2 send_message call and an encrypted parent reply reach both Guardian reviews exactly once, in order. Calls retain their original IDs, namespace and encryption metadata, with a paired evidence-only output. The second review appends to the first request. Ciphertext and decisions are mocked; this verifies transport, not backend decryption or authorization outcomes.
 
 ## Window 1
--- request 1 (turn) --
+-- request 1 (request) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
 01:message/developer:
@@ -18,12 +18,12 @@ Scenario: A historical MAv2 send_message call and an encrypted parent reply reac
     <ENVIRONMENT_CONTEXT>
 05:message/user:
     Check the change after the parent confirms the exact action.
--- request 2 (turn) --
+-- request 2 (request) --
 06:function_call/send_message:{"message":"opaque-message-request","target":"missing_worker"}
 07:function_call_output:live agent path `/root/missing_worker` not found
 
 ## Window 2 (after request 2: settings changed (tools))
--- request 3 (turn) --
+-- request 3 (request) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
 01:message/developer:
@@ -47,7 +47,7 @@ Scenario: A historical MAv2 send_message call and an encrypted parent reply reac
 11:agent_message
 
 ## Window 3 (after request 3: input diverged at item 00, settings changed (model, parallel_tool_calls, prompt_cache_key, reasoning, text, tools))
--- request 4 (turn) --
+-- request 4 (request) --
 00:additional_tools/developer (1; hash=4489743381985ffe):
         - namespace/functions; hash=239b20ab3e6ee73c
           - custom/exec
@@ -125,7 +125,7 @@ Scenario: A historical MAv2 send_message call and an encrypted parent reply reac
 
 
 ## Window 4 (after request 4: input diverged at item 00, settings changed (model, parallel_tool_calls, prompt_cache_key, reasoning, text, tools))
--- request 5 (turn) --
+-- request 5 (request) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
 01:message/developer:
@@ -151,7 +151,7 @@ Scenario: A historical MAv2 send_message call and an encrypted parent reply reac
 13:function_call_output:exec_command failed: CreateProcess { message: "Rejected(\\"This action was rejected due to unacceptable r...e risk. Otherwise, stop and request user input.\\")" } [hash=ae05158f838e6b05]
 
 ## Window 5 (after request 5: input diverged at item 00, settings changed (model, parallel_tool_calls, prompt_cache_key, reasoning, text, tools))
--- request 6 (turn) --
+-- request 6 (request) --
 00:additional_tools/developer (1; hash=4489743381985ffe):
         - namespace/functions; hash=239b20ab3e6ee73c
           - custom/exec
@@ -274,7 +274,7 @@ Scenario: A historical MAv2 send_message call and an encrypted parent reply reac
 
 
 ## Window 6 (after request 6: input diverged at item 00, settings changed (model, parallel_tool_calls, prompt_cache_key, reasoning, text, tools))
--- request 7 (turn) --
+-- request 7 (request) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
 01:message/developer:

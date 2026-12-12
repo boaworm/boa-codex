@@ -71,7 +71,6 @@ pub(super) struct Classification {
     pub(super) event_sink: Arc<dyn ExtensionEventSink>,
     pub(super) thread_id: String,
     pub(super) turn_id: String,
-    pub(super) root_turn_id: Option<String>,
     pub(super) parent_response_id: Option<String>,
     pub(super) manager: Arc<ThreadManager>,
     pub(super) thread: Arc<CodexThread>,
@@ -126,7 +125,6 @@ impl Classification {
             event_sink,
             thread_id,
             turn_id,
-            root_turn_id,
             parent_response_id,
             manager,
             thread,
@@ -339,10 +337,7 @@ impl Classification {
                 input: Vec::new(),
                 parent_compaction,
                 reasoning_effort: guardian_config.reasoning_effort.clone(),
-                parent_turn_id: turn_id.clone(),
-                root_turn_id,
                 pending_score: None,
-                turn_id: request_turn_id,
             };
             let (ready, score) = tokio::sync::oneshot::channel();
             let request = ConversationRequest {

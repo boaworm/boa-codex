@@ -579,7 +579,8 @@ async fn executor_stop_hook_runs_after_attachment() -> Result<()> {
     );
     assert_eq!(
         call["params"]["arguments"]["turn_id"],
-        response_body["client_metadata"]["turn_id"]
+        json!(fixture.responses.requests()[1].item_turn_ids().pop()),
+        "the hook is told the turn the model request marked its items with"
     );
     assert_eq!(
         json!({
@@ -637,8 +638,9 @@ async fn executor_interrupt_hook_runs_after_attachment() -> Result<()> {
     let calls = fixture.calls().await?;
     assert_eq!(calls.len(), 1);
     let call = &calls[0]["params"];
-    let response = fixture.responses.single_request().body_json();
-    let turn_id = &response["client_metadata"]["turn_id"];
+    // The turn is named to the hook and marked on the items of the model request; the request
+    // itself no longer carries a turn id.
+    let turn_id = json!(fixture.responses.single_request().item_turn_ids().pop());
     assert_eq!(call["name"], "turn_ended");
     assert_eq!(
         call["arguments"],
@@ -648,7 +650,7 @@ async fn executor_interrupt_hook_runs_after_attachment() -> Result<()> {
             "turn_id": turn_id,
         })
     );
-    assert_eq!(call["_meta"]["x-codex-turn-metadata"]["turn_id"], *turn_id);
+    assert_eq!(call["_meta"]["x-codex-turn-metadata"]["turn_id"], turn_id);
     Ok(())
 }
 

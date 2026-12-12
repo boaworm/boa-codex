@@ -5,7 +5,7 @@ expression: "context_snapshot::format_request_history_snapshot(\"A user requests
 Scenario: A user requests the bundled statusline skill by name.
 
 ## Window 1
--- request 1 (turn) --
+-- request 1 (request) --
 00:additional_tools/developer (3; hash=cb1a53e1a38e3536):
         - namespace/functions; hash=1c982c6eac19c218
           - custom/exec

@@ -15,7 +15,7 @@ Settings:
   stream: true
   text: {"verbosity":"low"}
   tool_choice: "auto"
--- request 1 (turn) --
+-- request 1 (request) --
 00:additional_tools/developer (2; hash=f3618a4d8d775868):
         - namespace/functions; hash=15e4bc2665379a6c
           - custom/exec
@@ -40,17 +40,17 @@ Settings:
     <ENVIRONMENT_CONTEXT>
 04:message/user:
     Begin with the legacy tool prefix.
--- request 2 (turn) --
+-- request 2 (request) --
 05:message/user:
     <ENVIRONMENT_CONTEXT>
 06:message/user:
     Resume without moving the tool prefix.
--- request 3 (compaction) --
+-- request 3 (request) --
 07:compaction_trigger
 
 ## Window 2 (after request 3: input diverged at item 02)
 Settings: same as window 1
--- request 4 (turn) --
+-- request 4 (request) --
 00:additional_tools/developer (2; hash=f3618a4d8d775868):
         - namespace/functions; hash=15e4bc2665379a6c
           - custom/exec
@@ -80,12 +80,12 @@ Settings: same as window 1
 06:compaction:encrypted=true; chars=17; hash=6c10f5e81c1f8e16
 07:message/user:
     Continue in the new window with incremental tools.
--- request 5 (turn) --
+-- request 5 (request) --
 08:message/user:
     <ENVIRONMENT_CONTEXT>
 09:message/user:
     Resume with the new window unchanged.
--- request 6 (turn) --
+-- request 6 (request) --
 10:message/developer:
     This is an incremental tools update. Previously declared tools remain available for direct calls unless ...here, its latest definition replaces the earlier one. [hash=bceb65fad1afdf9c]
 11:additional_tools/developer (1; hash=845cf7662dc8512b):
@@ -100,10 +100,10 @@ Settings: same as window 1
     <ENVIRONMENT_CONTEXT>
 14:message/user:
     Enable planning and remove shell tools after migration.
--- request 7 (turn) --
+-- request 7 (request) --
 15:message/user:
     Continue with the same tools.
--- request 8 (turn) --
+-- request 8 (request) --
 16:message/user:
     <ENVIRONMENT_CONTEXT>
 17:message/user:

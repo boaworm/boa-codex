@@ -281,25 +281,12 @@ fn request_settings(request: &ResponsesRequest) -> Value {
 }
 
 fn request_turn_id(request: &ResponsesRequest) -> String {
-    let metadata: Value = serde_json::from_str(
-        &request
-            .header("x-codex-turn-metadata")
-            .expect("request should include turn metadata"),
-    )
-    .expect("valid turn metadata");
-    metadata["turn_id"]
-        .as_str()
-        .expect("request should include turn_id")
-        .to_string()
-}
-
-fn request_turn_metadata(request: &ResponsesRequest) -> Value {
-    serde_json::from_str(
-        request.body_json()["client_metadata"]["x-codex-turn-metadata"]
-            .as_str()
-            .expect("request should include turn metadata"),
-    )
-    .expect("valid turn metadata")
+    // The request does not name its turn. The marker the endpoint has to echo back is on the items,
+    // and the newest item belongs to the turn making the request.
+    request
+        .item_turn_ids()
+        .pop()
+        .expect("request should mark its items with a turn id")
 }
 
 // Dynamic tools return the original payload, so handler truncation cannot hide a recorder bug.
@@ -1570,27 +1557,17 @@ async fn captured_model_replans_tools_and_retains_the_issuing_request_router() -
             vec!["exec_command", "write_stdin"]
         ],
     );
-    let metadata = requests
-        .iter()
-        .map(|request| {
-            serde_json::from_str::<Value>(
-                request["client_metadata"]["x-codex-turn-metadata"]
-                    .as_str()
-                    .expect("request metadata"),
-            )
-        })
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-    assert_eq!(
-        metadata
-            .iter()
-            .map(|metadata| {
-                metadata["tool_namespaces_info"]["functions"]["functions"]
-                    .get("apply_patch")
-                    .is_some()
-            })
-            .collect::<Vec<_>>(),
-        vec![false, true, false],
-    );
+    // Which tools a step declared is told by the declaration in its input, checked above. The same
+    // fact used to be copied into the request metadata, together with the identifiers that are no
+    // longer sent; the copy is gone, so a request carries no metadata about the turn at all.
+    for request in &requests {
+        assert!(
+            request["client_metadata"]
+                .get("x-codex-turn-metadata")
+                .is_none(),
+            "a request must not copy the turn metadata blob"
+        );
+    }
     assert!(
         requests[2]["input"]
             .as_array()
@@ -1680,11 +1657,13 @@ async fn response_metadata_uses_the_captured_step_after_a_turn_update() -> Resul
         response_mock
             .requests()
             .iter()
-            .map(request_turn_metadata)
-            .map(|metadata| {
+            .map(|request| {
+                // The step's model and effort are in the request itself. They used to be repeated in
+                // the request metadata that carried the session, thread and turn ids.
+                let body = request.body_json();
                 json!({
-                    "model": metadata["model"],
-                    "reasoning_effort": metadata["reasoning_effort"],
+                    "model": body["model"],
+                    "reasoning_effort": body["reasoning"]["effort"],
                 })
             })
             .collect::<Vec<_>>(),

@@ -284,9 +284,12 @@ async fn pending_agent_message_wake_respects_control_changes(
             "agent mail must not start an automatic turn"
         );
         assert!(requests[0].inputs_of_type("agent_message").is_empty());
-        assert_eq!(
-            requests[1].body_json()["client_metadata"]["turn_id"],
-            user_turn_id
+        // The request says nothing about the turn it belongs to; the turn marker rides on the items
+        // the endpoint has to echo, which is the only turn identifier a request still carries.
+        assert!(
+            requests[1].item_turn_ids().contains(&user_turn_id),
+            "the user turn marks its own items: {:?}",
+            requests[1].item_turn_ids()
         );
         // Fresh user input is sampled before queued mail. The final answer defers
         // that mail, and completion records it for the next explicit user turn.
@@ -324,9 +327,12 @@ async fn pending_agent_message_wake_respects_control_changes(
 
     let requests = responses::received_responses_requests(&server).await;
     assert_eq!(requests.len(), expected_requests);
-    assert_eq!(
-        requests[mail_request_index].body_json()["client_metadata"]["turn_id"],
-        final_turn_id
+    assert!(
+        requests[mail_request_index]
+            .item_turn_ids()
+            .contains(&final_turn_id),
+        "the turn that drains the mail marks its own items: {:?}",
+        requests[mail_request_index].item_turn_ids()
     );
     let messages = requests[mail_request_index].inputs_of_type("agent_message");
     let actual_mail = messages

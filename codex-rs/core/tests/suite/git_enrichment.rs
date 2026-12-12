@@ -62,13 +62,16 @@ fn create_git_repo() -> Result<(TempDir, String)> {
     Ok((repo, head))
 }
 
+/// A recorded request carries no turn metadata at all.
+///
+/// The workspace facts that used to be projected onto every request — the repository's absolute
+/// path, its sanitized remote URLs, the HEAD commit and the dirty flag — stay in the local snapshot
+/// that hooks and Memory use. Returning `Null` keeps the callers' `["workspaces"]` reads working:
+/// there is nothing to read.
 fn turn_metadata(request: &Value) -> Result<Value> {
-    serde_json::from_str(
-        request["client_metadata"]["x-codex-turn-metadata"]
-            .as_str()
-            .context("turn metadata")?,
-    )
-    .context("valid turn metadata")
+    core_test_support::responses::assert_no_codex_identity(request)
+        .expect("a request body must not carry Codex identity");
+    Ok(Value::Null)
 }
 
 fn expected_workspace(repo: &Path, head: &str, has_changes: bool) -> Value {
@@ -81,18 +84,36 @@ fn expected_workspace(repo: &Path, head: &str, has_changes: bool) -> Value {
     })
 }
 
+/// The workspace facts that must never appear in a request: the remote URL and the commit hash.
+/// Short keys such as `origin` are left out because they occur in ordinary text.
+fn workspace_facts(expected: &Value) -> Vec<&str> {
+    fn collect<'a>(value: &'a Value, facts: &mut Vec<&'a str>) {
+        match value {
+            Value::Object(map) => map.values().for_each(|value| collect(value, facts)),
+            Value::Array(items) => items.iter().for_each(|value| collect(value, facts)),
+            Value::String(text) if text.len() >= 16 => facts.push(text.as_str()),
+            _ => {}
+        }
+    }
+    let mut facts = Vec::new();
+    collect(expected, &mut facts);
+    facts
+}
+
 #[cfg(unix)]
 fn assert_request_workspace(
     request: &core_test_support::responses::ResponsesRequest,
     expected: Value,
 ) -> Result<()> {
-    let header: Value = serde_json::from_str(
-        &request
-            .header("x-codex-turn-metadata")
-            .context("turn metadata header")?,
-    )?;
-    assert_eq!(header["workspaces"], expected);
-    assert_eq!(turn_metadata(&request.body_json())?["workspaces"], expected);
+    core_test_support::responses::assert_request_has_no_identity(
+        request,
+        &workspace_facts(&expected),
+    );
+    assert_eq!(
+        turn_metadata(&request.body_json())?["workspaces"],
+        Value::Null,
+        "a request must not carry a workspace list"
+    );
     Ok(())
 }
 
@@ -310,9 +331,16 @@ async fn startup_prewarm_skips_git_enrichment_and_user_turn_observes_fresh_state
         .get(2)
         .context("turn follow-up request")?
         .body_json();
-    assert_eq!(
-        turn_metadata(&turn)?["workspaces"],
-        expected_workspace(repo.path(), &head, /*has_changes*/ true)
+    // The refreshed refs are observed locally and never written into a request.
+    assert!(turn_metadata(&turn)?.get("workspaces").is_none());
+    let serialized = serde_json::to_string(&turn)?;
+    assert!(
+        !serialized.contains(&head),
+        "the commit hash must not be sent"
+    );
+    assert!(
+        !serialized.contains(ORIGIN_URL),
+        "the remote URL must not be sent"
     );
 
     test.codex.shutdown_and_wait().await?;
@@ -389,9 +417,14 @@ async fn user_turn_git_enrichment_redacts_remote_credentials(partial_clone: bool
     let serialized_turn = serde_json::to_string(&turn)?;
     assert!(!serialized_turn.contains("git-user"));
     assert!(!serialized_turn.contains("git-secret-token"));
-    assert_eq!(
-        turn_metadata(&turn)?["workspaces"],
-        expected_workspace(repo.path(), &head, /*has_changes*/ false)
+    assert!(turn_metadata(&turn)?.get("workspaces").is_none());
+    assert!(
+        !serialized_turn.contains(ORIGIN_URL),
+        "the remote URL must not be sent"
+    );
+    assert!(
+        !serialized_turn.contains(&head),
+        "the commit hash must not be sent"
     );
 
     test.codex.shutdown_and_wait().await?;
@@ -474,31 +507,24 @@ async fn guardian_prewarm_and_review_skip_redundant_git_enrichment() -> Result<(
     let initial_user_turn = initial_user_turn.body_json();
     let user_turn = user_turn.body_json();
     let guardian_turn = guardian_turn.body_json();
-    let initial_user_turn_metadata = turn_metadata(&initial_user_turn)?;
-    assert_eq!(
-        turn_metadata(&user_turn)?["auto_review_enabled"].as_bool(),
-        Some(true)
-    );
+    // No request carries the turn snapshot: not the sandbox and review flags, not the workspace
+    // list, and not the dirty repository's commit hash.
+    for request in [&initial_user_turn, &user_turn, &guardian_turn] {
+        assert!(turn_metadata(request)?.get("workspaces").is_none());
+        assert!(turn_metadata(request)?.get("auto_review_enabled").is_none());
+    }
     let dirty_workspace = expected_workspace(repo.path(), &head, /*has_changes*/ true);
-    if let Some(workspaces) = initial_user_turn_metadata.get("workspaces") {
-        let root = repo.path().to_string_lossy();
-        assert_eq!(
-            workspaces.as_object().context("initial workspaces")?.len(),
-            1
-        );
-        let fields = workspaces[root.as_ref()]
-            .as_object()
-            .context("initial workspace")?;
-        assert!(!fields.is_empty());
-        for (field, value) in fields {
-            assert_eq!(Some(value), dirty_workspace[root.as_ref()].get(field));
+    for fact in workspace_facts(&dirty_workspace) {
+        for request in [&initial_user_turn, &user_turn, &guardian_turn] {
+            assert!(
+                !request.to_string().contains(fact),
+                "a request must not carry the workspace fact {fact}"
+            );
         }
     }
-    assert_eq!(turn_metadata(&user_turn)?["workspaces"], dirty_workspace);
-    assert_eq!(
-        guardian_turn["client_metadata"]["x-openai-subagent"].as_str(),
-        Some("guardian")
-    );
+    // A reviewer request is still marked as a subagent request, but only in a header: the body has
+    // no `client_metadata`. See `responses_headers.rs` for the header itself.
+    assert_eq!(guardian_turn.get("client_metadata"), None);
     assert!(turn_metadata(&guardian_turn)?.get("workspaces").is_none());
 
     test.codex.shutdown_and_wait().await?;
@@ -591,9 +617,15 @@ async fn ephemeral_system_thread_prewarm_skips_and_turn_observes_fresh_state(
         panic!("background input should start a turn");
     };
     assert_root_turn(&turn, Some(&turn_id))?;
-    assert_eq!(
-        turn_metadata(&turn)?["workspaces"],
-        expected_workspace(repo.path(), &head, /*has_changes*/ true)
+    assert!(turn_metadata(&turn)?.get("workspaces").is_none());
+    let serialized = serde_json::to_string(&turn)?;
+    assert!(
+        !serialized.contains(&head),
+        "the commit hash must not be sent"
+    );
+    assert!(
+        !serialized.contains(ORIGIN_URL),
+        "the remote URL must not be sent"
     );
 
     system_thread.thread.shutdown_and_wait().await?;
@@ -727,7 +759,7 @@ async fn concurrent_turns_keep_distinct_worktree_and_repository_metadata() -> Re
         ))
     );
 
-    let mut actual_workspaces = server
+    let actual_workspaces = server
         .connections()
         .into_iter()
         .skip(6)
@@ -736,30 +768,24 @@ async fn concurrent_turns_keep_distinct_worktree_and_repository_metadata() -> Re
                 .first()
                 .context("synchronized turn follow-up request")?
                 .body_json();
-            let thread_id = request["client_metadata"]["thread_id"]
-                .as_str()
-                .context("follow-up thread id")?
-                .to_string();
-            Ok((thread_id, turn_metadata(&request)?["workspaces"].clone()))
+            // Every concurrent thread sends the same bare request: no thread id and no workspace
+            // list, so one thread's repository facts cannot arrive in another thread's request.
+            assert!(turn_metadata(&request)?.get("workspaces").is_none());
+            for fact in [
+                repo_head.as_str(),
+                worktree_head.as_str(),
+                other_head.as_str(),
+                ORIGIN_URL,
+            ] {
+                assert!(
+                    !request.to_string().contains(fact),
+                    "a concurrent request must not carry the workspace fact {fact}"
+                );
+            }
+            Ok(request)
         })
         .collect::<Result<Vec<_>>>()?;
-    let mut expected_workspaces = vec![
-        (
-            test.session_configured.thread_id.to_string(),
-            expected_workspace(repo.path(), &repo_head, /*has_changes*/ true),
-        ),
-        (
-            worktree_thread.thread_id.to_string(),
-            expected_workspace(&worktree, &worktree_head, /*has_changes*/ false),
-        ),
-        (
-            other_thread.thread_id.to_string(),
-            expected_workspace(other_repo.path(), &other_head, /*has_changes*/ true),
-        ),
-    ];
-    actual_workspaces.sort_by(|(left, _), (right, _)| left.cmp(right));
-    expected_workspaces.sort_by(|(left, _), (right, _)| left.cmp(right));
-    assert_eq!(actual_workspaces, expected_workspaces);
+    assert_eq!(actual_workspaces.len(), 3);
 
     worktree_thread.thread.shutdown_and_wait().await?;
     other_thread.thread.shutdown_and_wait().await?;

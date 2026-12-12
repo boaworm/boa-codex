@@ -5,7 +5,7 @@ expression: "context_snapshot::format_request_history_snapshot(\"The uploaded au
 Scenario: The uploaded audio file ID survives remote compaction and a cold resume in canonical message content.
 
 ## Window 1
--- request 1 (turn) --
+-- request 1 (request) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
 01:message/developer[2]:
@@ -19,11 +19,11 @@ Scenario: The uploaded audio file ID survives remote compaction and a cold resum
 03:message/user[2]:
     [01] Retain this recording through compaction.
     [02] <input_audio:file_id>
--- request 2 (compaction) --
+-- request 2 (request) --
 04:compaction_trigger
 
 ## Window 2 (after request 2: input diverged at item 04)
--- request 3 (turn) --
+-- request 3 (request) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
 01:message/developer[2]:

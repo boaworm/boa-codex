@@ -254,8 +254,9 @@ async fn critical_path_follows_runtime_admission(
     let first_request = first.single_request();
     if matches!(source, CaptureSource::Guardian) {
         assert_eq!(
-            first_request.body_json()["client_metadata"]["x-openai-subagent"],
-            "guardian"
+            first_request.header("x-openai-subagent").as_deref(),
+            Some("guardian"),
+            "the request says which kind of agent is asking"
         );
     }
     let request = reply.single_request();
@@ -386,15 +387,21 @@ async fn spawned_child_has_independent_timing_and_parent_wait_is_tools(
         .build_with_auto_env(&server)
         .await?;
     let root_id = test.session_configured.thread_id;
-    let is_root = move |request: &wiremock::Request| {
+    // A request says which thread it came from in one place only: the cache-affinity header the
+    // first-party service is given. There is no body metadata naming the thread, and no header naming
+    // the thread it was spawned from, so a child request is a request for some other thread.
+    let thread_id_of = |request: &wiremock::Request| -> Option<String> {
         request
-            .body_json::<serde_json::Value>()
-            .is_ok_and(|body| body["client_metadata"]["thread_id"] == serde_json::json!(root_id))
+            .headers
+            .get("thread-id")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned)
+    };
+    let is_root = move |request: &wiremock::Request| {
+        thread_id_of(request).as_deref() == Some(root_id.to_string().as_str())
     };
     let is_child = move |request: &wiremock::Request| {
-        request.body_json::<serde_json::Value>().is_ok_and(|body| {
-            body["client_metadata"]["x-codex-parent-thread-id"] == serde_json::json!(root_id)
-        })
+        thread_id_of(request).is_some_and(|thread_id| thread_id != root_id.to_string())
     };
     responses::mount_sse_once_match(
         &server,

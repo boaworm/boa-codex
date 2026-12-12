@@ -83,25 +83,216 @@ impl ResponseMock {
     }
 }
 
+/// Asserts that a recorded request does not name the turn that owns it.
+///
+/// `expected` is the parent turn the host holds; it must be nowhere in the request metadata.
 pub fn assert_parent_turn(body: &Value, expected: Option<&str>) -> Result<()> {
-    assert_turn_id(body, "parent_turn_id", expected)
+    assert_identity_absent(body, "parent_turn_id", expected)
 }
 
+/// Asserts that a recorded request does not name the causal root turn of the request.
 pub fn assert_root_turn(body: &Value, expected: Option<&str>) -> Result<()> {
-    assert_turn_id(body, "root_turn_id", expected)
+    assert_identity_absent(body, "root_turn_id", expected)
 }
 
-fn assert_turn_id(body: &Value, key: &str, expected: Option<&str>) -> Result<()> {
-    let metadata = &body["client_metadata"];
-    let payload = metadata["x-codex-turn-metadata"]
-        .as_str()
-        .expect("canonical turn metadata");
-    let canonical: Value = serde_json::from_str(payload)?;
-    let expected = expected.map(Value::from);
-    let actual = (metadata.get(key), canonical.get(key));
-    assert_eq!(actual, (expected.as_ref(), expected.as_ref()));
+/// A model request carries no Codex identity.
+///
+/// There is no `x-codex-turn-metadata` blob and no `client_metadata` entry for the installation id,
+/// the session, thread, turn or window id, so none of them may appear in the request metadata at
+/// all. `key` and `value` name the identifier the host holds for this request, which must not appear
+/// in it either.
+pub fn assert_identity_absent(body: &Value, key: &str, value: Option<&str>) -> Result<()> {
+    assert_no_codex_identity(body)?;
+    if let Some(metadata) = body.get("client_metadata") {
+        assert!(
+            metadata.get(key).is_none(),
+            "client_metadata must not carry {key}: {metadata}"
+        );
+    }
+    if let Some(value) = value {
+        assert!(
+            !scrubbed_body_for_identity_scan(body).contains(value),
+            "the request must not carry {key} {value}"
+        );
+    }
     Ok(())
 }
+
+/// The request body as text, minus the per-item turn marker.
+///
+/// `input[*].internal_chat_message_metadata_passthrough.turn_id` names the turn that produced an
+/// input item so the endpoint can hand it back; it is a fresh id for one turn and Core needs it
+/// echoed, so it is not treated as session identity. Dropping it from the scan leaves every place a
+/// session, machine or repository identifier could otherwise appear.
+pub fn scrubbed_body_for_identity_scan(body: &Value) -> String {
+    let mut body = body.clone();
+    if let Some(items) = body.get_mut("input").and_then(Value::as_array_mut) {
+        for item in items {
+            if let Some(object) = item.as_object_mut() {
+                object.remove("internal_chat_message_metadata_passthrough");
+            }
+        }
+    }
+    body.to_string()
+}
+
+/// The `client_metadata` entries a request may still carry: markers that change how the endpoint runs
+/// the request, none of which names a user, a machine, a session or a repository.
+///
+/// `guardian_credits_requested` asks the first-party backend to fund a Guardian review, and
+/// `parent_response_id` names a response that same service issued and is asked about.
+/// `x-openai-subagent` says which kind of agent is asking (guardian, compact, review, collab_spawn)
+/// and travels as a header too, because a configured endpoint is sent no `client_metadata` at all.
+/// `misalignment_override` carries back the acknowledgement the first-party endpoint handed out for a
+/// block the user chose to continue past; it is opaque and never sent to a configured endpoint.
+/// Everything else that used to be in `client_metadata` - the installation id, the session, thread,
+/// turn and window ids and the whole `x-codex-turn-metadata` blob - is identity.
+pub const ALLOWED_CLIENT_METADATA_KEYS: &[&str] = &[
+    "guardian_credits_requested",
+    "misalignment_override",
+    "parent_response_id",
+    "x-openai-subagent",
+    // A send-time stamp the first-party websocket transport reads; it names no one.
+    "x-codex-ws-stream-request-start-ms",
+];
+
+/// Asserts that a recorded request carries none of Codex's own identifiers, in any shape.
+///
+/// `client_metadata` may be present, but only with the endpoint-behavior flags above.
+pub fn assert_no_codex_identity(body: &Value) -> Result<()> {
+    if let Some(metadata) = body.get("client_metadata") {
+        let entries = metadata
+            .as_object()
+            .unwrap_or_else(|| panic!("client_metadata must be an object, got {metadata}"));
+        for key in entries.keys() {
+            assert!(
+                ALLOWED_CLIENT_METADATA_KEYS.contains(&key.as_str()),
+                "client_metadata must not carry {key}: {metadata}"
+            );
+        }
+    }
+    for key in [
+        "installation_id",
+        "x-codex-installation-id",
+        "session_id",
+        "thread_id",
+        "turn_id",
+        "parent_turn_id",
+        "root_turn_id",
+        "window_id",
+        "x-codex-window-id",
+        "x-codex-turn-metadata",
+        "x-codex-parent-thread-id",
+        "workspaces",
+    ] {
+        assert!(
+            body.get(key).is_none(),
+            "the request body must not carry {key}: {body}"
+        );
+    }
+    Ok(())
+}
+
+/// Asserts that a recorded request carries no Codex identity and no workspace facts.
+///
+/// The `x-codex-*` compatibility headers that copied the turn metadata blob are gone, the body has
+/// no identity in `client_metadata`, and none of `secrets` appears anywhere in the request. A secret
+/// is what the host holds for itself: an installation id, a window id, a git remote URL, a HEAD
+/// commit, an absolute path. The absolute working directory stays in the conversation, where the
+/// model needs it, and is not a secret; it must not appear in request metadata, which the check
+/// above covers.
+///
+/// `secrets` must not name the session or the thread: the first-party endpoint is given those as
+/// cache affinity (`session-id`, `thread-id`, `prompt_cache_key`), which the task keeps on purpose -
+/// see [`ResponsesRequest::session_id_header`]. A configured endpoint gets neither, and a test for
+/// one asserts that with `session_id_header()` and `thread_id_header()` instead.
+pub fn assert_request_has_no_identity(request: &ResponsesRequest, secrets: &[&str]) {
+    for header in [
+        "x-codex-turn-metadata",
+        "x-codex-window-id",
+        "x-codex-parent-thread-id",
+        "x-codex-installation-id",
+        "x-codex-sandbox",
+    ] {
+        assert_eq!(
+            request.header(header),
+            None,
+            "a request must not send the {header} header"
+        );
+    }
+    let body = request.body_json();
+    assert_no_codex_identity(&body).expect("a request body must not carry Codex identity");
+    let mut recorded = scrubbed_body_for_identity_scan(&body);
+    for name in request.header_names() {
+        recorded.push_str(&name);
+        if let Some(value) = request.header(&name) {
+            recorded.push(' ');
+            recorded.push_str(&value);
+        }
+        recorded.push('\n');
+    }
+    for secret in secrets.iter().filter(|secret| !secret.is_empty()) {
+        assert!(
+            !recorded.contains(secret),
+            "the recorded request must not contain {secret}"
+        );
+    }
+}
+
+/// Asserts that a recorded websocket frame carries no Codex identity.
+///
+/// A websocket frame has no headers, so `client_metadata` is where its transport markers travel: the
+/// Responses Lite flag, the subagent role label, the server-issued turn routing token, the W3C trace
+/// pair and the request timestamp. Those are the keys a frame may keep; every key in
+/// [`FRAME_IDENTITY_KEYS`] fails the check instead - in particular `session_id` and `thread_id`, the
+/// websocket form of the affinity headers, which no test endpoint is given affinity for. None of
+/// `secrets` may appear in the frame either.
+pub fn assert_frame_has_no_identity(request: &WebSocketRequest, secrets: &[&str]) -> Result<()> {
+    let body = request.body_json();
+    if let Some(metadata) = body.get("client_metadata") {
+        let entries = metadata
+            .as_object()
+            .unwrap_or_else(|| panic!("client_metadata must be an object, got {metadata}"));
+        for key in entries.keys() {
+            assert!(
+                !FRAME_IDENTITY_KEYS.contains(&key.as_str()),
+                "a frame must not carry {key}: {metadata}"
+            );
+        }
+    }
+    for key in FRAME_IDENTITY_KEYS {
+        assert!(
+            body.get(key).is_none(),
+            "a frame must not carry {key}: {body}"
+        );
+    }
+    let recorded = scrubbed_body_for_identity_scan(&body);
+    for secret in secrets.iter().filter(|secret| !secret.is_empty()) {
+        assert!(
+            !recorded.contains(secret),
+            "the recorded frame must not contain {secret}"
+        );
+    }
+    Ok(())
+}
+
+/// The keys in a websocket frame that name a session, a machine or a repository.
+///
+/// See [`assert_frame_has_no_identity`] for the transport markers a frame may keep.
+const FRAME_IDENTITY_KEYS: &[&str] = &[
+    "installation_id",
+    "x-codex-installation-id",
+    "session_id",
+    "thread_id",
+    "turn_id",
+    "parent_turn_id",
+    "root_turn_id",
+    "window_id",
+    "x-codex-window-id",
+    "x-codex-turn-metadata",
+    "x-codex-parent-thread-id",
+    "workspaces",
+];
 
 #[derive(Debug, Clone)]
 pub struct ResponsesRequest(wiremock::Request);
@@ -452,6 +643,38 @@ impl ResponsesRequest {
             .map(str::to_string)
     }
 
+    /// The names of every header the client sent, for assertions that a header is absent.
+    pub fn header_names(&self) -> Vec<String> {
+        self.0
+            .headers
+            .keys()
+            .map(|name| name.as_str().to_owned())
+            .collect()
+    }
+
+    /// The session this request was routed with, or `None` when the endpoint gets no affinity.
+    ///
+    /// `session-id` and `thread-id` are cache affinity for the first-party service, which is the only
+    /// place a session identifier still travels. A configured endpoint sends neither header, so a
+    /// test that used to read a session or thread id from `client_metadata` reads it here instead -
+    /// and asserts it is absent for an endpoint Codex does not give an identifier to.
+    pub fn session_id_header(&self) -> Option<String> {
+        self.header("session-id")
+    }
+
+    /// The thread this request was routed with; see [`Self::session_id_header`].
+    pub fn thread_id_header(&self) -> Option<String> {
+        self.header("thread-id")
+    }
+
+    /// The turn markers carried by the request's input items, in order.
+    ///
+    /// A per-item `internal_chat_message_metadata_passthrough.turn_id` ties an item to the turn that
+    /// produced it and is the only turn marker a request still carries.
+    pub fn item_turn_ids(&self) -> Vec<String> {
+        body_item_turn_ids(&self.body_json())
+    }
+
     pub fn path(&self) -> String {
         self.0.url.path().to_string()
     }
@@ -463,6 +686,26 @@ impl ResponsesRequest {
             .find(|(k, _)| k == name)
             .map(|(_, v)| v.to_string())
     }
+}
+
+/// The turn markers carried by the input items of a recorded request body, in order.
+///
+/// See [`ResponsesRequest::item_turn_ids`]; this is the same read for a body that was captured
+/// without its headers.
+pub fn body_item_turn_ids(body: &Value) -> Vec<String> {
+    body["input"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    item["internal_chat_message_metadata_passthrough"]["turn_id"]
+                        .as_str()
+                        .map(str::to_owned)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 pub(crate) fn output_value_to_text(value: &Value) -> Option<String> {

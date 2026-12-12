@@ -271,24 +271,25 @@ async fn ephemeral_fork_shares_cache_routing_but_keeps_session_identity() -> Res
     test.submit_text_turn("side").await?;
     let requests = requests.requests();
     let body = requests[1].body_json();
-    let metadata: Value = serde_json::from_str(
-        body["client_metadata"]["x-codex-turn-metadata"]
-            .as_str()
-            .expect("turn metadata"),
-    )?;
+    // A fork keeps its own session id locally; the request only shows the affinity pair, which
+    // stays with the parent session, and no session identity in the body.
     assert_eq!(
         json!({
             "cache": body["prompt_cache_key"],
             "route": requests[1].header("session-id"),
-            "session": metadata["session_id"],
             "thread": requests[1].header("thread-id"),
             "tools": body["tools"],
         }),
         json!({
             "cache": parent_session, "route": parent_session,
-            "session": fork_session, "thread": fork.thread_id.to_string(),
+            "thread": fork.thread_id.to_string(),
             "tools": requests[0].body_json()["tools"],
         }),
+    );
+    core_test_support::responses::assert_no_codex_identity(&body)?;
+    assert!(
+        !body.to_string().contains(&fork_session),
+        "a fork's session id must not reach the endpoint"
     );
     Ok(())
 }

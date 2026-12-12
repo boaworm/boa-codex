@@ -8,10 +8,13 @@ use app_test_support::MockResponsesConfig;
 use app_test_support::TestAppServer;
 use app_test_support::to_response;
 use codex_app_server_protocol::CapabilityRootLocation;
+use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::ListMcpServerStatusParams;
 use codex_app_server_protocol::ListMcpServerStatusResponse;
 use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::SelectedCapabilityRoot;
+use codex_app_server_protocol::ThreadListResponse;
+use codex_app_server_protocol::ThreadSourceKind;
 use codex_app_server_protocol::ThreadStartParams;
 use codex_app_server_protocol::ThreadStartResponse;
 use codex_app_server_protocol::TurnStartParams;
@@ -28,6 +31,21 @@ use tokio::time::timeout;
 use wiremock::Mock;
 use wiremock::matchers::method;
 use wiremock::matchers::path;
+
+/// The threads the app server knows as spawned agents.
+///
+/// A model request carries no thread id for an endpoint that is not the first-party service, so a
+/// spawned agent is found where it is registered rather than on the request it sends.
+async fn spawned_thread_ids(app: &mut TestAppServer) -> Result<Vec<String>> {
+    let params = serde_json::from_value(json!({
+        "sourceKinds": [ThreadSourceKind::SubAgentThreadSpawn],
+        "limit": 50,
+    }))?;
+    let listed: ThreadListResponse = app
+        .request(|request_id| ClientRequest::ThreadList { request_id, params })
+        .await?;
+    Ok(listed.data.iter().map(|thread| thread.id.clone()).collect())
+}
 
 /// Both capability roots and the parent's plugin choices apply regardless of copied history.
 #[test_case("none", false; "no history enabled")]
@@ -125,7 +143,14 @@ async fn spawned_agent_inherits_selected_executor_skill(
         .and(path("/v1/responses"))
         .respond_with(move |request: &wiremock::Request| {
             let body: Value = serde_json::from_slice(&request.body).expect("responses request");
-            let parent = request.headers["thread-id"] == parent_id;
+            // A request no longer names the thread it belongs to - `thread-id` is affinity for the
+            // first-party service, and this suite talks to a configured endpoint. What a request does
+            // say is which kind of agent sends it, and only the spawned child carries a marker.
+            let parent = request
+                .headers
+                .get("x-openai-subagent")
+                .and_then(|marker| marker.to_str().ok())
+                != Some("collab_spawn");
             let agent = if parent { "parent" } else { "child" };
             let completed = |call_id: &str| {
                 body["input"]
@@ -203,6 +228,12 @@ async fn spawned_agent_inherits_selected_executor_skill(
 
     let requests = responses::received_responses_requests(&server).await;
     let mut catalogs = Vec::new();
+    // The child's thread is found where it is registered, because no request names it.
+    let child_thread_ids = spawned_thread_ids(&mut app_server).await?;
+    let child_thread_id = child_thread_ids
+        .first()
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("the spawned agent should be registered as a thread"))?;
     for agent in ["parent", "child"] {
         let read_call = format!("{agent}-read");
         let request = requests
@@ -233,7 +264,10 @@ async fn spawned_agent_inherits_selected_executor_skill(
         let status_id = app_server
             .send_list_mcp_server_status_request(ListMcpServerStatusParams {
                 environment_id: None,
-                thread_id: Some(request.header("thread-id").expect("agent thread ID")),
+                thread_id: Some(match agent {
+                    "parent" => parent_id.clone(),
+                    _ => child_thread_id.clone(),
+                }),
                 server_name: None,
                 cursor: None,
                 limit: None,

@@ -614,12 +614,22 @@ async fn handle_approved_mcp_tool_call(
                             serde_json::json!(turn_context.turn_metadata_state.root_turn_id()),
                         );
                     }
-                    let request_meta = with_mcp_tool_call_ids_meta(
-                        request_meta,
-                        &sess.thread_id.to_string(),
-                        &sess.session_id().to_string(),
-                        originating_call,
-                    );
+                    // Codex session identity goes only to the host's own servers: the Apps
+                    // registration, which keys its own storage by it, and the TUI's task tools
+                    // (`codex_tui`), which need the thread to act on. Any other MCP server is
+                    // third-party code and gets no thread, session, window, or item identifier.
+                    let request_meta = if prepared_call.is_host_owned_apps()
+                        || server == TUI_TASK_TOOLS_SERVER_NAME
+                    {
+                        with_mcp_tool_call_ids_meta(
+                            request_meta,
+                            &sess.thread_id.to_string(),
+                            &sess.session_id().to_string(),
+                            originating_call,
+                        )
+                    } else {
+                        request_meta
+                    };
                     let request_meta = augment_mcp_tool_request_meta_with_sandbox_state(
                         step_context,
                         &prepared_call,
@@ -1491,6 +1501,11 @@ fn build_confirmation_policies_request_meta(
     }
     Some(serde_json::Value::Object(policies))
 }
+
+/// boa-codex: the MCP server name the TUI registers its own task tools under
+/// (`codex-tui`'s `dynamic_tools::NAMESPACE`). The TUI refuses to start them when a configured
+/// server already owns the name.
+const TUI_TASK_TOOLS_SERVER_NAME: &str = "codex_tui";
 
 fn with_mcp_tool_call_ids_meta(
     meta: Option<serde_json::Value>,

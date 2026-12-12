@@ -125,11 +125,10 @@ enum InputBoundary {
 fn capture_request(number: usize, entry: &SnapshotEntry<'_>) -> CapturedRequest {
     let (kind, input, settings) = match entry.source {
         SnapshotSource::Captured(request) => {
-            let kind = request
-                .header("x-codex-turn-metadata")
-                .and_then(|header| serde_json::from_str::<Value>(&header).ok())
-                .and_then(|metadata| metadata["request_kind"].as_str().map(str::to_owned))
-                .unwrap_or_else(|| "request".to_string());
+            // There is no request-kind label on the wire: it lived in the turn metadata blob, which
+            // also carried the repository's absolute path and git facts. A recorded request is
+            // recorded as what the endpoint sees, which is simply a request.
+            let kind = "request".to_string();
             let (input, settings) = capture_body(request.body_json());
             (kind, input, Some(settings))
         }

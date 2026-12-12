@@ -620,3 +620,30 @@ fn built_in_model_providers_contains_only_the_test_endpoint() {
         Some(TEST_LOCAL_ENDPOINT_ID.to_string())
     );
 }
+
+/// boa-codex (task 15): session affinity goes only to OpenAI's own service. A block that is
+/// merely named "OpenAI" but points at another server is a configured endpoint.
+#[test]
+fn only_an_openai_named_provider_on_an_openai_host_is_first_party() {
+    let openai = |base_url: Option<&str>| {
+        ModelProviderInfo::create_openai_provider(base_url.map(str::to_string))
+    };
+    assert!(openai(None).is_first_party_endpoint());
+    assert!(openai(Some("https://api.openai.com/v1")).is_first_party_endpoint());
+    assert!(openai(Some("https://chatgpt.com/backend-api/codex")).is_first_party_endpoint());
+    // A config block that borrows the name but points elsewhere is a configured endpoint.
+    let named_openai = |base_url: &str| {
+        toml::from_str::<ModelProviderInfo>(&format!(
+            "name = \"OpenAI\"\nbase_url = \"{base_url}\""
+        ))
+        .expect("provider block")
+    };
+    assert!(!named_openai("http://127.0.0.1:8000/v1").is_first_party_endpoint());
+    assert!(!named_openai("https://gh200.example/vllm/v1").is_first_party_endpoint());
+    assert!(named_openai("https://api.openai.com/v1").is_first_party_endpoint());
+    let local = create_oss_provider_with_base_url("https://api.openai.com/v1", WireApi::Responses);
+    assert!(
+        !local.is_first_party_endpoint(),
+        "a provider not named OpenAI is never first party"
+    );
+}

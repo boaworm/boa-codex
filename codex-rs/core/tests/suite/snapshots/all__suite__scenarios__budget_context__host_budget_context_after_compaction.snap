@@ -5,7 +5,7 @@ expression: snapshot
 Scenario: Core renders the host's roster with native World State cadence. Compaction rebuilds it from current membership, and the next sampling step refreshes the budget after compaction spending.
 
 ## Window 1
--- request 1 (turn) --
+-- request 1 (request) --
 00:additional_tools/developer (3; hash=cb1a53e1a38e3536):
         - namespace/functions; hash=1c982c6eac19c218
           - custom/exec
@@ -47,21 +47,21 @@ Scenario: Core renders the host's roster with native World State cadence. Compac
     You have 1000 weighted tokens left in the shared session token budget.
     </rollout_budget>
 08:configuration_update:reasoning={"effort":"low"}
--- request 2 (turn) --
+-- request 2 (request) --
 09:message/user:
     Continue planning.
--- request 3 (turn) --
+-- request 3 (request) --
 10:message/developer:
     <rollout_budget>
     You have 400 weighted tokens left in the shared session token budget.
     </rollout_budget>
 11:message/user:
     Check the release plan.
--- request 4 (compaction) --
+-- request 4 (request) --
 12:compaction_trigger
 
 ## Window 2 (after request 4: input diverged at item 02)
--- request 5 (turn) --
+-- request 5 (request) --
 00:additional_tools/developer (3; hash=cb1a53e1a38e3536):
         - namespace/functions; hash=1c982c6eac19c218
           - custom/exec
@@ -110,10 +110,10 @@ Scenario: Core renders the host's roster with native World State cadence. Compac
     </rollout_budget>
 11:message/user:
     Continue from the compacted plan.
--- request 6 (turn) --
+-- request 6 (request) --
 12:message/user:
     Finish the release plan.
--- request 7 (turn) --
+-- request 7 (request) --
 13:message/user:
     <environment_context>
       <cwd><CWD>/roster-check</cwd>

@@ -15,7 +15,7 @@ Settings:
   stream: true
   text: {"verbosity":"low"}
   tool_choice: "auto"
--- request 1 (turn; Initial policy A) --
+-- request 1 (request; Initial policy A) --
 00:additional_tools/developer (3; hash=cb1a53e1a38e3536):
         - namespace/functions; hash=1c982c6eac19c218
           - custom/exec
@@ -87,19 +87,19 @@ Settings:
 07:message/user:
     Plan the release.
 08:configuration_update:reasoning={"effort":"low"}
--- request 2 (turn; Unchanged policy A) --
+-- request 2 (request; Unchanged policy A) --
 09:message/assistant:
     Plan ready.
 10:message/user:
     Check the plan.
--- request 3 (turn; Policy B appends to existing history) --
+-- request 3 (request; Policy B appends to existing history) --
 11:message/assistant:
     Plan checked.
 12:message/developer:
     <scenario_instructions>scenario_prefix: B</scenario_instructions>
 13:message/user:
     Update the plan.
--- request 4 (compaction; Compaction request) --
+-- request 4 (request; Compaction request) --
 14:message/assistant:
     Plan updated.
 15:compaction_trigger
@@ -185,7 +185,7 @@ Settings: unavailable (items only)
 
 ## Window 3 (after request 5)
 Settings: same as window 1
--- request 6 (turn; Unchanged policy C after compaction) --
+-- request 6 (request; Unchanged policy C after compaction) --
 00:additional_tools/developer (3; hash=cb1a53e1a38e3536):
         - namespace/functions; hash=1c982c6eac19c218
           - custom/exec

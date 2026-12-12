@@ -122,6 +122,7 @@ use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_absolute_path::test_support::PathExt;
 use codex_utils_path_uri::LegacyAppPathString;
 use core_test_support::responses;
+use core_test_support::responses::body_item_turn_ids;
 use core_test_support::skip_if_no_network;
 use core_test_support::skip_if_remote;
 use core_test_support::skip_if_wine_exec;
@@ -3734,8 +3735,12 @@ async fn thread_goal_keeps_original_root_until_external_objective_edit() -> Resu
     let requests = server.requests().await;
     assert_eq!(requests.len(), 8);
     let reopened_original_request = serde_json::from_slice::<serde_json::Value>(&requests[2])?;
+    // A request no longer names the turn it belongs to. The items that turn produced carry it as
+    // their own marker, so the newest marker names the turn the request was sent for.
     assert_eq!(
-        reopened_original_request["client_metadata"]["turn_id"].as_str(),
+        body_item_turn_ids(&reopened_original_request)
+            .pop()
+            .as_deref(),
         Some(original_turn.turn.id.as_str())
     );
     responses::assert_root_turn(
@@ -3743,10 +3748,10 @@ async fn thread_goal_keeps_original_root_until_external_objective_edit() -> Resu
         Some(original_turn.turn.id.as_str()),
     )?;
     let intervening_request = serde_json::from_slice::<serde_json::Value>(&requests[3])?;
-    let intervening_turn_id = intervening_request["client_metadata"]["turn_id"]
-        .as_str()
+    let intervening_turn_id = body_item_turn_ids(&intervening_request)
+        .pop()
         .expect("intervening user turn ID");
-    responses::assert_root_turn(&intervening_request, Some(intervening_turn_id))?;
+    responses::assert_root_turn(&intervening_request, Some(intervening_turn_id.as_str()))?;
     let first_continuation = serde_json::from_slice::<serde_json::Value>(&requests[4])?;
     let created = serde_json::from_slice::<serde_json::Value>(&requests[1])?;
     let objective = created["input"]
@@ -3777,33 +3782,33 @@ async fn thread_goal_keeps_original_root_until_external_objective_edit() -> Resu
                     .contains("keep its original owner")
         }));
     }
-    let first_continuation_turn_id = first_continuation["client_metadata"]["turn_id"]
-        .as_str()
+    let first_continuation_turn_id = body_item_turn_ids(&first_continuation)
+        .pop()
         .expect("first continuation turn ID");
     let second_continuation = serde_json::from_slice::<serde_json::Value>(&requests[5])?;
     for (request, parent_turn_id) in [
-        (&first_continuation, intervening_turn_id),
-        (&second_continuation, first_continuation_turn_id),
+        (&first_continuation, intervening_turn_id.as_str()),
+        (&second_continuation, first_continuation_turn_id.as_str()),
     ] {
         responses::assert_root_turn(request, Some(original_turn.turn.id.as_str()))?;
         responses::assert_parent_turn(request, Some(parent_turn_id))?;
     }
-    let edited_turn_id = second_continuation["client_metadata"]["turn_id"]
-        .as_str()
+    let edited_turn_id = body_item_turn_ids(&second_continuation)
+        .pop()
         .expect("second continuation turn ID");
 
     let reopened_request = serde_json::from_slice::<serde_json::Value>(&requests[6])?;
     assert_eq!(
-        reopened_request["client_metadata"]["turn_id"].as_str(),
-        Some(edited_turn_id)
+        body_item_turn_ids(&reopened_request).pop().as_deref(),
+        Some(edited_turn_id.as_str())
     );
     responses::assert_root_turn(&reopened_request, Some(original_turn.turn.id.as_str()))?;
     let continuation_request = serde_json::from_slice::<serde_json::Value>(&requests[7])?;
-    let continuation_turn_id = continuation_request["client_metadata"]["turn_id"]
-        .as_str()
+    let continuation_turn_id = body_item_turn_ids(&continuation_request)
+        .pop()
         .expect("independent continuation turn ID");
     assert_ne!(continuation_turn_id, edited_turn_id);
-    responses::assert_root_turn(&continuation_request, Some(continuation_turn_id))?;
+    responses::assert_root_turn(&continuation_request, Some(continuation_turn_id.as_str()))?;
     responses::assert_parent_turn(&continuation_request, /*expected*/ None)?;
 
     server.shutdown().await;
@@ -6095,12 +6100,10 @@ async fn thread_resume_supports_history_and_overrides() -> Result<()> {
     .await?;
     let requests = responses::received_responses_requests(&server).await;
     let body = requests.last().expect("resumed model request").body_json();
-    let metadata: serde_json::Value = serde_json::from_str(
-        body["client_metadata"]["x-codex-turn-metadata"]
-            .as_str()
-            .expect("turn metadata"),
-    )?;
-    assert_eq!(metadata["history_initialization"], "supplied_history");
+    // How the thread was started - here, with history a host supplied - was a label in the copy of the
+    // turn metadata that every request carried, alongside the session id and the repository facts. It
+    // is a local fact now, and the request says nothing about it or anything else about this session.
+    responses::assert_no_codex_identity(&body)?;
 
     Ok(())
 }

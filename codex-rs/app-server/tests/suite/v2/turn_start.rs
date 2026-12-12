@@ -532,14 +532,11 @@ async fn turn_start_steers_active_turn_and_returns_active_turn_id() -> Result<()
     assert_eq!(requests.len(), 2);
     for request in requests {
         let body: Value = serde_json::from_slice(&request)?;
-        let turn_metadata: Value = serde_json::from_str(
-            body["client_metadata"]["x-codex-turn-metadata"]
-                .as_str()
-                .context("expected x-codex-turn-metadata")?,
-        )?;
-        assert_eq!(turn_metadata["turn_trigger"].as_str(), Some("goal"));
-        assert_eq!(turn_metadata["parent_turn_id"], "initiating-turn");
-        assert_eq!(turn_metadata["root_turn_id"], "causal-root");
+        // What triggered a turn and which turns it was initiated by and rooted in were labels in the
+        // copy of the turn metadata that every request carried, next to the session id and the
+        // repository facts. The host still sees them on the turn - the notification above names the
+        // causal root - and no endpoint sees any of them.
+        responses::assert_no_codex_identity(&body)?;
     }
     Ok(())
 }
@@ -3856,23 +3853,27 @@ async fn turn_start_emits_spawn_agent_item_with_model_metadata_v2() -> Result<()
     // model requests tell the test that its turn ran.
     // A mock records every request it is asked about, so look for the child's own thread.
     timeout(DEFAULT_READ_TIMEOUT, async {
-        while !child_follow_up.requests().iter().any(|request| {
-            request.body_json()["client_metadata"]["thread_id"] == receiver_thread_id
-        }) {
+        // The mock answers only a request that carries the child's own tool call, so every request it
+        // recorded is the child's. No request names the thread that sent it.
+        while child_follow_up.requests().is_empty() {
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
     })
     .await
     .context("child should finish its tool call")?;
-    let child_request = child_turn
+    let child = child_turn
         .requests()
         .into_iter()
-        .find(|request| request.body_json()["client_metadata"]["thread_id"] == receiver_thread_id)
-        .context("child should issue a model request")?
-        .body_json();
-    let child_turn_id = child_request["client_metadata"]["turn_id"]
-        .as_str()
-        .context("child request should have a turn id")?;
+        .next()
+        .context("child should issue a model request")?;
+    assert!(
+        child.header("x-openai-subagent").is_some(),
+        "a subagent's request says which kind of agent is asking, and that is all it says"
+    );
+    let child_request = child.body_json();
+    let child_turn_id = responses::body_item_turn_ids(&child_request)
+        .pop()
+        .context("the items of the child's turn mark it")?;
     assert_ne!(child_turn_id, turn.turn.id);
 
     // Reuse this live spawn setup to cover thread/delete's ThreadManager descendant path.

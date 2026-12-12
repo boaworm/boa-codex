@@ -15,7 +15,7 @@ Settings:
   stream: true
   text: {"verbosity":"low"}
   tool_choice: "auto"
--- request 1 (turn) --
+-- request 1 (request) --
 00:additional_tools/developer (3; hash=3d99bb042a721f0d):
         - namespace/functions; hash=f8e10d362caa1f7c
           - function/exec_command
@@ -45,16 +45,16 @@ Settings:
     <ENVIRONMENT_CONTEXT>
 04:message/user:
     Begin with the echo service.
--- request 2 (turn) --
+-- request 2 (request) --
 05:message/developer:
     The following tools are no longer available. Do not call them:
     - mcp__echo_service.cwd
 06:message/user:
     Continue after disabling the cwd tool.
--- request 3 (turn) --
+-- request 3 (request) --
 07:message/user:
     Continue with the remaining echo tool.
--- request 4 (turn) --
+-- request 4 (request) --
 08:message/developer:
     The following namespaces are no longer available. Do not call tools in them unless those tools are declared in a later update:
     - mcp__echo_service
@@ -65,10 +65,10 @@ Settings:
     - functions.read_mcp_resource
 09:message/user:
     Continue after removing the echo service.
--- request 5 (turn) --
+-- request 5 (request) --
 10:message/user:
     Continue without the echo service.
--- request 6 (turn) --
+-- request 6 (request) --
 11:message/developer:
     This is an incremental tools update. Previously declared tools remain available for direct calls unless ...here, its latest definition replaces the earlier one. [hash=bceb65fad1afdf9c]
 12:additional_tools/developer (2; hash=ba0bceb82aa883e0):
@@ -81,6 +81,6 @@ Settings:
           - function/echo
 13:message/user:
     Continue with the restored echo service.
--- request 7 (turn) --
+-- request 7 (request) --
 14:message/user:
     Continue with the same restored tools.

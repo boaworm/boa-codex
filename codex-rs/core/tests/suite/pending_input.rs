@@ -233,10 +233,11 @@ async fn assert_idle_user_input_reaches_the_first_model_request(
 
     let request = response.single_request();
     let request_body = request.body_json();
-    let turn_id = request_body["client_metadata"]["turn_id"]
-        .as_str()
-        .expect("idle user turn id");
-    responses::assert_root_turn(&request_body, Some(turn_id))?;
+    let turn_id = request
+        .item_turn_ids()
+        .pop()
+        .expect("the turn marks the items it sends");
+    responses::assert_root_turn(&request_body, Some(turn_id.as_str()))?;
     assert!(
         request
             .message_input_texts("user")
@@ -575,7 +576,7 @@ async fn queue_only_agent_mail_wakes_sleeping_root_with_previous_turn_context(
         .await?;
     wait_for_turn_complete(&test.codex).await;
     // Automatic turns need not replace the model-context baseline on replay.
-    let TurnInputSubmission::Started { turn_id, .. } = test
+    let TurnInputSubmission::Started { .. } = test
         .codex
         .start_or_steer_turn(
             TurnInputRequest::user_input(Vec::new()).on_start(TurnStartOptions {
@@ -625,28 +626,32 @@ async fn queue_only_agent_mail_wakes_sleeping_root_with_previous_turn_context(
     wait_for_turn_complete(&test.codex).await;
 
     let captured = requests.requests();
-    let metadata = captured
+    // What started a turn, which turn it belongs to and which turn started the chain are lineage the
+    // host keeps for itself. They travelled in the blob copied into every request; a request now
+    // carries none of them, and the ids and labels the host passed in appear nowhere in it.
+    let mut host_lineage = vec!["composer"];
+    host_lineage.extend(trigger);
+    host_lineage.extend(parent);
+    if parent.is_some() {
+        host_lineage.push("original-root");
+    }
+    let markers = captured
         .iter()
         .skip(1)
         .map(|request| {
-            serde_json::from_str::<Value>(
-                &request.header("x-codex-turn-metadata").expect("metadata"),
-            )
+            responses::assert_request_has_no_identity(request, &host_lineage);
+            request.item_turn_ids()
         })
-        .collect::<Result<Vec<_>, _>>()?;
-    let root = parent.map_or(turn_id.as_str(), |_| "original-root");
-    assert_eq!(
-        metadata
-            .iter()
-            .map(|value| (
-                value["turn_trigger"].as_str(),
-                value["parent_turn_id"].as_str(),
-                value["root_turn_id"].as_str(),
-            ))
-            .collect::<Vec<_>>(),
-        vec![(trigger, parent, Some(root)); 2],
+        .collect::<Vec<_>>();
+    assert_eq!(markers.len(), 2, "the wake and the turn it woke for");
+    for markers in &markers {
+        assert!(!markers.is_empty(), "a turn marks the items it sends");
+    }
+    assert_ne!(
+        markers[0].last(),
+        markers[1].last(),
+        "the wake is its own turn, not the turn it woke for"
     );
-    assert_ne!(metadata[0]["turn_id"], metadata[1]["turn_id"]);
     // Live wake keeps the existing execution-setting behavior. Attribution after
     // reload must use the automatic turn, not the earlier human context baseline.
     let history = test
@@ -693,19 +698,10 @@ async fn queue_only_agent_mail_wakes_sleeping_root_with_previous_turn_context(
         })
         .await?;
     wait_for_turn_complete(&test.codex).await;
-    let followup: Value = serde_json::from_str(
-        &followup
-            .single_request()
-            .header("x-codex-turn-metadata")
-            .expect("metadata"),
-    )?;
-    assert_eq!(
-        (
-            followup["turn_trigger"].as_str(),
-            followup["parent_turn_id"].as_str(),
-            followup["root_turn_id"].as_str(),
-        ),
-        (Some("composer"), Some("new-parent"), Some("new-root")),
+    // The caller labels a turn it starts for its own bookkeeping; the endpoint is told none of it.
+    responses::assert_request_has_no_identity(
+        &followup.single_request(),
+        &["composer", "new-parent", "new-root"],
     );
     Ok(())
 }
@@ -1576,14 +1572,14 @@ async fn injected_response_item_reopens_turn_after_final_answer() {
     let requests = server.requests().await;
     assert_eq!(requests.len(), 2);
     let first: Value = from_slice(&requests[0]).expect("parse first request");
-    let first_turn_id = first["client_metadata"]["turn_id"]
-        .as_str()
-        .expect("first request should include its turn ID");
-    responses::assert_root_turn(&first, Some(first_turn_id))
-        .expect("initial root should be trusted");
+    let first_turn_id = responses::body_item_turn_ids(&first)
+        .pop()
+        .expect("the first request should mark its items with its turn ID");
+    responses::assert_root_turn(&first, Some(first_turn_id.as_str()))
+        .expect("the initial root must not be named to the endpoint");
     let second: Value = from_slice(&requests[1]).expect("parse second request");
-    responses::assert_root_turn(&second, Some(first_turn_id))
-        .expect("external injection should preserve the active turn root");
+    responses::assert_root_turn(&second, Some(first_turn_id.as_str()))
+        .expect("external injection must not name the active turn root either");
     assert!(
         !message_input_texts(&second, "user")
             .iter()

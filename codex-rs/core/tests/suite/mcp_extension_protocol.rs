@@ -290,15 +290,14 @@ async fn request_metadata_is_scoped_to_the_selected_tool_and_registration(
     let request = mock.last_request().expect("tool outputs");
     let error = match outcome {
         HookOutcome::Applies => {
-            let body = request.body_json();
-            let turn_id = body["client_metadata"]["turn_id"]
-                .as_str()
-                .expect("model turn ID");
+            // The model request does not name its turn; the marker on its items is the same turn id
+            // the hook is told.
+            let turn_id = request.item_turn_ids().pop().expect("model turn ID");
             expected.push((
                 "prepared",
                 Some(json!([
                     fixture.session_configured.thread_id,
-                    turn_id,
+                    turn_id.as_str(),
                     "prepared"
                 ])),
             ));

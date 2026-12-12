@@ -5,7 +5,7 @@ expression: "context_snapshot::format_request_history_snapshot(\"Available file 
 Scenario: Available file references pass through. A later request replaces missing files, preserves references on backend errors, rechecks each distinct ID once, and keeps canonical history intact.
 
 ## Window 1
--- request 1 (turn) --
+-- request 1 (request) --
 00:additional_tools/developer (3; hash=cb1a53e1a38e3536):
         - namespace/functions; hash=1c982c6eac19c218
           - custom/exec
@@ -40,7 +40,7 @@ Scenario: Available file references pass through. A later request replaces missi
 07:configuration_update:reasoning={"effort":"low"}
 
 ## Window 2 (after request 1: input diverged at item 06)
--- request 2 (turn) --
+-- request 2 (request) --
 00:additional_tools/developer (3; hash=cb1a53e1a38e3536):
         - namespace/functions; hash=1c982c6eac19c218
           - custom/exec

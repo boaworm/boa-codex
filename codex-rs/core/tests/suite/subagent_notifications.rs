@@ -1088,30 +1088,28 @@ async fn spawned_child_receives_forked_parent_context(
     let _ = seed_turn.single_request();
 
     submit_turn_with_trigger(&test, TURN_1_PROMPT, "composer").await?;
-    let parent_body = spawn_turn.single_request().body_json();
+    let parent_request = spawn_turn.single_request();
+    let parent_body = parent_request.body_json();
 
     let child_request = wait_for_request_with_model(&child_request_log, REQUESTED_MODEL).await?;
     assert!(child_request.body_contains_text(TURN_0_FORK_PROMPT));
     let child_body = child_request.body_json();
-    let child_metadata: serde_json::Value = serde_json::from_str(
-        child_body["client_metadata"]["x-codex-turn-metadata"]
-            .as_str()
-            .expect("child turn metadata"),
-    )?;
+    // A child request says what kind of request it is and nothing else about the turn: the thread
+    // source and the host's trigger label stay local, so neither can be read back off the wire.
     assert_eq!(
-        (
-            &child_metadata["thread_source"],
-            &child_metadata["turn_trigger"]
-        ),
-        (&json!("subagent"), &json!("composer")),
+        child_request.header("x-openai-subagent").as_deref(),
+        Some("collab_spawn")
     );
-    let original_parent_turn_id = parent_body["client_metadata"]["turn_id"]
-        .as_str()
+    core_test_support::responses::assert_no_codex_identity(&child_body)?;
+    // The turn is named only by the items it produced.
+    let original_parent_turn_id = parent_request
+        .item_turn_ids()
+        .pop()
         .expect("legacy spawn parent turn id");
     assert_parent_turn(&parent_body, /*expected*/ None)?;
-    assert_parent_turn(&child_body, Some(original_parent_turn_id))?;
-    assert_root_turn(&parent_body, Some(original_parent_turn_id))?;
-    assert_root_turn(&child_body, Some(original_parent_turn_id))?;
+    assert_parent_turn(&child_body, Some(original_parent_turn_id.as_str()))?;
+    assert_root_turn(&parent_body, Some(original_parent_turn_id.as_str()))?;
+    assert_root_turn(&child_body, Some(original_parent_turn_id.as_str()))?;
     assert_eq!(
         (
             child_body["model"].clone(),
@@ -1123,9 +1121,10 @@ async fn spawned_child_receives_forked_parent_context(
         )
     );
     let child_thread_id = ThreadId::from_string(
-        child_body["client_metadata"]["thread_id"]
-            .as_str()
-            .expect("legacy child thread id"),
+        child_request
+            .thread_id_header()
+            .expect("legacy child thread id")
+            .as_str(),
     )?;
     // Read the acknowledged fork from storage without flushing the live child first.
     let reopened_store =
@@ -1173,26 +1172,29 @@ async fn spawned_child_receives_forked_parent_context(
     .await;
 
     submit_turn_with_trigger(&test, "reuse the legacy child", "automation_cron_scheduled").await?;
-    let followup_parent_body = parent.single_request().body_json();
-    let reused_child_body = wait_for_request_with_model(&followup, REQUESTED_MODEL)
-        .await?
-        .body_json();
-    let followup_parent_turn_id = followup_parent_body["client_metadata"]["turn_id"]
-        .as_str()
+    let followup_parent_request = parent.single_request();
+    let followup_parent_body = followup_parent_request.body_json();
+    let reused_child_request = wait_for_request_with_model(&followup, REQUESTED_MODEL).await?;
+    let reused_child_body = reused_child_request.body_json();
+    let followup_parent_turn_id = followup_parent_request
+        .item_turn_ids()
+        .pop()
         .expect("legacy follow-up parent turn id");
     assert_ne!(followup_parent_turn_id, original_parent_turn_id);
-    let metadata = &reused_child_body["client_metadata"];
-    assert_eq!(metadata["thread_id"], json!(child_thread_id));
+    assert_eq!(
+        reused_child_request.thread_id_header().as_deref(),
+        Some(child_thread_id.to_string().as_str()),
+        "the reused child keeps its thread, and only the first-party service is told which"
+    );
     assert_parent_turn(&followup_parent_body, /*expected*/ None)?;
-    assert_parent_turn(&reused_child_body, Some(followup_parent_turn_id))?;
-    assert_root_turn(&followup_parent_body, Some(followup_parent_turn_id))?;
-    assert_root_turn(&reused_child_body, Some(followup_parent_turn_id))?;
-    let reused_metadata: Value = serde_json::from_str(
-        reused_child_body["client_metadata"]["x-codex-turn-metadata"]
-            .as_str()
-            .expect("reused child turn metadata"),
+    assert_parent_turn(&reused_child_body, Some(followup_parent_turn_id.as_str()))?;
+    assert_root_turn(
+        &followup_parent_body,
+        Some(followup_parent_turn_id.as_str()),
     )?;
-    assert_eq!(reused_metadata["turn_trigger"], "automation_cron_scheduled");
+    assert_root_turn(&reused_child_body, Some(followup_parent_turn_id.as_str()))?;
+    // The follow-up trigger label is the host's, and the reused request carries no copy of it.
+    core_test_support::responses::assert_no_codex_identity(&reused_child_body)?;
     Ok(())
 }
 
@@ -1287,7 +1289,8 @@ async fn grandchild_full_fork_preserves_context_baseline(
             &server,
             |req: &wiremock::Request| {
                 body_contains(req, CHILD_TASK)
-                    && body_contains(req, r#"\"agent_name\":\"/root/child\""#)
+                    && body_contains(req, r#""recipient":"/root/child""#)
+                    && !body_contains(req, r#""recipient":"/root/child/grandchild""#)
                     && !body_contains(req, PRELUDE_CALL)
                     && !body_contains(req, COMPACT_SUMMARY)
             },
@@ -1324,7 +1327,11 @@ async fn grandchild_full_fork_preserves_context_baseline(
                     CHILD_TASK
                 },
             ) && !body_contains(req, GRANDCHILD_TASK)
-                && body_contains(req, r#"\"agent_name\":\"/root/child\""#)
+                // boa-codex (task 15): the agent name was only in the turn metadata blob, which is
+                // no longer sent; an agent's own task arrives as an agent message addressed to it
+                // (after a compaction only the child carries the summary, and the message is gone).
+                && (compact_parent || body_contains(req, r#""recipient":"/root/child""#))
+                && !body_contains(req, r#""recipient":"/root/child/grandchild""#)
                 && !body_contains(req, CHILD_CALL)
                 && !body_contains(req, COMPACT_PROMPT)
         },
@@ -1344,7 +1351,7 @@ async fn grandchild_full_fork_preserves_context_baseline(
         &server,
         |req: &wiremock::Request| {
             body_contains(req, GRANDCHILD_TASK)
-                && body_contains(req, r#"\"agent_name\":\"/root/child/grandchild\""#)
+                && body_contains(req, r#""recipient":"/root/child/grandchild""#)
         },
         sse(vec![
             ev_response_created("baseline-grandchild"),
@@ -1399,11 +1406,18 @@ async fn grandchild_full_fork_preserves_context_baseline(
     ] {
         let request = timeout(Duration::from_secs(/*secs*/ 10), async {
             loop {
+                // boa-codex (task 15): a mock's log records every request it was offered, not only
+                // the one it answered, and the body no longer names the agent in metadata. An
+                // agent's own task arrives as an agent message addressed to it, so that picks out
+                // its opening request.
                 let request = mock.requests().into_iter().find(|request| {
-                    request.body_json()["client_metadata"]["x-codex-turn-metadata"]
-                        .as_str()
-                        .and_then(|text| serde_json::from_str::<Value>(text).ok())
-                        .is_some_and(|metadata| metadata["agent_name"] == agent_name)
+                    let body = request.body_json().to_string();
+                    let is_grandchild = agent_name.ends_with("/grandchild");
+                    let own = body.contains(&format!(r#""recipient":"{agent_name}""#))
+                        || (compact_parent && !is_grandchild);
+                    own && (is_grandchild
+                        || (!body.contains(r#""recipient":"/root/child/grandchild""#)
+                            && !body.contains(CHILD_CALL)))
                         && (!compact_parent || request.body_contains_text(COMPACT_SUMMARY))
                 });
                 if let Some(request) = request {
@@ -1413,11 +1427,26 @@ async fn grandchild_full_fork_preserves_context_baseline(
             }
         })
         .await?;
-        let thread_id = ThreadId::from_string(
-            request.body_json()["client_metadata"]["thread_id"]
-                .as_str()
-                .expect("descendant thread id"),
-        )?;
+        // The built-in provider still gets the `thread-id` affinity header; the compaction case
+        // renames the provider into a configured endpoint, which gets none, so there the thread is
+        // found by its agent path.
+        let thread_id = match request.thread_id_header() {
+            Some(thread_id) => ThreadId::from_string(thread_id.as_str())?,
+            None => {
+                let mut found = None;
+                for thread_id in test.thread_manager.list_thread_ids().await {
+                    let thread = test.thread_manager.get_thread(thread_id).await?;
+                    if thread
+                        .session_source()
+                        .get_agent_path()
+                        .is_some_and(|path| path.to_string() == agent_name)
+                    {
+                        found = Some(thread_id);
+                    }
+                }
+                found.expect("descendant thread id")
+            }
+        };
         let thread = test.thread_manager.get_thread(thread_id).await?;
         timeout(Duration::from_secs(/*secs*/ 10), async {
             while !matches!(thread.agent_status().await, AgentStatus::Completed(_)) {
@@ -1431,15 +1460,9 @@ async fn grandchild_full_fork_preserves_context_baseline(
                 AgentStatus::Completed(Some("done".to_string()))
             );
         }
-        let metadata: Value = serde_json::from_str(
-            request.body_json()["client_metadata"]["x-codex-turn-metadata"]
-                .as_str()
-                .expect("descendant turn metadata"),
-        )?;
-        assert_eq!(
-            (&metadata["thread_source"], &metadata["turn_trigger"]),
-            (&json!("subagent"), &json!("automation_heartbeat_scheduled")),
-        );
+        // A descendant request carries nothing about the agent that sends it: not its thread
+        // source, not the host's trigger label.
+        core_test_support::responses::assert_no_codex_identity(&request.body_json())?;
         descendant_requests.push(request);
     }
     let context_counts = [
@@ -1942,9 +1965,10 @@ async fn spawned_full_history_v2_child_uses_model_precedence_without_dropping_co
     let child_body = child_request.body_json();
     if matches!(selection, FullHistoryV2ModelSelection::WorldStateIdentity) {
         let child_thread_id = ThreadId::from_string(
-            child_body["client_metadata"]["thread_id"]
-                .as_str()
-                .expect("child thread id"),
+            child_request
+                .thread_id_header()
+                .expect("child thread id")
+                .as_str(),
         )?;
         let child_thread = test.thread_manager.get_thread(child_thread_id).await?;
         child_thread.flush_rollout().await?;
@@ -2651,7 +2675,7 @@ async fn plaintext_multi_agent_v2_completion_sends_agent_message(
         "message": "opaque-encrypted-message",
         "task_name": "worker",
     }))?;
-    mount_sse_once_match(
+    let spawn_request = mount_sse_once_match(
         &server,
         |req: &wiremock::Request| body_contains(req, TURN_1_PROMPT),
         sse(vec![
@@ -2676,19 +2700,9 @@ async fn plaintext_multi_agent_v2_completion_sends_agent_message(
     };
     let child_request = mount_response_once_match(
         &server,
-        |req: &wiremock::Request| {
-            request_has_input_type(req, "agent_message")
-                && decoded_body(req)
-                    .and_then(|body| serde_json::from_slice::<Value>(&body).ok())
-                    .and_then(|body| {
-                        body["client_metadata"]["x-codex-turn-metadata"]
-                            .as_str()
-                            .and_then(|metadata| serde_json::from_str::<Value>(metadata).ok())
-                    })
-                    .is_some_and(|metadata| {
-                        metadata.get("parent_turn_id").is_some_and(Value::is_string)
-                    })
-        },
+        // A notification request is the one that carries the parent's message. Nothing on the wire
+        // names the turn it came from any more, and nothing needs to: the input type is the marker.
+        |req: &wiremock::Request| request_has_input_type(req, "agent_message"),
         sse_response(sse(child_events)).set_delay(Duration::from_secs(1)),
     )
     .await;
@@ -2774,19 +2788,17 @@ async fn plaintext_multi_agent_v2_completion_sends_agent_message(
 
     test.submit_turn(TURN_1_PROMPT).await?;
     let deadline = Instant::now() + Duration::from_secs(2);
-    let (child_request, child_turn_metadata) = loop {
-        let child_request = child_request.requests().into_iter().find_map(|request| {
-            let body = request.body_json();
-            let turn_metadata: Value =
-                serde_json::from_str(body["client_metadata"]["x-codex-turn-metadata"].as_str()?)
-                    .ok()?;
-            turn_metadata
-                .get("parent_turn_id")
-                .and_then(Value::as_str)?;
-            Some((request, turn_metadata))
-        });
-        if let Some(child_request) = child_request {
-            break child_request;
+    let child_request = loop {
+        // The child's mock matched on the agent message in the input, so the request it recorded is
+        // the notification. Nothing on the wire names the turn it answers.
+        // boa-codex (task 15): a mock's log records every request it was offered, so pick the one
+        // that really carries the parent's agent message.
+        if let Some(request) = child_request.requests().into_iter().find(|request| {
+            request.body_json()["input"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|item| item["type"] == "agent_message"))
+        }) {
+            break request;
         }
         assert!(
             Instant::now() < deadline,
@@ -2795,20 +2807,24 @@ async fn plaintext_multi_agent_v2_completion_sends_agent_message(
         sleep(Duration::from_millis(10)).await;
     };
     let expected_completed_activity = if matches!(scenario, CompletionScenario::Completed) {
-        let child_body = child_request.body_json();
-        let parent_turn_id = child_turn_metadata["parent_turn_id"]
-            .as_str()
-            .expect("child parent turn ID")
-            .to_string();
-        let child_turn_id = child_body["client_metadata"]["turn_id"]
-            .as_str()
-            .expect("child turn ID")
-            .to_string();
-        let child_thread_id = ThreadId::from_string(
-            child_body["client_metadata"]["thread_id"]
-                .as_str()
-                .expect("child thread ID"),
-        )?;
+        // A turn is named by the items it produced, and a thread by the affinity header - which only
+        // the first-party service is given.
+        let parent_turn_id = spawn_request
+            .single_request()
+            .item_turn_ids()
+            .pop()
+            .expect("spawning parent turn ID");
+        let child_turn_id = child_request.item_turn_ids().pop().expect("child turn ID");
+        // The notification request is sent by the parent, so its affinity header names the
+        // parent; the child is the one thread besides the root.
+        let root_thread_id = test.session_configured.thread_id;
+        let child_thread_id = test
+            .thread_manager
+            .list_thread_ids()
+            .await
+            .into_iter()
+            .find(|thread_id| *thread_id != root_thread_id)
+            .expect("child thread ID");
         Some((parent_turn_id, child_turn_id, child_thread_id))
     } else {
         None
@@ -3181,21 +3197,19 @@ async fn multi_agent_v2_peer_followup_completion_notifies_initiating_turn(
         .requests()
         .into_iter()
         .find_map(|request| {
-            let body = request.body_json();
-            (body["client_metadata"]["thread_id"] == json!(worker_thread_id)
+            (request.thread_id_header().as_deref() == Some(worker_thread_id.to_string().as_str())
                 && request.body_contains_text(WORKER_FOLLOWUP_TASK))
             .then(|| {
-                let metadata: Value = serde_json::from_str(
-                    body["client_metadata"]["x-codex-turn-metadata"]
-                        .as_str()
-                        .expect("worker turn metadata"),
-                )
-                .expect("worker turn metadata JSON");
-                assert_eq!(metadata["turn_trigger"], "composer");
-                body["client_metadata"]["turn_id"]
-                    .as_str()
+                // The request says it comes from a spawned agent; the host's trigger label stays
+                // local, and the turn is named by the items it produced.
+                assert_eq!(
+                    request.header("x-openai-subagent").as_deref(),
+                    Some("collab_spawn")
+                );
+                request
+                    .item_turn_ids()
+                    .pop()
                     .expect("worker follow-up turn ID")
-                    .to_string()
             })
         })
         .expect("worker follow-up model request");
@@ -3314,7 +3328,7 @@ async fn multi_agent_v2_peer_followup_completion_notifies_initiating_turn(
         .requests()
         .into_iter()
         .find(|request| {
-            request.body_json()["client_metadata"]["thread_id"] == json!(root_thread_id)
+            request.thread_id_header().as_deref() == Some(root_thread_id.to_string().as_str())
                 && request.body_contains_text(READ_RESULT_PROMPT)
                 && request.body_contains_text("peer follow-up finished")
         })
@@ -3794,3 +3808,4 @@ async fn spawn_agent_tool_description_mentions_role_locked_settings() -> Result<
 
     Ok(())
 }
+

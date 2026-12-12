@@ -38,7 +38,6 @@ use codex_login::ExternalAuthRefreshContext;
 use codex_model_provider_info::ModelProviderInfo;
 use codex_prompts::ResolvedModelMessages;
 use codex_protocol::ResponseItemId;
-use codex_protocol::ThreadId;
 use codex_protocol::config_types::ApprovalsReviewer;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::FunctionCallOutputContentItem;
@@ -419,10 +418,11 @@ async fn installed_extension_reviews_over_websocket_and_http_without_access_prog
         responses::assert_parent_turn(request, Some("turn-1"))?;
         responses::assert_root_turn(request, /*expected*/ None)?;
     }
-    assert_ne!(
-        requests[0]["client_metadata"]["turn_id"],
-        requests[1]["client_metadata"]["turn_id"]
-    );
+    // Neither transport carries an identifier, so the websocket attempt and the HTTP fallback of
+    // one sampling look the same on the wire.
+    for request in &requests {
+        assert_eq!(request.get("client_metadata"), None);
+    }
     Ok(())
 }
 
@@ -2511,38 +2511,21 @@ async fn contributor_samples_tool_calls_with_the_existing_luna_pool() -> Result<
     let turn_store = ExtensionData::new("approval-turn");
     turn_store.insert_arc(thread_store.get::<Config>().expect("captured test config"));
     assert_eq!(request["model"], "gpt-5.6-luna");
-    let classifier_thread_id = request["client_metadata"]["thread_id"]
-        .as_str()
-        .expect("classifier thread ID");
-    assert_ne!(ThreadId::from_string(classifier_thread_id)?, thread_id);
-    let classifier_turn_id = request["client_metadata"]["turn_id"]
-        .as_str()
-        .expect("classifier turn ID");
-    let turn_metadata: serde_json::Value = serde_json::from_str(
-        request["client_metadata"]["x-codex-turn-metadata"]
-            .as_str()
-            .expect("serialized turn metadata"),
-    )?;
+    // The classifier request carries no identity: not the owning thread or turn, not the
+    // classifier's own thread and turn, and no turn metadata blob.
     assert_eq!(
-        turn_metadata,
+        request["client_metadata"],
         json!({
-            "session_id": request["client_metadata"]["session_id"],
-            "thread_id": classifier_thread_id,
-            "guardian_classifier_source_thread_id": thread_id.to_string(),
-            "turn_id": classifier_turn_id,
-            "parent_turn_id": "turn-1",
-            "root_turn_id": "root-turn",
-            "thread_source": "guardian_classifier",
-            "turn_trigger": "guardian_classifier",
+            "ws_request_header_x_openai_internal_codex_responses_lite": "true",
         })
     );
-    assert_eq!(request["client_metadata"]["x-openai-subagent"], "guardian");
-    assert_eq!(
-        request["client_metadata"]["x-codex-window-id"],
-        format!("{classifier_thread_id}:0")
-    );
-    assert_eq!(request["client_metadata"]["parent_turn_id"], "turn-1");
-    assert_eq!(request["client_metadata"]["root_turn_id"], "root-turn");
+    let serialized = request.to_string();
+    for identifier in [thread_id.to_string().as_str(), "turn-1", "root-turn"] {
+        assert!(
+            !serialized.contains(identifier),
+            "a classifier request must not contain {identifier}"
+        );
+    }
     assert_eq!(request["reasoning"]["effort"], "low");
     assert_eq!(request["reasoning"]["context"], "all_turns");
     assert_eq!(request["include"], json!(["reasoning.encrypted_content"]));

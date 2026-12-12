@@ -6,7 +6,7 @@ expression: snapshot
 Scenario: A live MCP denial and a direct approval render the same action; neither dispatches the tool.
 
 ## Window 1
--- request 1 (turn) --
+-- request 1 (request) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
 01:message/developer[3]:
@@ -23,7 +23,7 @@ Scenario: A live MCP denial and a direct approval render the same action; neithe
     Use [$calendar](app://calendar) to create a lunch event.
 
 ## Window 2 (after request 1: input diverged at item 00, settings changed (model, parallel_tool_calls, prompt_cache_key, reasoning, text, tools))
--- request 2 (turn) --
+-- request 2 (request) --
 00:additional_tools/developer (1; hash=bbdbc99401a1afb0):
         - namespace/functions; hash=42a1e6648ccef1f0
           - custom/exec
@@ -98,7 +98,7 @@ Scenario: A live MCP denial and a direct approval render the same action; neithe
         Plan events and manage your calendar.</guardian_tool_descriptions>
 
 ## Window 3 (after request 2: input diverged at item 00, settings changed (model, parallel_tool_calls, prompt_cache_key, reasoning, text, tools))
--- request 3 (turn) --
+-- request 3 (request) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
 01:message/developer[3]:
@@ -120,7 +120,7 @@ Scenario: A live MCP denial and a direct approval render the same action; neithe
     The agent must not attempt to achieve the same outcome via workaround, indirect execution, or policy cir... of the risk. Otherwise, stop and request user input. [hash=316a6640caee3870]
 
 ## Window 4 (after request 3: input diverged at item 00, settings changed (model, parallel_tool_calls, prompt_cache_key, reasoning, text, tools))
--- request 4 (turn) --
+-- request 4 (request) --
 00:additional_tools/developer (1; hash=bbdbc99401a1afb0):
         - namespace/functions; hash=42a1e6648ccef1f0
           - custom/exec

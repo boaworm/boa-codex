@@ -5,7 +5,7 @@ expression: "format_labeled_requests_snapshot(\"First post-resume turn where res
 Scenario: First post-resume turn where resumed config model differs from rollout and personality changes.
 
 ## Window 1
--- request 1 (turn; Last Request Before Resume) --
+-- request 1 (request; Last Request Before Resume) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
 01:message/developer[3]:
@@ -21,7 +21,7 @@ Scenario: First post-resume turn where resumed config model differs from rollout
     seed resume history
 
 ## Window 2 (after request 1: settings changed (model))
--- request 2 (turn; First Request After Resume) --
+-- request 2 (request; First Request After Resume) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
 01:message/developer[3]:

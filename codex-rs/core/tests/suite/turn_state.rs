@@ -15,7 +15,6 @@ use core_test_support::responses::start_websocket_server_with_headers;
 use core_test_support::skip_if_no_network;
 use core_test_support::test_codex::test_codex;
 use pretty_assertions::assert_eq;
-use serde_json::Value;
 use serde_json::json;
 
 const TURN_STATE_HEADER: &str = "x-codex-turn-state";
@@ -66,24 +65,27 @@ async fn responses_turn_state_persists_within_turn_and_resets_after() -> Result<
     );
     assert_eq!(requests[2].header(TURN_STATE_HEADER), None);
 
-    let parse_turn_id = |header: Option<String>| {
-        let value = header?;
-        let parsed: Value = serde_json::from_str(&value).ok()?;
-        parsed
-            .get("turn_id")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-    };
-
-    let first_turn_id = parse_turn_id(requests[0].header("x-codex-turn-metadata"))
-        .expect("first request should include turn metadata turn_id");
-    let second_turn_id = parse_turn_id(requests[1].header("x-codex-turn-metadata"))
-        .expect("follow-up request should include turn metadata turn_id");
-    let third_turn_id = parse_turn_id(requests[2].header("x-codex-turn-metadata"))
-        .expect("new turn request should include turn metadata turn_id");
-
-    assert_eq!(first_turn_id, second_turn_id);
-    assert_ne!(second_turn_id, third_turn_id);
+    // The turn metadata blob is not sent, so the turn a request belongs to is told only by the
+    // marker on the items it sends: a same-turn follow-up repeats it and the next turn does not.
+    for request in &requests {
+        assert_eq!(
+            request.header("x-codex-turn-metadata"),
+            None,
+            "no request may copy the turn metadata blob"
+        );
+    }
+    let turn_markers = requests
+        .iter()
+        .map(|request| request.item_turn_ids().pop())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        turn_markers[0], turn_markers[1],
+        "the same-turn follow-up marks the same turn: {turn_markers:?}"
+    );
+    assert_ne!(
+        turn_markers[1], turn_markers[2],
+        "the next turn is its own turn: {turn_markers:?}"
+    );
 
     Ok(())
 }
@@ -151,53 +153,25 @@ async fn websocket_turn_state_persists_within_turn_and_resets_after() -> Result<
             .collect::<Vec<_>>(),
         vec![json!(null), json!(null), json!("ts-1"), json!(null)]
     );
-    let turn_metadata = bodies
-        .iter()
-        .map(|body| {
-            serde_json::from_str::<Value>(
-                body["client_metadata"]["x-codex-turn-metadata"]
-                    .as_str()
-                    .expect("websocket request should include turn metadata"),
-            )
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    assert_eq!(
-        turn_metadata
-            .iter()
-            .map(|metadata| metadata["request_kind"].clone())
-            .collect::<Vec<_>>(),
-        vec![
-            json!("prewarm"),
-            json!("turn"),
-            json!("turn"),
-            json!("turn"),
-        ]
-    );
+    // A frame is the request: no turn id, no request kind and no sandbox state, which used to ride
+    // in the blob. What a warm-up frame is stays visible in the request itself.
+    for request in &requests {
+        core_test_support::responses::assert_frame_has_no_identity(request, &[])?;
+    }
     assert_eq!(bodies[0]["generate"], json!(false));
     assert!(bodies[1..].iter().all(|body| body["generate"].is_null()));
+    let turn_markers = bodies
+        .iter()
+        .map(|body| core_test_support::responses::body_item_turn_ids(body).pop())
+        .collect::<Vec<_>>();
     assert_eq!(
-        turn_metadata
-            .iter()
-            .map(|metadata| metadata["sandbox_mode"].clone())
-            .collect::<Vec<_>>(),
-        vec![
-            json!("read-only"),
-            json!("danger-full-access"),
-            json!("danger-full-access"),
-            json!("danger-full-access"),
-        ]
+        turn_markers[1], turn_markers[2],
+        "the same-turn follow-up marks the same turn: {turn_markers:?}"
     );
-    let first_turn_id = turn_metadata[1]["turn_id"]
-        .as_str()
-        .expect("first turn should include turn_id");
-    let follow_up_turn_id = turn_metadata[2]["turn_id"]
-        .as_str()
-        .expect("same-turn follow-up should include turn_id");
-    let next_turn_id = turn_metadata[3]["turn_id"]
-        .as_str()
-        .expect("next turn should include turn_id");
-    assert_eq!(first_turn_id, follow_up_turn_id);
-    assert_ne!(follow_up_turn_id, next_turn_id);
+    assert_ne!(
+        turn_markers[2], turn_markers[3],
+        "the next turn is its own turn: {turn_markers:?}"
+    );
 
     server.shutdown().await;
     Ok(())

@@ -1923,11 +1923,12 @@ async fn async_hook_context_is_injected_into_the_active_turn() -> Result<()> {
 
     let requests = responses.requests();
     assert_eq!(requests.len(), 2);
-    let first_request = requests[0].body_json();
-    let turn_id = first_request["client_metadata"]["turn_id"]
-        .as_str()
-        .context("first model request should include its turn ID")?;
-    responses::assert_root_turn(&requests[1].body_json(), Some(turn_id))?;
+    // A request no longer names the turn it belongs to, so the turn is the one its own items carry.
+    let turn_id = requests[0]
+        .item_turn_ids()
+        .pop()
+        .context("first model request should mark its items with its turn ID")?;
+    responses::assert_root_turn(&requests[1].body_json(), Some(turn_id.as_str()))?;
     assert!(
         requests[1]
             .message_input_texts("developer")
@@ -1974,10 +1975,10 @@ async fn async_hook_finishing_while_idle_waits_for_the_next_turn(
         .await?;
 
     test.submit_turn("finish before the async hook").await?;
-    let first_turn_id = responses.requests()[0].body_json()["client_metadata"]["turn_id"]
-        .as_str()
-        .context("first model request should include its turn ID")?
-        .to_string();
+    let first_turn_id = responses.requests()[0]
+        .item_turn_ids()
+        .pop()
+        .context("first model request should mark its items with its turn ID")?;
     let started_path = test
         .codex_home_path()
         .join("async_user_prompt_submit_started");
@@ -2054,10 +2055,10 @@ async fn async_hook_finishing_while_idle_waits_for_the_next_turn(
 
     let requests = responses.requests();
     assert_eq!(requests.len(), 2);
-    let second_turn_id = requests[1].body_json()["client_metadata"]["turn_id"]
-        .as_str()
-        .context("second model request should include its turn ID")?
-        .to_string();
+    let second_turn_id = requests[1]
+        .item_turn_ids()
+        .pop()
+        .context("second model request should mark its items with its turn ID")?;
     assert_ne!(first_turn_id, second_turn_id);
     responses::assert_root_turn(
         &requests[1].body_json(),
@@ -3648,8 +3649,7 @@ review_domains = ["codex-network-test.invalid"]
         requests
             .iter()
             .filter(|request| {
-                request.body_json()["client_metadata"]["x-openai-subagent"].as_str()
-                    == Some("guardian")
+                request.header("x-openai-subagent").as_deref() == Some("guardian")
             })
             .count(),
         0
@@ -4505,7 +4505,7 @@ async fn local_bundled_cleanup_hook_runs_without_saved_trust(
                 "arguments": {
                     "hook_event_name": "Stop",
                     "session_id": test.session_configured.thread_id.to_string(),
-                    "turn_id": response.single_request().body_json()["client_metadata"]["turn_id"],
+                    "turn_id": response.single_request().item_turn_ids().pop(),
                 },
             })]
         } else {

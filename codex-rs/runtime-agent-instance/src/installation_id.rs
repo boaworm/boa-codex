@@ -1,73 +1,34 @@
-use std::fs::OpenOptions;
+use std::fs::File;
+use std::io::ErrorKind;
 use std::io::Read;
 use std::io::Result;
-use std::io::Seek;
-use std::io::SeekFrom;
-use std::io::Write;
-
-#[cfg(unix)]
-use std::os::unix::fs::OpenOptionsExt;
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
 
 use codex_utils_absolute_path::AbsolutePathBuf;
-use tokio::fs;
 use uuid::Uuid;
 
 const INSTALLATION_ID_FILENAME: &str = "installation_id";
 
+/// Report the installation id that a previous Codex left in `codex_home`, or an empty string.
+///
+/// boa-codex never creates `codex_home/installation_id`. A random UUID carried by every request is
+/// a persistent tracking id: a reverse proxy, a gateway, or an `HTTPS_PROXY` in front of the
+/// configured endpoint could use it to link every session this machine ever starts. No request
+/// carries an installation id any more, so there is nothing to create and nothing to persist. An
+/// id that already exists on disk is reported unchanged and never rewritten, so local callers keep
+/// working; requests still carry none of it.
 pub async fn resolve_installation_id(codex_home: &AbsolutePathBuf) -> Result<String> {
     let path = codex_home.join(INSTALLATION_ID_FILENAME);
-    fs::create_dir_all(codex_home).await?;
-    tokio::task::spawn_blocking(move || {
-        let mut options = OpenOptions::new();
-        options.read(true).write(true).create(true);
-
-        #[cfg(unix)]
-        {
-            options.mode(0o644);
-        }
-
-        let mut file = options.open(&path)?;
-        file.lock_shared()?;
-        let mut contents = String::new();
-        file.read_to_string(&mut contents)?;
-        if Uuid::parse_str(contents.trim()).is_err() {
-            // Another process can initialize the ID while we switch locks. Read it again
-            // under the exclusive lock before deciding whether to create a new one.
-            file.unlock()?;
-            file.lock()?;
-            file.seek(SeekFrom::Start(0))?;
-            contents.clear();
+    tokio::task::spawn_blocking(move || match File::open(&path) {
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(String::new()),
+        Err(err) => Err(err),
+        Ok(mut file) => {
+            let mut contents = String::new();
             file.read_to_string(&mut contents)?;
+            Ok(match Uuid::parse_str(contents.trim()) {
+                Ok(existing) => existing.to_string(),
+                Err(_) => String::new(),
+            })
         }
-
-        #[cfg(unix)]
-        {
-            let metadata = file.metadata()?;
-            let current_mode = metadata.permissions().mode() & 0o777;
-            if current_mode != 0o644 {
-                let mut permissions = metadata.permissions();
-                permissions.set_mode(0o644);
-                file.set_permissions(permissions)?;
-            }
-        }
-
-        let trimmed = contents.trim();
-        if !trimmed.is_empty()
-            && let Ok(existing) = Uuid::parse_str(trimmed)
-        {
-            return Ok(existing.to_string());
-        }
-
-        let installation_id = Uuid::new_v4().to_string();
-        file.set_len(0)?;
-        file.seek(SeekFrom::Start(0))?;
-        file.write_all(installation_id.as_bytes())?;
-        file.flush()?;
-        file.sync_all()?;
-
-        Ok(installation_id)
     })
     .await?
 }
@@ -85,7 +46,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[tokio::test]
-    async fn resolve_installation_id_generates_and_persists_uuid() {
+    async fn resolve_installation_id_creates_no_file() {
         let codex_home = TempDir::new().expect("create temp dir");
         let codex_home_abs = AbsolutePathBuf::from_absolute_path(codex_home.path())
             .expect("absolute temporary directory");
@@ -93,56 +54,46 @@ mod tests {
 
         let installation_id = resolve_installation_id(&codex_home_abs)
             .await
-            .expect("resolve installation id");
+            .expect("resolving a missing installation id must not fail");
 
-        assert_eq!(
-            std::fs::read_to_string(&persisted_path).expect("read persisted installation id"),
-            installation_id
+        assert_eq!(installation_id, "");
+        assert!(
+            !persisted_path.exists(),
+            "boa-codex must not create a persistent installation id"
         );
-        assert!(Uuid::parse_str(&installation_id).is_ok());
-
-        #[cfg(unix)]
-        {
-            let mode = std::fs::metadata(&persisted_path)
-                .expect("read installation id metadata")
-                .permissions()
-                .mode()
-                & 0o777;
-            assert_eq!(mode, 0o644);
-        }
     }
 
     #[tokio::test]
-    async fn resolve_installation_id_reuses_existing_uuid() {
+    async fn resolve_installation_id_creates_no_codex_home_directory() {
+        let parent = TempDir::new().expect("create temp dir");
+        let missing_home = parent.path().join("absent-home");
+        let codex_home_abs =
+            AbsolutePathBuf::from_absolute_path(&missing_home).expect("absolute path");
+
+        let installation_id = resolve_installation_id(&codex_home_abs)
+            .await
+            .expect("a missing codex home is not an error");
+
+        assert_eq!(installation_id, "");
+        assert!(!missing_home.exists());
+    }
+
+    #[tokio::test]
+    async fn resolve_installation_id_reports_an_existing_id_without_touching_it() {
         let codex_home = TempDir::new().expect("create temp dir");
         let codex_home_abs = AbsolutePathBuf::from_absolute_path(codex_home.path())
             .expect("absolute temporary directory");
         let existing = Uuid::new_v4().to_string().to_uppercase();
-        std::fs::write(
-            codex_home.path().join(INSTALLATION_ID_FILENAME),
-            existing.clone(),
-        )
-        .expect("write installation id");
+        let persisted_path = codex_home.path().join(INSTALLATION_ID_FILENAME);
+        std::fs::write(&persisted_path, existing.clone()).expect("write installation id");
 
         #[cfg(unix)]
-        let reader = {
-            let file = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(codex_home.path().join(INSTALLATION_ID_FILENAME))
-                .expect("open existing ID");
-            file.set_permissions(std::fs::Permissions::from_mode(0o600))
-                .expect("set existing permissions");
-            file.lock_shared().expect("share existing ID");
-            file
-        };
-        let resolved = tokio::time::timeout(
-            std::time::Duration::from_secs(1),
-            resolve_installation_id(&codex_home_abs),
-        )
-        .await
-        .expect("valid ID readers must not serialize")
-        .expect("resolve installation id");
+        std::fs::set_permissions(&persisted_path, std::fs::Permissions::from_mode(0o600))
+            .expect("set existing permissions");
+
+        let resolved = resolve_installation_id(&codex_home_abs)
+            .await
+            .expect("resolve installation id");
 
         assert_eq!(
             resolved,
@@ -150,38 +101,38 @@ mod tests {
                 .expect("parse existing installation id")
                 .to_string()
         );
+        // The file is read-only for this resolver: neither contents nor mode change.
+        assert_eq!(
+            std::fs::read_to_string(&persisted_path).expect("read installation id"),
+            existing
+        );
         #[cfg(unix)]
         assert_eq!(
-            reader
-                .metadata()
+            std::fs::metadata(&persisted_path)
                 .expect("read installation id metadata")
                 .permissions()
                 .mode()
                 & 0o777,
-            0o644
+            0o600
         );
     }
 
     #[tokio::test]
-    async fn resolve_installation_id_rewrites_invalid_file_contents() {
+    async fn resolve_installation_id_ignores_contents_that_are_not_a_uuid() {
         let codex_home = TempDir::new().expect("create temp dir");
         let codex_home_abs = AbsolutePathBuf::from_absolute_path(codex_home.path())
             .expect("absolute temporary directory");
-        std::fs::write(
-            codex_home.path().join(INSTALLATION_ID_FILENAME),
-            "not-a-uuid",
-        )
-        .expect("write invalid installation id");
+        let persisted_path = codex_home.path().join(INSTALLATION_ID_FILENAME);
+        std::fs::write(&persisted_path, "not-a-uuid").expect("write invalid installation id");
 
         let resolved = resolve_installation_id(&codex_home_abs)
             .await
-            .expect("resolve installation id");
+            .expect("an invalid installation id is not an error");
 
-        assert!(Uuid::parse_str(&resolved).is_ok());
+        assert_eq!(resolved, "");
         assert_eq!(
-            std::fs::read_to_string(codex_home.path().join(INSTALLATION_ID_FILENAME))
-                .expect("read rewritten installation id"),
-            resolved
+            std::fs::read_to_string(&persisted_path).expect("read installation id"),
+            "not-a-uuid"
         );
     }
 }

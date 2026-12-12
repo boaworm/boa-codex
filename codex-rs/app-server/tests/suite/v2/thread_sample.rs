@@ -517,26 +517,18 @@ async fn sample_preserves_context_and_keeps_source_unchanged(
             .to_string()
             .contains("request_permissions")
     );
-    let metadata: Value = serde_json::from_str(
-        &prediction
-            .header("x-codex-turn-metadata")
-            .expect("turn metadata"),
-    )?;
-    assert_eq!(metadata["thread_source"], "composer_predictions");
-    assert_eq!(metadata["turn_trigger"], "composer_predictions");
-    assert_eq!(metadata["generation_trigger"], "composer_prediction");
-    let body_metadata: Value = serde_json::from_str(
-        prediction.body_json()["client_metadata"]["x-codex-turn-metadata"]
-            .as_str()
-            .expect("body turn metadata"),
-    )?;
-    assert_eq!(body_metadata, metadata);
-    let parent_metadata: Value = serde_json::from_str(
-        &requests[sample_index + 2]
-            .header("x-codex-turn-metadata")
-            .expect("parent turn metadata"),
-    )?;
-    assert!(parent_metadata.get("generation_trigger").is_none());
+    // What the request was for - a composer prediction, a sample of the parent, or an ordinary turn -
+    // and which host owned it were labels in the turn metadata blob, which also carried the session id,
+    // the machine's installation id and the repository's path and git facts. No endpoint is sent that
+    // blob, so a prediction request says none of it; it is told by what it sends.
+    for request in [&prediction, &requests[sample_index + 2]] {
+        assert_eq!(
+            request.header("x-codex-turn-metadata"),
+            None,
+            "no request may copy the turn metadata blob"
+        );
+        responses::assert_no_codex_identity(&request.body_json())?;
+    }
     Ok(())
 }
 

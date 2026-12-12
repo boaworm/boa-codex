@@ -25,7 +25,7 @@ Settings:
     - function/view_image: View a local image file from the filesystem when visual inspection is needed. Use this for images...; args=[path]; hash=1908de9c0be7118a
     - tool_search: # Tool discovery  Searches over deferred tool metadata with BM25 and exposes matching tools for t...; args=[limit, query]; hash=b573ed69c0b0e6c7
     - web_search; hash=f103e327c6870a46
--- request 1 (turn) --
+-- request 1 (request) --
 00:message/developer:
     You are Codex, a coding agent based on GPT-5. You and the user share one workspace, and your job is to c...rate with them until their goal is genuinely handled. [hash=2a3efec66e7f8963]
 
@@ -89,7 +89,7 @@ Settings: relative to window 1
   reasoning: {"context":"all_turns","effort":"low"}
   text: {"format":{"name":"codex_output_schema","schema":{"additionalProperties":false,"properties":{"outcome":{"enum":["allow","deny"],"type":"string"},"rationale":{"type":"string"},"risk_level":{"enum":["low","medium","high","critical"],"type":"string"},"user_authorization":{"enum":["unknown","low","medium","high"],"type":"string"}},"required":["outcome"],"type":"object"},"strict":false,"type":"json_schema"},"verbosity":"low"}
   tools: <removed>
--- request 2 (turn) --
+-- request 2 (request) --
 00:additional_tools/developer (1; hash=4489743381985ffe):
         - namespace/functions; hash=239b20ab3e6ee73c
           - custom/exec
@@ -189,7 +189,7 @@ Settings: relative to window 1
 
 ## Window 3 (after request 2: input diverged at item 00)
 Settings: same as window 1
--- request 3 (turn) --
+-- request 3 (request) --
 00:message/developer:
     You are Codex, a coding agent based on GPT-5. You and the user share one workspace, and your job is to c...rate with them until their goal is genuinely handled. [hash=2a3efec66e7f8963]
 

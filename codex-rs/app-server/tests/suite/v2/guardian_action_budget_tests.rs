@@ -18,14 +18,14 @@ async fn oversized_async_action_requires_sync_review_and_later_scores_recover() 
         .route(
             "/v1/responses",
             get(luna_websocket).post(
-                move |State(state): State<Arc<MockResponsesState>>, Json(request): Json<Value>| {
+                move |State(state): State<Arc<MockResponsesState>>,
+                      headers: HeaderMap,
+                      Json(request): Json<Value>| {
                     let gates = parent_gates.clone();
                     let oversized = action_message.clone();
                     async move {
-                        if request.pointer("/client_metadata/x-openai-subagent")
-                            == Some(&json!("guardian"))
-                        {
-                            return parent_response(State(state), Json(request))
+                        if is_review_request(&headers) {
+                            return parent_response(State(state), headers, Json(request))
                                 .await
                                 .into_response();
                         }

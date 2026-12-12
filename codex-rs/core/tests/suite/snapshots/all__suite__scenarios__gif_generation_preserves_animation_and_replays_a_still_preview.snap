@@ -15,7 +15,7 @@ Settings:
   stream: true
   text: {"verbosity":"low"}
   tool_choice: "auto"
--- request 1 (turn) --
+-- request 1 (request) --
 00:additional_tools/developer (3; hash=5025d809795da2d5):
         - namespace/functions; hash=f9cb418bcbd84e6d
           - function/exec_command
@@ -40,10 +40,10 @@ Settings:
     <ENVIRONMENT_CONTEXT>
 04:message/user:
     Generate a two-frame GIF of a pixel alternating red and blue.
--- request 2 (turn) --
+-- request 2 (request) --
 05:function_call/image_gen.imagegen:{"gif":{"frame_count":2,"frame_duration_ms":200},"prompt":"A pixel alternating between red and blue."}
 06:function_call_output:<input_image>
--- request 3 (turn) --
+-- request 3 (request) --
 07:message/assistant:
     Here is the two-frame GIF.
 08:message/user:

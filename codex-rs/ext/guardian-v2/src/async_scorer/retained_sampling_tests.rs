@@ -22,11 +22,11 @@ async fn retained_websocket_requests_preserve_model_output_and_ids() -> Result<(
         ws.uri().trim_start_matches("ws://")
     )))
     .await?;
-    let mut committed = sample_request("parent").input;
+    let mut committed = sample_request().input;
     let mut output = Vec::new();
     for _ in 0..2 {
         let (ready, score) = tokio::sync::oneshot::channel();
-        let mut request = sample_request("parent");
+        let mut request = sample_request();
         request.input = committed.clone();
         let input_tokens = request
             .input
@@ -137,7 +137,7 @@ async fn retention_overflow_or_incomplete_stream_keeps_early_score() -> Result<(
         config.metrics = Some(metrics.clone());
         let sampler = LunaSampler::new(config);
         let (ready, score) = tokio::sync::oneshot::channel();
-        let request = sample_request("parent");
+        let request = sample_request();
         let input_tokens = request
             .input
             .iter()

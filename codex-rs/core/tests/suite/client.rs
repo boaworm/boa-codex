@@ -273,38 +273,34 @@ fn response_message_item_id(request: &ResponsesRequest, role: &str, text: &str) 
         .unwrap_or_else(|| panic!("missing item ID for {role} message {text:?}"))
 }
 
-fn assert_codex_client_metadata(
+/// A recorded request body carries no Codex identity and no workspace facts.
+///
+/// `client_metadata` is not sent, so the installation id, the session, thread, turn and window ids
+/// and the `x-codex-turn-metadata` blob (sandbox state plus the repository's absolute path, its git
+/// remote URLs, the HEAD commit and a dirty flag) cannot reach the endpoint or a proxy in between.
+///
+/// `prompt_cache_key` is the single exception: the first-party service derives cache affinity from
+/// it, so it is the one body field allowed to repeat the session id, and it is excluded from the
+/// search below. A configured endpoint gets no `prompt_cache_key` at all, which
+/// `built_request_and_transport_options_carry_no_codex_identity` pins down.
+fn assert_no_codex_identity_in_request(
     request_body: &serde_json::Value,
-    installation_id: &str,
     session_id: &str,
     thread_id: &str,
 ) {
-    let client_metadata = &request_body["client_metadata"];
-    assert_eq!(
-        client_metadata["x-codex-installation-id"].as_str(),
-        Some(installation_id)
-    );
-    assert_eq!(client_metadata["session_id"].as_str(), Some(session_id));
-    assert_eq!(client_metadata["thread_id"].as_str(), Some(thread_id));
-    let turn_metadata_str = client_metadata["x-codex-turn-metadata"]
-        .as_str()
-        .expect("missing x-codex-turn-metadata client metadata");
-    let turn_metadata = serde_json::from_str::<serde_json::Value>(turn_metadata_str)
-        .expect("invalid x-codex-turn-metadata json");
-    assert_eq!(
-        turn_metadata["installation_id"].as_str(),
-        Some(installation_id)
-    );
-    assert_eq!(turn_metadata["session_id"].as_str(), Some(session_id));
-    assert_eq!(turn_metadata["thread_id"].as_str(), Some(thread_id));
-    assert_eq!(
-        client_metadata["turn_id"].as_str(),
-        turn_metadata["turn_id"].as_str()
-    );
-    assert_eq!(
-        client_metadata["x-codex-window-id"].as_str(),
-        turn_metadata["window_id"].as_str()
-    );
+    core_test_support::responses::assert_no_codex_identity(request_body)
+        .expect("recorded request carries no Codex identity");
+    let mut body = request_body.clone();
+    if let Some(object) = body.as_object_mut() {
+        object.remove("prompt_cache_key");
+    }
+    let body = body.to_string();
+    for identifier in [session_id, thread_id] {
+        assert!(
+            !body.contains(identifier),
+            "the request body must not carry the identifier {identifier}"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -336,21 +332,24 @@ async fn openai_stateless_responses_requests_preserve_item_turn_metadata_across_
     assert_eq!(requests.len(), 2);
     let first = requests[0].body_json();
     let second = requests[1].body_json();
-    let first_turn_id = first["client_metadata"]["turn_id"]
-        .as_str()
-        .expect("first request should include turn id");
-    let second_turn_id = second["client_metadata"]["turn_id"]
-        .as_str()
-        .expect("second request should include turn id");
-    assert_ne!(first_turn_id, second_turn_id);
-
+    // The body carries no turn id; the per-item passthrough is the only turn marker a recorded
+    // request still has, and the newest item of the second request belongs to the second turn.
+    let turn_id_of = |item: &serde_json::Value| {
+        item["internal_chat_message_metadata_passthrough"]["turn_id"]
+            .as_str()
+            .map(str::to_owned)
+    };
     let first_input = first["input"].as_array().expect("first input");
     let second_input = second["input"].as_array().expect("second input");
+    let first_turn_id = turn_id_of(&first_input[1]).expect("first request should have a turn id");
+    let second_turn_id = turn_id_of(second_input.last().expect("second request input"))
+        .expect("second request should have a turn id");
+    assert_ne!(first_turn_id, second_turn_id);
     assert_eq!(&second_input[..first_input.len()], first_input.as_slice());
     for item in &first_input[1..] {
         assert_eq!(
             item["internal_chat_message_metadata_passthrough"]["turn_id"].as_str(),
-            Some(first_turn_id)
+            Some(first_turn_id.as_str())
         );
     }
     for role in ["user", "developer"] {
@@ -374,9 +373,9 @@ async fn openai_stateless_responses_requests_preserve_item_turn_metadata_across_
             })
             .and_then(|item| item["internal_chat_message_metadata_passthrough"]["turn_id"].as_str())
     };
-    assert_eq!(item_turn_id("turn one"), Some(first_turn_id));
-    assert_eq!(item_turn_id("first answer"), Some(first_turn_id));
-    assert_eq!(item_turn_id("turn two"), Some(second_turn_id));
+    assert_eq!(item_turn_id("turn one"), Some(first_turn_id.as_str()));
+    assert_eq!(item_turn_id("first answer"), Some(first_turn_id.as_str()));
+    assert_eq!(item_turn_id("turn two"), Some(second_turn_id.as_str()));
 
     let item_create_time = |text: &str| {
         second_input
@@ -1498,9 +1497,13 @@ async fn includes_session_id_thread_id_and_model_headers_in_request(
         .expect("authorization header");
     let request_originator = request.header("originator").expect("originator header");
     let request_body = request.body_json();
-    let installation_id =
-        std::fs::read_to_string(test.codex_home_path().join(INSTALLATION_ID_FILENAME))
-            .expect("read installation id");
+    assert!(
+        !test
+            .codex_home_path()
+            .join(INSTALLATION_ID_FILENAME)
+            .exists(),
+        "the host must not create an installation id"
+    );
     let session_id_string = expected_session_id.to_string();
     let thread_id_string = expected_thread_id.to_string();
 
@@ -1516,9 +1519,8 @@ async fn includes_session_id_thread_id_and_model_headers_in_request(
         request_body["prompt_cache_key"].as_str(),
         Some(session_id_string.as_str())
     );
-    assert_codex_client_metadata(
+    assert_no_codex_identity_in_request(
         &request_body,
-        installation_id.as_str(),
         session_id_string.as_str(),
         thread_id_string.as_str(),
     );
@@ -1880,9 +1882,13 @@ async fn chatgpt_auth_sends_correct_request() {
 
     let request_session_id = request.header("session-id").expect("session-id header");
     let request_thread_id = request.header("thread-id").expect("thread-id header");
-    let installation_id =
-        std::fs::read_to_string(test.codex_home_path().join(INSTALLATION_ID_FILENAME))
-            .expect("read installation id");
+    assert!(
+        !test
+            .codex_home_path()
+            .join(INSTALLATION_ID_FILENAME)
+            .exists(),
+        "the host must not create an installation id"
+    );
     let session_id_string = expected_session_id.to_string();
     let thread_id_string = expected_thread_id.to_string();
     assert_eq!(request_session_id, session_id_string.as_str());
@@ -1891,13 +1897,12 @@ async fn chatgpt_auth_sends_correct_request() {
     assert_eq!(request_originator, originator().value);
     assert_eq!(request_authorization, "Bearer Access Token");
     assert_eq!(request_chatgpt_account_id, "account_id");
-    assert_codex_client_metadata(
+    assert!(request_body["stream"].as_bool().unwrap());
+    assert_no_codex_identity_in_request(
         &request_body,
-        installation_id.as_str(),
         session_id_string.as_str(),
         thread_id_string.as_str(),
     );
-    assert!(request_body["stream"].as_bool().unwrap());
     assert_eq!(
         request_body["include"][0].as_str().unwrap(),
         "reasoning.encrypted_content"

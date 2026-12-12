@@ -291,14 +291,16 @@ async fn mxc_config_routes_command_and_patch_to_the_windows_executor() -> Result
         patch_output.contains("Failed to write file"),
         "expected apply_patch failure, got: {patch_output:?}"
     );
-    let metadata: serde_json::Value = serde_json::from_str(
-        &exec_response
+    // The sandbox state used to travel to the endpoint in the `x-codex-turn-metadata` header. The
+    // model is told about the sandbox in its instructions instead, and no request carries the fact.
+    assert_eq!(
+        exec_response
             .function_call
             .single_request()
-            .header("x-codex-turn-metadata")
-            .expect("turn metadata header"),
-    )?;
-    assert_eq!(metadata["sandbox"], "windows_mxc");
+            .header("x-codex-turn-metadata"),
+        None,
+        "no request may copy the turn metadata blob to the endpoint"
+    );
 
     Ok(())
 }

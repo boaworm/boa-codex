@@ -1089,20 +1089,21 @@ async fn background_network_approval_uses_current_review_settings_and_original_e
     }
     let parent_requests = requests
         .iter()
-        .filter(|request| request.body_json()["client_metadata"]["x-openai-subagent"] != "guardian")
+        .filter(|request| request.header("x-openai-subagent").as_deref() != Some("guardian"))
         .collect::<Vec<_>>();
     assert_eq!(parent_requests[0].body_json()["model"], "guardian-parent-a");
     let final_parent = parent_requests
         .last()
         .context("parent completion request")?;
     assert_eq!(final_parent.body_json()["model"], "guardian-parent-b");
-    let metadata: Value = serde_json::from_str(
-        final_parent.body_json()["client_metadata"]["x-codex-turn-metadata"]
-            .as_str()
-            .context("Responses turn metadata")?,
-    )?;
-    // Strict review does not change this field's policy-routing meaning.
-    assert_eq!(metadata["auto_review_enabled"], false);
+    // Whether automatic review is switched on is a setting of this host. It used to be copied to the
+    // endpoint in the turn metadata blob and is not sent, so a strict-review test cannot assert it on
+    // the wire.
+    assert_eq!(
+        final_parent.header("x-codex-turn-metadata"),
+        None,
+        "no request may copy the turn metadata blob"
+    );
     let pwd_output = reviews[2]
         .function_call_output_text("guardian-pwd")
         .context("Guardian pwd output")?;
@@ -1896,11 +1897,11 @@ async fn unattributed_network_request_uses_active_turn_environment_fallback(
         .await;
         let proxy_request = tokio::spawn(raw_http_proxy_request(proxy_addr, NETWORK_TEST_HOST));
         wait_for_response_request(&retrying).await;
-        let request = retrying.single_request().body_json();
-        let thread_id = request["client_metadata"]["thread_id"]
-            .as_str()
+        let thread_id = retrying
+            .single_request()
+            .thread_id_header()
             .context("Guardian thread id")?;
-        let thread_id = codex_protocol::ThreadId::from_string(thread_id)?;
+        let thread_id = codex_protocol::ThreadId::from_string(thread_id.as_str())?;
         // Internal reviewers are hidden from get_thread. Their persisted terminal event
         // confirms the reviewer's own retries finished before testing Guardian's retry wait.
         tokio::time::timeout(Duration::from_secs(5), async {

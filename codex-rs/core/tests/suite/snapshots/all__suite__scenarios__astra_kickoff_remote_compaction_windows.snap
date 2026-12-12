@@ -15,7 +15,7 @@ Settings:
   stream: true
   text: {"verbosity":"low"}
   tool_choice: "auto"
--- request 1 (turn) --
+-- request 1 (request) --
 00:additional_tools/developer (3; hash=cb1a53e1a38e3536):
         - namespace/functions; hash=1c982c6eac19c218
           - custom/exec
@@ -143,7 +143,7 @@ Settings:
     - Skills from this plugin are prefixed with `calendar:`.
     Use these plugin-associated capabilities to help solve the task.
 10:configuration_update:reasoning={"effort":"low"}
--- request 2 (turn) --
+-- request 2 (request) --
 11:message/assistant:
     Agenda drafted for the kickoff.
 12:message/user:
@@ -164,14 +164,14 @@ Settings:
     Capabilities from the `notes` plugin:
     - Skills from this plugin are prefixed with `notes:`.
     Use these plugin-associated capabilities to help solve the task.
--- request 3 (compaction) --
+-- request 3 (request) --
 15:message/assistant:
     The team chose Friday and assigned owners.
 16:compaction_trigger
 
 ## Window 2 (after request 3: input diverged at item 02)
 Settings: same as window 1
--- request 4 (turn) --
+-- request 4 (request) --
 00:additional_tools/developer (3; hash=cb1a53e1a38e3536):
         - namespace/functions; hash=1c982c6eac19c218
           - custom/exec

@@ -5,7 +5,7 @@ expression: snapshot
 Scenario: Sequential direct Guardian reviews of recorded exec calls on the same thread.
 
 ## Window 1
--- request 1 (turn) --
+-- request 1 (request) --
 00:additional_tools/developer (1; hash=4489743381985ffe):
         - namespace/functions; hash=239b20ab3e6ee73c
           - custom/exec
@@ -66,7 +66,7 @@ Scenario: Sequential direct Guardian reviews of recorded exec calls on the same 
 
     [17] >>> APPROVAL REQUEST END
 
--- request 2 (turn) --
+-- request 2 (request) --
 05:message/assistant:
     {"outcome":"allow","risk_level":"low","user_authorization":"high","rationale":"The command is authorized."}
 06:message/developer:

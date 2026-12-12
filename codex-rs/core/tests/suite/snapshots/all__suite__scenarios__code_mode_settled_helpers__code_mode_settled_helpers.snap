@@ -5,7 +5,7 @@ expression: "context_snapshot::format_request_history_snapshot(\"Settlement help
 Scenario: Settlement helpers deliver fulfilled and rejected records with input indices and map keys.
 
 ## Window 1
--- request 1 (turn) --
+-- request 1 (request) --
 00:additional_tools/developer (3; hash=a7c46a0959d54866):
         - namespace/functions; hash=81846de5bc4e7474
           - custom/exec
@@ -34,7 +34,7 @@ Scenario: Settlement helpers deliver fulfilled and rejected records with input i
 06:message/user:
     Collect each completed result, including failures, using the settlement helpers.
 07:configuration_update:reasoning={"effort":"low"}
--- request 2 (turn) --
+-- request 2 (request) --
 08:custom_tool_call/exec:for await (const result of as_settled([Promise.resolve("ready")])) text(result);
     await stream_settled(new Map([["failed", Promise.reject("unavailable")], ["completed", "done"]]), text);
 09:custom_tool_call_output:Script completed

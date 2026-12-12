@@ -36,6 +36,30 @@ use tokio::sync::oneshot;
 
 const ALLOW: &str = r#"{"outcome":"allow","rationale":"completed seed assessment"}"#;
 
+/// The threads the app server knows as Guardian reviews.
+///
+/// A review request names neither its thread nor its turn, so a reviewer is found where it is
+/// registered rather than on the request it sends.
+async fn reviewer_thread_ids(app: &mut TestAppServer) -> Result<Vec<String>> {
+    let mut ids = Vec::new();
+    for kind in [ThreadSourceKind::SubAgentOther, ThreadSourceKind::SubAgent] {
+        let params = serde_json::from_value(json!({"sourceKinds": [kind], "limit": 50}))?;
+        let listed: ThreadListResponse = app
+            .request(|request_id| ClientRequest::ThreadList { request_id, params })
+            .await?;
+        ids.extend(
+            listed
+                .data
+                .iter()
+                .filter(|thread| thread.name.as_deref() == Some("Guardian review"))
+                .map(|thread| thread.id.clone()),
+        );
+    }
+    ids.sort();
+    ids.dedup();
+    Ok(ids)
+}
+
 pub(super) fn sync_config(responses_url: &str) -> MockResponsesConfig {
     MockResponsesConfig::new(responses_url)
         .with_provider_config("supports_websockets = false")
@@ -248,31 +272,13 @@ async fn managed_reviewer_refreshes_global_instructions_before_reuse() -> Result
         assert_eq!(requests.len(), (index + 1) * 3);
         let review: Value = serde_json::from_slice(&requests[index * 3 + 1])?;
         assert!(review["input"].to_string().contains(instructions));
-        let turn_metadata: Value = serde_json::from_str(
-            review["client_metadata"]["x-codex-turn-metadata"]
-                .as_str()
-                .expect("turn metadata"),
-        )?;
-        assert_eq!(turn_metadata["guardian_recorded_items"], true);
-        if let Some((thread_id, item)) = &previous_recorded
-            && review["client_metadata"]["thread_id"] == thread_id.as_str()
-        {
-            let replayed = review["input"]
-                .as_array()
-                .expect("review input")
-                .iter()
-                .find(|replayed| replayed["content"] == item["content"])
-                .expect("previous Guardian reply is replayed");
-            // boa-codex: no provider is first-party here (the name "OpenAI" is reserved), and
-            // requests to any other provider drop this metadata (`core/src/client.rs`,
-            // `clear_internal_chat_message_metadata_passthrough`), so the replay carries none.
-            assert_eq!(
-                replayed["internal_chat_message_metadata_passthrough"],
-                Value::Null,
-            );
-        }
-        // Private reviewer events arrive on the parent's subscription with the
-        // reviewer's identity and the metadata that its next request replays.
+        // Which reviewer sent this request, which turn it reviewed, and whether that reviewer records
+        // items are not on it: this suite talks to a provider that is not the first-party service, so
+        // the request carries no session identity, and the blob that used to copy the ids along with
+        // those labels is not sent at all.
+        responses::assert_no_codex_identity(&review)?;
+        // Private reviewer events arrive on the parent's subscription with the reviewer's identity,
+        // which is the only way this test can tell one reviewer from another.
         let (recorded, item) = loop {
             let recorded: RawResponseItemCompletedNotification =
                 app.read_notification("rawResponseItem/completed").await?;
@@ -284,17 +290,26 @@ async fn managed_reviewer_refreshes_global_instructions_before_reuse() -> Result
                 break (recorded, item);
             }
         };
-        assert_eq!(
-            json!([recorded.thread_id, recorded.turn_id]),
-            json!([turn_metadata["thread_id"], turn_metadata["turn_id"]]),
-        );
-        previous_recorded = Some((recorded.thread_id, item));
-        reviewer_ids.push(
-            review["client_metadata"]["thread_id"]
-                .as_str()
-                .expect("reviewer ID")
-                .to_owned(),
-        );
+        assert_ne!(recorded.thread_id, parent.id);
+        if let Some((previous_thread_id, previous_item)) = &previous_recorded
+            && recorded.thread_id == *previous_thread_id
+        {
+            let replayed = review["input"]
+                .as_array()
+                .expect("review input")
+                .iter()
+                .find(|replayed| replayed["content"] == previous_item["content"])
+                .expect("previous Guardian reply is replayed");
+            // boa-codex: no provider is first-party here (the name "OpenAI" is reserved), and
+            // requests to any other provider drop this metadata (`core/src/client.rs`,
+            // `clear_internal_chat_message_metadata_passthrough`), so the replay carries none.
+            assert_eq!(
+                replayed["internal_chat_message_metadata_passthrough"],
+                Value::Null,
+            );
+        }
+        previous_recorded = Some((recorded.thread_id.clone(), item));
+        reviewer_ids.push(recorded.thread_id);
     }
     assert_eq!(reviewer_ids[0], reviewer_ids[1]);
     assert_ne!(reviewer_ids[1], reviewer_ids[2]);
@@ -387,10 +402,15 @@ async fn managed_reviewers_reuse_fork_and_resume_after_parent_shutdown(
             .contains(&format!("mcp__{TEST_SERVER_NAME}")),
         "reviewers must not inherit the parent's configured MCP tools"
     );
-    let reviewer_id = seed["client_metadata"]["thread_id"]
-        .as_str()
-        .expect("reviewer ID")
-        .to_owned();
+    // A review request names neither its own thread nor its parent, so the reviewer is taken from the
+    // threads the app server registers as Guardian reviews.
+    let mut reviewers = reviewer_thread_ids(&mut app).await?;
+    assert_eq!(
+        reviewers.len(),
+        1,
+        "the seed review runs in one reviewer thread"
+    );
+    let reviewer_id = reviewers.remove(0);
     let id = app
         .send_thread_resume_request(ThreadResumeParams {
             thread_id: reviewer_id.clone(),
@@ -433,23 +453,28 @@ async fn managed_reviewers_reuse_fork_and_resume_after_parent_shutdown(
     let requests = server.requests().await;
     let first: Value = serde_json::from_slice(&requests[3])?;
     let second: Value = serde_json::from_slice(&requests[4])?;
-    let concurrent_ids = [
-        &first["client_metadata"]["thread_id"],
-        &second["client_metadata"]["thread_id"],
-    ];
-    assert_ne!(concurrent_ids[0], concurrent_ids[1]);
-    assert!(concurrent_ids.contains(&&seed["client_metadata"]["thread_id"]));
+    // Reuse and the independent fork come from where the reviewers are registered, not from the
+    // requests: the seed reviewer is still there for the next approval and a second reviewer thread
+    // exists for the concurrent one.
+    let reviewers = reviewer_thread_ids(&mut app).await?;
+    assert_eq!(
+        reviewers.len(),
+        2,
+        "the seed reviewer is reused and a second reviewer is forked"
+    );
+    assert!(
+        reviewers.contains(&reviewer_id),
+        "the seed reviewer survives its first review"
+    );
     for review in [&seed, &first, &second] {
-        assert_eq!(
-            review["prompt_cache_key"],
-            format!("guardian:{}", parent.id)
+        // Neither review names its reviewer, its turn or the thread it reviews, and the reviewer's
+        // session-derived cache key stays home: this provider is not the first-party service. The
+        // `subagent_kind` label travelled inside the turn metadata blob, which is not sent at all.
+        responses::assert_no_codex_identity(review)?;
+        assert!(
+            review.get("prompt_cache_key").is_none(),
+            "a configured endpoint is sent no session-derived cache key"
         );
-        let metadata: Value = serde_json::from_str(
-            review["client_metadata"]["x-codex-turn-metadata"]
-                .as_str()
-                .expect("turn metadata"),
-        )?;
-        assert_eq!(metadata["subagent_kind"], "guardian");
         assert!(
             review["input"]
                 .to_string()
@@ -495,25 +520,21 @@ async fn managed_reviewers_reuse_fork_and_resume_after_parent_shutdown(
     }
     assert_eq!(interrupted_reviewers.len(), expected_interruptions);
     if matches!(ending, ReviewEnding::Interrupt) && recorded_items {
-        let mut expected = std::collections::BTreeSet::new();
-        for review in [&first, &second] {
-            let metadata: Value = serde_json::from_str(
-                review["client_metadata"]["x-codex-turn-metadata"]
-                    .as_str()
-                    .expect("turn metadata"),
-            )?;
-            expected.insert((
-                metadata["thread_id"]
-                    .as_str()
-                    .expect("reviewer thread ID")
-                    .to_owned(),
-                metadata["turn_id"]
-                    .as_str()
-                    .expect("reviewer turn ID")
-                    .to_owned(),
-            ));
-        }
-        assert_eq!(interrupted_reviewers, expected);
+        // Nothing on a review names the thread and turn it belongs to, so the interrupted set is
+        // checked against the reviewers the app server registered: the seed reviewer and the forked
+        // one were interrupted, and the parent was not.
+        let interrupted_threads: std::collections::BTreeSet<String> = interrupted_reviewers
+            .iter()
+            .map(|(thread_id, _)| thread_id.clone())
+            .collect();
+        assert_eq!(
+            interrupted_threads,
+            reviewers
+                .iter()
+                .cloned()
+                .collect::<std::collections::BTreeSet<String>>()
+        );
+        assert!(!interrupted_threads.contains(&parent.id));
     }
     let completed = parent_completed.expect("parent completes independently of its reviewers");
     let expected_status = match ending {
@@ -692,14 +713,13 @@ async fn inline_review_delegate_runs_strict_guardian_assessment() -> Result<()> 
         .function_call_output_text("inline-tool")
         .expect("MCP tool output");
     assert!(output.contains(r#""echoed":"inline-tool""#), "{output}");
-    assert_eq!(
-        requests
-            .requests()
-            .iter()
-            .map(|request| request.body_json()["client_metadata"]["x-openai-subagent"].clone())
-            .collect::<Vec<_>>(),
-        vec![json!("review"), json!("guardian"), json!("review")]
-    );
+    // The marker that used to label the delegate's own requests `review` and the assessment `guardian`
+    // is first-party affinity, so this configured endpoint is sent neither it nor any other request
+    // metadata: the assessment is known to have run by the verdict the delegate acted on.
+    assert_eq!(requests.requests().len(), 3);
+    for request in requests.requests() {
+        responses::assert_no_codex_identity(&request.body_json())?;
+    }
     app.shutdown_gracefully().await?;
     mcp_server.abort();
     Ok(())
@@ -794,9 +814,12 @@ async fn guardian_review_assesses_allowlisted_calls_and_reuses_private_history_p
         anyhow::bail!("expected three Guardian requests, got {}", requests.len());
     };
     for request in [a, b, c] {
-        assert_eq!(
-            request.body_json()["client_metadata"]["x-openai-subagent"],
-            "guardian",
+        // A review request no longer says that it is a review or which thread it reviews. What it must
+        // carry is the call under review, which is also how the checks below tell the three apart.
+        responses::assert_no_codex_identity(&request.body_json())?;
+        assert!(
+            serde_json::to_string(&request.input())?.contains("git ls-files"),
+            "a review request carries the call it assesses",
         );
     }
     for (call_id, request) in [("a", a), ("c", c)] {

@@ -1632,19 +1632,11 @@ async fn thread_fork_creates_reference_backed_paginated_thread() -> Result<()> {
         .find(|request| request.url.path().ends_with("/responses"))
         .expect("forked turn response request");
     let request_body = response_request.body_json::<Value>()?;
-    let turn_metadata: Value = serde_json::from_str(
-        request_body["client_metadata"]["x-codex-turn-metadata"]
-            .as_str()
-            .expect("forked turn metadata"),
-    )?;
-    assert_eq!(
-        turn_metadata["forked_from_thread_id"].as_str(),
-        Some(conversation_id.as_str())
-    );
-    assert_eq!(
-        turn_metadata["forked_from_ordinal_exclusive"].as_u64(),
-        Some(history_base.end_ordinal_exclusive)
-    );
+    // Which thread this one was forked from, and where the copied history ends, are host-side facts.
+    // They travelled in the copy of the turn metadata that also named the session, the machine and the
+    // repository, and no endpoint is sent that copy - so the fork is told by the history it sends,
+    // below, and not by anything that identifies its parent.
+    responses::assert_no_codex_identity(&request_body)?;
     let model_input = request_body["input"]
         .as_array()
         .expect("response input array");
@@ -2001,11 +1993,20 @@ async fn thread_fork_freezes_active_paginated_turn_as_interrupted(
         .await?;
     let forked_thread_id = forked_thread.id.clone();
     let forked_path = forked_thread.path.expect("forked rollout path");
-    let history_base = read_session_meta_line(forked_path.as_path())
-        .await?
-        .meta
-        .history_base
-        .expect("fork history base");
+    let forked_meta = read_session_meta_line(forked_path.as_path()).await?;
+    // Which thread a fork came from, and where the copied history ends, are host-side facts. They used
+    // to travel in the copy of the turn metadata that also named the session, the machine and the
+    // repository, and no endpoint is sent that copy any more. The fork's own session metadata is where
+    // the lineage is recorded, and that is where this test reads it.
+    assert_eq!(
+        forked_meta.meta.forked_from_id,
+        Some(ThreadId::from_string(&source_thread_id)?)
+    );
+    let history_base = forked_meta.meta.history_base.expect("fork history base");
+    assert_eq!(
+        forked_meta.meta.forked_from_ordinal_exclusive,
+        Some(history_base.end_ordinal_exclusive)
+    );
     let child_rollout = std::fs::read_to_string(forked_path.as_path())?
         .lines()
         .map(codex_rollout::parse_rollout_line)
@@ -2263,19 +2264,10 @@ async fn thread_fork_freezes_active_paginated_turn_as_interrupted(
         .find(|request| request.url.path().ends_with("/responses"))
         .expect("cold-resumed model request")
         .body_json::<Value>()?;
-    let turn_metadata: Value = serde_json::from_str(
-        request_body["client_metadata"]["x-codex-turn-metadata"]
-            .as_str()
-            .expect("cold-resumed turn metadata"),
-    )?;
-    assert_eq!(
-        turn_metadata["forked_from_thread_id"].as_str(),
-        Some(source_thread_id.as_str())
-    );
-    assert_eq!(
-        turn_metadata["forked_from_ordinal_exclusive"].as_u64(),
-        Some(history_base.end_ordinal_exclusive)
-    );
+    // A cold resume of a fork says nothing about the thread it was forked from, for the same reason:
+    // lineage is a host-side fact, and the copy of the turn metadata that named it is not sent. The
+    // lineage itself is asserted above, from the fork's own session metadata.
+    responses::assert_no_codex_identity(&request_body)?;
     let model_input = request_body["input"].as_array().expect("model input");
     assert!(model_input.iter().any(|item| {
         item["role"] == expected_marker_role
@@ -2844,10 +2836,15 @@ async fn inheriting_fork_preserves_parent_config(history_mode: ThreadHistoryMode
         }))
     };
     assert_eq!(comparable(1), comparable(2));
-    assert_eq!(
-        requests[1].body_json()["prompt_cache_key"],
-        requests[2].body_json()["prompt_cache_key"]
-    );
+    // The two requests ask for the same work, which `comparable` already settled from the body. Their
+    // cache-affinity key is the session id, and this provider is not the first-party service that
+    // reads it, so neither request carries one - the fork inherits no key either.
+    for request in [&requests[1], &requests[2]] {
+        assert!(
+            request.body_json().get("prompt_cache_key").is_none(),
+            "a configured endpoint is sent no session-derived cache key"
+        );
+    }
     assert!(
         requests[1].body_json()["tools"]
             .to_string()

@@ -33,7 +33,6 @@ use codex_protocol::protocol::SessionSource;
 use thiserror::Error;
 use tokio::sync::Mutex;
 use tokio::sync::oneshot;
-use uuid::Uuid;
 
 pub(super) const INPUT_TOKEN_MARGIN: usize = 256;
 pub(crate) const MODEL: &str = "gpt-5.6-luna";
@@ -88,14 +87,8 @@ pub struct LunaSamplingRequest {
     pub parent_compaction: Option<ResponseItem>,
     /// Reasoning budget explicitly selected for this request.
     pub reasoning_effort: ReasoningEffort,
-    /// Owning turn that initiated this classification, not the classifier turn.
-    pub parent_turn_id: String,
-    /// Trusted causal root of the owning turn, absent when unknown or ambiguous.
-    pub root_turn_id: Option<String>,
     /// Sampling expiry remains active until its response finishes draining.
     pub(super) pending_score: Option<PendingScore>,
-    /// Responses turn ID for this classifier execution.
-    pub(super) turn_id: Uuid,
 }
 
 /// Admitted retained input and Luna settings consumed together at execution.
@@ -271,7 +264,14 @@ impl LunaSampler {
             stream_options: None,
             include: Vec::new(),
             service_tier: None,
-            prompt_cache_key: Some(format!("guardian-v2:{}", self.config.thread_id)),
+            // A cache key is the owning thread's id, so send it only to the service that reads it
+            // for cache affinity. A configured endpoint gets no session identity in the body.
+            prompt_cache_key: self
+                .config
+                .provider
+                .info()
+                .is_first_party_endpoint()
+                .then(|| format!("guardian-v2:{}", self.config.thread_id)),
             prompt_cache_options: None,
             text: None,
             client_metadata: None,
@@ -281,10 +281,7 @@ impl LunaSampler {
             config: Arc::clone(&self.config),
             connections: Arc::clone(&self.connections),
             request: api_request,
-            turn_id: request.turn_id.to_string(),
             parent_response_id: request.parent_response_id.clone(),
-            parent_turn_id: request.parent_turn_id.clone(),
-            root_turn_id: request.root_turn_id.clone(),
         }
     }
 

@@ -7,17 +7,23 @@ use crate::responses_metadata::CodexResponsesMetadata;
 use crate::responses_metadata::CodexResponsesRequestKind;
 use crate::responses_metadata::CompactionTurnMetadata;
 use crate::responses_metadata::FORKED_FROM_ORDINAL_EXCLUSIVE_KEY;
+use crate::responses_metadata::FORKED_FROM_THREAD_ID_KEY;
 use crate::responses_metadata::INSTALLATION_ID_KEY;
 use crate::responses_metadata::LEGACY_CODE_MODE_TOOL_NAMES_KEY;
 use crate::responses_metadata::NODE_REPL_AUTO_REVIEW_REQUIRED_KEY;
 use crate::responses_metadata::NODE_REPL_DISABLED_KEY;
+use crate::responses_metadata::PARENT_THREAD_ID_KEY;
 use crate::responses_metadata::PARENT_TURN_ID_KEY;
 use crate::responses_metadata::ROOT_TURN_ID_KEY;
 use crate::responses_metadata::SANDBOX_MODE_KEY;
+use crate::responses_metadata::SESSION_ID_KEY;
+use crate::responses_metadata::THREAD_ID_KEY;
 use crate::responses_metadata::TOOL_NAMESPACES_INFO_KEY;
+use crate::responses_metadata::TURN_ID_KEY;
 use crate::responses_metadata::TURN_TRIGGER_KEY;
 use crate::responses_metadata::WINDOW_ID_KEY;
 use crate::responses_metadata::WINDOW_NUMBER_KEY;
+use crate::responses_metadata::WORKSPACES_KEY;
 use crate::responses_metadata::validate_extra_metadata;
 use crate::session::step_context::StepContext;
 use crate::session::tests::make_session_and_context;
@@ -71,10 +77,17 @@ fn test_turn_responses_metadata(
     )
 }
 
+/// The ASCII JSON form of a snapshot, which is what a native extension forwards as its
+/// `x-codex-turn-metadata` header value. Model requests get no projection of the snapshot at all.
+fn ascii_json(metadata: &CodexResponsesMetadata) -> String {
+    let payload = metadata
+        .turn_metadata_value()
+        .expect("turn metadata payload");
+    codex_utils_string::to_ascii_json_string(&payload).expect("ascii json")
+}
+
 fn test_turn_responses_metadata_json(state: &TurnMetadataState, window_id: &str) -> String {
-    test_turn_responses_metadata(state, window_id)
-        .turn_metadata_json()
-        .expect("turn metadata json")
+    ascii_json(&test_turn_responses_metadata(state, window_id))
 }
 
 fn test_compaction_responses_metadata_json(
@@ -82,21 +95,15 @@ fn test_compaction_responses_metadata_json(
     window_id: &str,
     compaction: CompactionTurnMetadata,
 ) -> String {
-    state
-        .to_responses_metadata(
-            "installation-a".to_string(),
-            window_id.to_string(),
-            CodexResponsesRequestKind::Compaction(compaction),
-        )
-        .turn_metadata_json()
-        .expect("turn metadata json")
+    ascii_json(&state.to_responses_metadata(
+        "installation-a".to_string(),
+        window_id.to_string(),
+        CodexResponsesRequestKind::Compaction(compaction),
+    ))
 }
 
 fn test_turn_metadata_header(state: &TurnMetadataState) -> String {
-    state
-        .responses_metadata_template()
-        .turn_metadata_json()
-        .expect("header")
+    ascii_json(&state.responses_metadata_template())
 }
 
 async fn create_clean_git_repo(repo_name: &str) -> (TempDir, AbsolutePathBuf) {
@@ -168,7 +175,7 @@ async fn detached_memory_responses_metadata_starts_an_independent_root_turn() {
         Some("none"),
     )
     .await;
-    let header = metadata.turn_metadata_json().expect("header");
+    let header = ascii_json(&metadata);
     assert!(header.is_ascii());
     assert!(!header.contains("東京"));
     let parsed: Value = serde_json::from_str(&header).expect("valid json");
@@ -184,15 +191,6 @@ async fn detached_memory_responses_metadata_starts_an_independent_root_turn() {
     let turn_id = parsed["turn_id"].as_str().expect("memory turn ID");
     uuid::Uuid::parse_str(turn_id).expect("memory turn ID is a UUID");
     assert_eq!(parsed[ROOT_TURN_ID_KEY], parsed["turn_id"]);
-    let client_metadata = metadata.client_metadata(/*include_internal*/ true);
-    assert_eq!(
-        client_metadata.get("turn_id").map(String::as_str),
-        Some(turn_id)
-    );
-    assert_eq!(
-        client_metadata.get(ROOT_TURN_ID_KEY).map(String::as_str),
-        Some(turn_id)
-    );
     assert!(parsed.get(WINDOW_ID_KEY).is_none());
 
     let expected_repo_path = repo_path.to_string_lossy().into_owned();
@@ -224,7 +222,7 @@ async fn detached_memory_responses_metadata_omits_empty_workspace_metadata() {
         crate::config::test_config().await.model_provider,
     );
 
-    let header = detached_memory_responses_metadata(
+    let memory_metadata = detached_memory_responses_metadata(
         &thread_manager,
         String::new(),
         String::new(),
@@ -235,9 +233,8 @@ async fn detached_memory_responses_metadata_omits_empty_workspace_metadata() {
         &PermissionProfile::read_only(),
         /*sandbox*/ None,
     )
-    .await
-    .turn_metadata_json()
-    .expect("detached memory should emit its request kind");
+    .await;
+    let header = ascii_json(&memory_metadata);
     let parsed: Value = serde_json::from_str(&header).expect("valid json");
     let turn_id = parsed["turn_id"].as_str().expect("memory turn ID");
     uuid::Uuid::parse_str(turn_id).expect("memory turn ID is a UUID");
@@ -539,10 +536,15 @@ fn turn_metadata_state_omits_fork_lineage_for_context_inheriting_subagent() {
     let mcp_metadata = state
         .current_meta_value_for_mcp_request(test_mcp_turn_metadata_context())
         .expect("MCP request metadata");
-    assert_eq!(
-        mcp_metadata["forked_from_thread_id"].as_str(),
-        Some("33333333-3333-4333-8333-333333333333")
+    // An MCP server runs third-party code, so the metadata it is offered keeps none of the lineage
+    // that names the thread this agent was forked or spawned from.
+    assert!(mcp_metadata.get("forked_from_thread_id").is_none());
+    assert!(
+        mcp_metadata
+            .get(FORKED_FROM_ORDINAL_EXCLUSIVE_KEY)
+            .is_none()
     );
+    assert!(mcp_metadata.get("parent_thread_id").is_none());
 }
 
 #[test]
@@ -760,18 +762,9 @@ async fn guardian_affinity_requires_the_captured_parent_and_stays_out_of_metadat
                 .and_then(|pin| pin.cookie_header(&uri)),
             expected.then(|| http::HeaderValue::from_static("__oailb=private-parent-pin"))
         );
-        assert!(
-            !metadata
-                .turn_metadata_json()
-                .unwrap()
-                .contains("private-parent-pin")
-        );
-        assert!(
-            !serde_json::to_string(&metadata.client_metadata(/*include_internal*/ true))
-                .unwrap()
-                .contains("private-parent-pin")
-        );
-        assert!(!format!("{:?}", metadata.compatibility_headers()).contains("private-parent-pin"));
+        // The pin is transport-only. The one projection that still exists, the tool snapshot,
+        // must not carry it either; there is no body or header projection of the snapshot any more.
+        assert!(!ascii_json(&metadata).contains("private-parent-pin"));
     }
 }
 
@@ -1143,27 +1136,6 @@ fn turn_metadata_state_merges_client_metadata_without_replacing_reserved_fields(
     assert_eq!(
         model_request_json[WINDOW_ID_KEY].as_str(),
         Some("thread-a:1")
-    );
-
-    let compatibility_headers =
-        test_turn_responses_metadata(&state, "thread-a:1").compatibility_headers();
-    let compatibility_metadata: Value = serde_json::from_str(
-        compatibility_headers
-            .get("x-codex-turn-metadata")
-            .expect("compatibility turn metadata header")
-            .to_str()
-            .expect("valid compatibility header"),
-    )
-    .expect("compatibility metadata json");
-    assert!(
-        compatibility_metadata
-            .get(LEGACY_CODE_MODE_TOOL_NAMES_KEY)
-            .is_none()
-    );
-    assert!(
-        compatibility_metadata
-            .get(TOOL_NAMESPACES_INFO_KEY)
-            .is_none()
     );
 
     let meta = state
@@ -1952,4 +1924,105 @@ async fn turn_metadata_state_git_enrichment_cancellation_is_retryable_and_errors
     .await
     .expect("failed git enrichment should complete");
     assert!(invalid_state.current_workspaces().is_empty());
+}
+
+/// What a tool is offered, per kind of tool.
+///
+/// An MCP server runs third-party code and an extension forwards its snapshot to its own endpoint,
+/// so both get the identifiers and the workspace list removed. A hook is a local command the user
+/// configured and its contract names the session and thread, so it keeps them.
+#[tokio::test]
+async fn tool_request_meta_keeps_identity_only_for_the_tools_that_need_it() {
+    let (_temp_dir, repo_path) = create_clean_git_repo("repo-request-meta").await;
+    let permission_profile = PermissionProfile::read_only();
+    let state = TurnMetadataState::new(
+        "session-a".to_string(),
+        "thread-a".to_string(),
+        /*forked_from_thread_id*/ None,
+        /*parent_thread_id*/ None,
+        &SessionSource::Exec,
+        /*thread_source*/ None,
+        "turn-a".to_string(),
+        repo_path.clone(),
+        &permission_profile,
+        WindowsSandboxLevel::Disabled,
+        /*enforce_managed_network*/ false,
+        /*auto_review_enabled*/ false,
+        &model_info_from_slug("gpt-5.4"),
+    );
+    state.set_parent_turn_id("parent-turn-a".to_string());
+    state.set_root_turn_id("root-turn-a".to_string());
+    state.spawn_git_enrichment_task(Arc::default());
+    let template = wait_for_git_enrichment(&state).await;
+    let workspace_key = repo_path.to_string_lossy().to_string();
+    let head = template["workspaces"][workspace_key.as_str()]["latest_git_commit_hash"]
+        .as_str()
+        .expect("the local snapshot keeps the enriched HEAD")
+        .to_owned();
+    assert_eq!(
+        template["session_id"].as_str(),
+        Some("session-a"),
+        "the snapshot itself still names the session"
+    );
+
+    let mcp_meta = state
+        .current_meta_value_for_mcp_request(test_mcp_turn_metadata_context())
+        .expect("MCP metadata should be present");
+    for identifier in [
+        INSTALLATION_ID_KEY,
+        SESSION_ID_KEY,
+        THREAD_ID_KEY,
+        TURN_ID_KEY,
+        WINDOW_ID_KEY,
+        WINDOW_NUMBER_KEY,
+        CONTEXT_WINDOW_ID_KEY,
+        PARENT_THREAD_ID_KEY,
+        PARENT_TURN_ID_KEY,
+        ROOT_TURN_ID_KEY,
+        FORKED_FROM_THREAD_ID_KEY,
+        WORKSPACES_KEY,
+    ] {
+        assert!(
+            mcp_meta.get(identifier).is_none(),
+            "MCP `_meta` must not carry {identifier}: {mcp_meta}"
+        );
+    }
+    let serialized_mcp = mcp_meta.to_string();
+    for secret in [
+        workspace_key.as_str(),
+        head.as_str(),
+        "session-a",
+        "thread-a",
+        "turn-a",
+        "parent-turn-a",
+        "root-turn-a",
+    ] {
+        assert!(
+            !serialized_mcp.contains(secret),
+            "MCP `_meta` must not contain {secret}: {serialized_mcp}"
+        );
+    }
+    assert_eq!(mcp_meta["model"], "gpt-5.4");
+    assert_eq!(
+        mcp_meta["codex_version"],
+        env!("CARGO_PKG_VERSION"),
+        "a tool is still told which Codex ran the call"
+    );
+
+    let hook_meta = state
+        .current_meta_value_for_hook_request(test_mcp_turn_metadata_context())
+        .expect("hook metadata should be present");
+    assert_eq!(hook_meta[SESSION_ID_KEY], "session-a");
+    assert_eq!(hook_meta[THREAD_ID_KEY], "thread-a");
+
+    let extension_meta = state
+        .current_meta_value_for_extension_request(test_mcp_turn_metadata_context())
+        .expect("extension metadata should be present");
+    assert!(extension_meta.get(WORKSPACES_KEY).is_none());
+    assert!(extension_meta.get(SESSION_ID_KEY).is_none());
+    assert!(extension_meta.get(TURN_ID_KEY).is_none());
+    assert!(
+        !extension_meta.to_string().contains(&head),
+        "an extension must not learn the HEAD commit"
+    );
 }

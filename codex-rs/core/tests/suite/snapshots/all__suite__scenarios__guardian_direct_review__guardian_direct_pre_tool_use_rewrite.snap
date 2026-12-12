@@ -5,7 +5,7 @@ expression: snapshot
 Scenario: Direct Guardian review applies the PreToolUse rewrite before checking approval policy.
 
 ## Window 1
--- request 1 (turn) --
+-- request 1 (request) --
 00:additional_tools/developer (1; hash=4489743381985ffe):
         - namespace/functions; hash=239b20ab3e6ee73c
           - custom/exec

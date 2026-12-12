@@ -306,8 +306,9 @@ async fn guardian_reviews_target_environment_and_reuses_prefix(tool: &str) -> Re
         }
     }
     assert_eq!(
-        reviews[0].body_json()["client_metadata"]["thread_id"],
-        reviews[1].body_json()["client_metadata"]["thread_id"]
+        reviews[0].thread_id_header(),
+        reviews[1].thread_id_header(),
+        "both reviews run in the same Guardian session"
     );
     assert!(
         reviews[1].input().starts_with(&reviews[0].input()),

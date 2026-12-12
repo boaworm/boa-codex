@@ -425,22 +425,23 @@ impl ConnectionPool {
         thread_id: &str,
         request_kind: RequestMode,
     ) -> Result<HeaderMap, LunaSamplerError> {
-        let mut headers = build_session_headers(
-            Some(self.config.session_id.clone()),
-            Some(thread_id.to_owned()),
-        );
-        if request_kind == RequestMode::GuardianClassifier {
+        // `RequestMode::GuardianClassifier` is the first-party Codex backend reached with its own
+        // credentials, and it is the only endpoint that reads session affinity. A configured
+        // endpoint gets no session or thread identifier and no `x-codex-*` identifier header; the
+        // `x-codex-window-id` compatibility header is gone from every request.
+        let sends_identity = request_kind == RequestMode::GuardianClassifier;
+        let mut headers = if sends_identity {
+            build_session_headers(
+                Some(self.config.session_id.clone()),
+                Some(thread_id.to_owned()),
+            )
+        } else {
+            HeaderMap::new()
+        };
+        if sends_identity {
             headers.insert("x-codex-guardian", HeaderValue::from_static("classifier"));
         }
         headers.insert("x-openai-subagent", HeaderValue::from_static("guardian"));
-        headers.insert(
-            "x-codex-window-id",
-            HeaderValue::from_str(&format!("{thread_id}:0")).map_err(|error| {
-                LunaSamplerError::Api(ApiError::Stream(format!(
-                    "invalid classifier window ID: {error}"
-                )))
-            })?,
-        );
         headers.insert(
             "x-openai-internal-codex-responses-lite",
             HeaderValue::from_static("true"),
@@ -448,8 +449,10 @@ impl ConnectionPool {
         if let Some(originator) = self.config.originator.as_deref() {
             add_originator_header(&mut headers, originator);
         }
-        if let Ok(request_id) = HeaderValue::from_str(thread_id) {
-            headers.insert("x-client-request-id", request_id);
+        if sends_identity {
+            if let Ok(request_id) = HeaderValue::from_str(thread_id) {
+                headers.insert("x-client-request-id", request_id);
+            }
         }
         Ok(headers)
     }
@@ -645,8 +648,13 @@ impl ConnectionLease {
                     client.stream_request(
                         request.clone(),
                         ResponsesOptions {
-                            session_id: Some(self.pool.config.session_id.clone()),
-                            thread_id: Some(self.thread_id.clone()),
+                            // Like the headers above: only the first-party classifier reads
+                            // session affinity, so a configured endpoint gets no session or
+                            // thread id on the HTTP fallback either.
+                            session_id: (self.request_kind == RequestMode::GuardianClassifier)
+                                .then(|| self.pool.config.session_id.clone()),
+                            thread_id: (self.request_kind == RequestMode::GuardianClassifier)
+                                .then(|| self.thread_id.clone()),
                             extra_headers: self
                                 .pool
                                 .headers(&self.thread_id, self.request_kind)

@@ -14,7 +14,7 @@ Settings:
   store: false
   stream: true
   tool_choice: "auto"
--- request 1 (turn) --
+-- request 1 (request) --
 00:additional_tools/developer (2; hash=ba1a009d576d2826):
         - namespace/functions; hash=e36bff70dcbcabf8
           - function/exec_command
@@ -63,7 +63,7 @@ Settings:
 ## Window 2 (after request 1)
 Settings: relative to window 1
   model: "catalog-approval-headings-b"
--- request 2 (turn) --
+-- request 2 (request) --
 00:additional_tools/developer (2; hash=ba1a009d576d2826):
         - namespace/functions; hash=e36bff70dcbcabf8
           - function/exec_command
@@ -134,7 +134,7 @@ Settings: relative to window 1
     </permissions instructions>
 08:message/user:
     Continue with the selected model.
--- request 3 (turn) --
+-- request 3 (request) --
 09:message/assistant:
     The selected model's approval instructions are now active.
 10:message/user:

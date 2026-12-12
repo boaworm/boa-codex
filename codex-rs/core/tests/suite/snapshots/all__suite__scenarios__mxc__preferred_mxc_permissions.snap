@@ -5,7 +5,7 @@ expression: "context_snapshot::format_request_history_snapshot(\"Resolved local 
 Scenario: Resolved local MXC selection preserves workspace-write permissions in a real agent turn.
 
 ## Window 1
--- request 1 (turn) --
+-- request 1 (request) --
 00:message/developer:
     You are Codex, a coding agent based on GPT-5. You and the user share one workspace, and your job is to c...rate with them until their goal is genuinely handled. [hash=2a3efec66e7f8963]
 

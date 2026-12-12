@@ -192,16 +192,27 @@ async fn start_active_tree(
     let test = builder.build_with_auto_env(server).await?;
     let root_id = test.session_configured.thread_id.to_string();
     let gate = finishing.cloned();
+    // boa-codex (task 15): a request body names neither its thread nor its parent any more. The
+    // test provider is the built-in (first-party) one, so the `thread-id` affinity header still says
+    // which thread sent a request; the first thread that is not the root is the root's child, any
+    // later one is the child's own child.
+    let first_child = Arc::new(std::sync::Mutex::new(None::<String>));
     mount_response_handler(server, move |request| {
         let done = sse_response(sse_completed("done"));
         let Some(gate) = &gate else {
             return done.set_delay(Duration::from_secs(60));
         };
-        let metadata = &request.body_json()["client_metadata"];
-        let Some(parent) = metadata["x-codex-parent-thread-id"].as_str() else {
+        let Some(id) = request.header("thread-id") else {
             return done;
         };
-        if gate.scenario.has_grandchild() && parent == root_id {
+        if id == root_id {
+            return done;
+        }
+        let is_root_child = {
+            let mut first_child = first_child.lock().expect("first child lock");
+            first_child.get_or_insert_with(|| id.clone()) == &id
+        };
+        if gate.scenario.has_grandchild() && is_root_child {
             if request.inputs_of_type("function_call_output").is_empty() {
                 return sse_response(spawn("leaf", "investigate the leaf"));
             }
@@ -211,8 +222,7 @@ async fn start_active_tree(
                 done
             };
         }
-        let id = metadata["thread_id"].as_str().expect("child ID");
-        gate.child.set(id.to_owned()).expect("one finishing child");
+        gate.child.set(id).expect("one finishing child");
         if gate.scenario == ChildHandoff::ErrorsDuringSuspend {
             return sse_response(sse_failed("child", "insufficient_quota", "quota exceeded"));
         }

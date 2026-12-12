@@ -1,5 +1,5 @@
-//! Verifies that parent and spawned subagent Responses API requests carry the expected window,
-//! parent-thread, and subagent identity headers.
+//! Verifies what a parent and a spawned subagent actually tell an endpoint: which kind of agent is
+//! asking, and nothing that identifies either thread.
 
 use anyhow::Result;
 use anyhow::anyhow;
@@ -37,8 +37,7 @@ const SPAWN_CALL_ID: &str = "spawn-call-1";
 const REQUEST_POLL_INTERVAL: Duration = Duration::from_millis(/*millis*/ 20);
 const TURN_TIMEOUT: Duration = Duration::from_secs(/*secs*/ 60);
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn responses_api_parent_and_subagent_requests_include_identity_headers_and_product_metadata()
--> Result<()> {
+async fn responses_api_parent_and_subagent_requests_send_a_role_and_no_identity() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
     let server = start_mock_server().await;
@@ -113,44 +112,56 @@ async fn responses_api_parent_and_subagent_requests_include_identity_headers_and
     })
     .await?;
 
-    let parent_window_id = parent
-        .header("x-codex-window-id")
-        .ok_or_else(|| anyhow!("parent request missing x-codex-window-id"))?;
-    let child_window_id = child
-        .header("x-codex-window-id")
-        .ok_or_else(|| anyhow!("child request missing x-codex-window-id"))?;
-    let (parent_thread_id, parent_generation) = split_window_id(&parent_window_id)?;
-    let (child_thread_id, child_generation) = split_window_id(&child_window_id)?;
-
-    assert_eq!(parent_generation, 0);
-    assert_eq!(child_generation, 0);
-    assert!(child_thread_id != parent_thread_id);
     assert_eq!(parent.header("x-openai-subagent"), None);
     assert_eq!(
         child.header("x-openai-subagent").as_deref(),
         Some("collab_spawn")
     );
-    assert_eq!(
-        child.header("x-codex-parent-thread-id").as_deref(),
-        Some(parent_thread_id)
+    // The two threads are separate threads, and each names itself only in the affinity header that
+    // the first-party service is given for cache affinity.
+    let parent_thread_id = parent
+        .thread_id_header()
+        .ok_or_else(|| anyhow!("parent request missing its thread affinity"))?;
+    let child_thread_id = child
+        .thread_id_header()
+        .ok_or_else(|| anyhow!("child request missing its thread affinity"))?;
+    assert_ne!(parent_thread_id, child_thread_id);
+    // No window id, no copy of the parent thread, no turn metadata blob. The window a request sits in
+    // and the thread a subagent came from are Codex's own bookkeeping, and the blob that named them
+    // also held the repository's absolute path and its git remote URLs.
+    for request in [&parent, &child] {
+        for identity_header in [
+            "x-codex-window-id",
+            "x-codex-turn-metadata",
+            "x-codex-parent-thread-id",
+            "x-codex-installation-id",
+        ] {
+            assert_eq!(
+                request.header(identity_header),
+                None,
+                "a request must not send the {identity_header} header"
+            );
+        }
+        // A host's `responses_api_metadata` enriches the local snapshot that tools and hooks see; it
+        // is not a field of a model request.
+        let body = request.body_json();
+        core_test_support::responses::assert_no_codex_identity(&body)
+            .expect("a request body must not carry Codex identity");
+        assert!(
+            !body.to_string().contains("codex_security_surface"),
+            "a host's own labels stay off the wire: {body}"
+        );
+    }
+    // The session-derived `prompt_cache_key` is the first-party affinity value and is allowed to
+    // carry the session; nothing else in the child's body may name the parent thread.
+    let mut child_body = child.body_json();
+    if let Some(body) = child_body.as_object_mut() {
+        body.remove("prompt_cache_key");
+    }
+    assert!(
+        !child_body.to_string().contains(&parent_thread_id),
+        "a subagent request must not name the thread it was spawned from"
     );
-    let parent_turn_metadata: serde_json::Value = serde_json::from_str(
-        &parent
-            .header("x-codex-turn-metadata")
-            .ok_or_else(|| anyhow!("parent request missing x-codex-turn-metadata"))?,
-    )?;
-    assert_eq!(parent_turn_metadata["codex_security_surface"], json!("sdk"));
-    let child_turn_metadata: serde_json::Value = serde_json::from_str(
-        &child
-            .header("x-codex-turn-metadata")
-            .ok_or_else(|| anyhow!("child request missing x-codex-turn-metadata"))?,
-    )?;
-    assert!(child_turn_metadata.get("forked_from_thread_id").is_none());
-    assert_eq!(
-        child_turn_metadata["parent_thread_id"].as_str(),
-        Some(parent_thread_id)
-    );
-    assert_eq!(child_turn_metadata["codex_security_surface"], json!("sdk"));
 
     Ok(())
 }
@@ -263,11 +274,4 @@ fn request_body_contains(req: &wiremock::Request, text: &str) -> bool {
 
 fn request_header<'a>(req: &'a wiremock::Request, name: &str) -> Option<&'a str> {
     req.headers.get(name).and_then(|value| value.to_str().ok())
-}
-
-fn split_window_id(window_id: &str) -> Result<(&str, u64)> {
-    let (thread_id, generation) = window_id
-        .rsplit_once(':')
-        .ok_or_else(|| anyhow!("invalid window id header: {window_id}"))?;
-    Ok((thread_id, generation.parse::<u64>()?))
 }

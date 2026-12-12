@@ -5,7 +5,6 @@ use codex_core::compact::SUMMARIZATION_PROMPT;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::Op;
 use codex_protocol::user_input::UserInput;
-use core_test_support::responses::ResponsesRequest;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
 use core_test_support::responses::mount_sse_sequence;
@@ -18,7 +17,7 @@ use pretty_assertions::assert_eq;
 use std::sync::Arc;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn window_id_advances_after_compact_persists_on_resume_and_resets_on_fork() -> Result<()> {
+async fn window_identity_stays_off_the_wire_across_compact_resume_and_fork() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
     let server = start_mock_server().await;
@@ -77,62 +76,30 @@ async fn window_id_advances_after_compact_persists_on_resume_and_resets_on_fork(
     let requests = request_log.requests();
     assert_eq!(requests.len(), 5, "expected five model requests");
 
-    let (initial_thread_id, first_generation) = window_id_parts(&requests[0]);
-    let (compact_thread_id, compact_generation) = window_id_parts(&requests[1]);
-    let (after_compact_thread_id, after_compact_generation) = window_id_parts(&requests[2]);
-    let (after_resume_thread_id, after_resume_generation) = window_id_parts(&requests[3]);
-    let (after_fork_thread_id, after_fork_generation) = window_id_parts(&requests[4]);
-
-    assert_eq!(first_generation, 0);
-    assert_eq!(compact_thread_id, initial_thread_id);
-    assert_eq!(compact_generation, 0);
-    assert_eq!(after_compact_thread_id, initial_thread_id);
-    assert_eq!(after_compact_generation, 1);
-    assert_eq!(after_resume_thread_id, initial_thread_id);
-    assert_eq!(after_resume_generation, 1);
-    assert_ne!(after_fork_thread_id, initial_thread_id);
-    assert_eq!(after_fork_generation, 0);
-
-    let metadata = requests
-        .iter()
-        .map(|request| {
-            let metadata = request
-                .header("x-codex-turn-metadata")
-                .expect("turn metadata header");
-            serde_json::from_str::<serde_json::Value>(&metadata).expect("valid turn metadata")
-        })
-        .collect::<Vec<_>>();
-    for (request, metadata) in requests.iter().zip(&metadata) {
-        assert_eq!(
-            metadata["window_id"].as_str(),
-            request.header("x-codex-window-id").as_deref()
-        );
-        assert!(
-            metadata["context_window_id"]
-                .as_str()
-                .is_some_and(|window_id| uuid::Uuid::parse_str(window_id).is_ok())
-        );
+    // The window a request belongs to used to be on the wire twice: in the `x-codex-window-id`
+    // header and in the `x-codex-turn-metadata` blob, which also held the window number, the context
+    // window id and the workspace list. The window still advances after a compaction, survives a
+    // resume and resets on a fork - `session::tests` and `turn_metadata_tests` cover that - but the
+    // endpoint is told none of it, so no request here may carry a window identity of any kind.
+    for request in &requests {
+        for identity_header in [
+            "x-codex-window-id",
+            "x-codex-turn-metadata",
+            "x-codex-parent-thread-id",
+            "x-codex-installation-id",
+        ] {
+            assert_eq!(
+                request.header(identity_header),
+                None,
+                "a request must not send the {identity_header} header"
+            );
+        }
+        let body = request.body_json();
+        core_test_support::responses::assert_no_codex_identity(&body)
+            .expect("a request body must not carry Codex identity");
+        // The test provider is the built-in (first-party) one, which is the only endpoint still
+        // given the `thread-id` affinity header; that header names the thread, never a window.
     }
-    assert_eq!(
-        metadata[0]["context_window_id"],
-        metadata[1]["context_window_id"]
-    );
-    assert_ne!(
-        metadata[1]["context_window_id"],
-        metadata[2]["context_window_id"]
-    );
-    assert_eq!(
-        metadata[2]["context_window_id"],
-        metadata[3]["context_window_id"]
-    );
-    assert_eq!(
-        metadata
-            .iter()
-            .map(|metadata| metadata["window_number"].as_u64())
-            .collect::<Vec<_>>(),
-        vec![Some(0), Some(0), Some(1), Some(1), Some(0)]
-    );
-
     Ok(())
 }
 
@@ -157,17 +124,4 @@ async fn shutdown_thread(codex: &Arc<CodexThread>) -> Result<()> {
     codex.submit(Op::Shutdown).await?;
     wait_for_event(codex, |event| matches!(event, EventMsg::ShutdownComplete)).await;
     Ok(())
-}
-
-fn window_id_parts(request: &ResponsesRequest) -> (String, u64) {
-    let window_id = request
-        .header("x-codex-window-id")
-        .expect("missing x-codex-window-id header");
-    let (thread_id, generation) = window_id
-        .rsplit_once(':')
-        .expect("window id header should contain a generation");
-    let generation = generation
-        .parse::<u64>()
-        .expect("window generation should be a valid integer");
-    (thread_id.to_string(), generation)
 }
