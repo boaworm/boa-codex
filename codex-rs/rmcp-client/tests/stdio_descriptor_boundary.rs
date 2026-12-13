@@ -3,7 +3,6 @@
 
 #![cfg(unix)]
 
-use std::ffi::OsString;
 use std::fs;
 use std::os::fd::AsRawFd;
 use std::os::fd::FromRawFd;
@@ -88,17 +87,20 @@ for line in sys.stdin:
     assert!(control.status.success());
     assert!(serde_json::from_slice::<bool>(&control.stdout)?);
 
-    symlink(&python, temporary.path().join("python-fixture"))?;
+    let symlink_program = temporary.path().join("python-fixture");
+    symlink(&python, &symlink_program)?;
     let wrapper = temporary.path().join("executable-text");
     // No shebang: exercise Command's shell fallback after native macOS spawn
     // returns ENOEXEC, including the fallback descriptor cleanup.
     codex_utils_cargo_bin::write_executable(&wrapper, "exec \"$@\"\n")?;
     for (launch, program, mut args) in [
         ("absolute", python.clone().into_os_string(), Vec::new()),
-        ("relative", OsString::from("./python-fixture"), Vec::new()),
+        // Every launch names an absolute path: a command relative to the launch directory is
+        // refused on purpose, because the model can write that directory.
+        ("symlink", symlink_program.into_os_string(), Vec::new()),
         (
             "shell fallback",
-            OsString::from("./executable-text"),
+            wrapper.into_os_string(),
             vec![python.clone().into_os_string()],
         ),
     ] {
