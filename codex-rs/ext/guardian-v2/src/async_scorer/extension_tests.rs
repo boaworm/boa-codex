@@ -113,6 +113,30 @@ const TEST_THREAD_REVIEWER_POLICY: &str = "Policy from the thread reviewer.";
 const ASYNC_TEST_TIMEOUT: Duration = Duration::from_secs(30);
 const PREWARM_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// boa-codex installs the cwd confinement at startup unless the user's own configuration lifts
+/// it with `features.allow_outside_writes = true` (`core/src/config/mod.rs`). A confined session
+/// force-disables `Feature::GuardianV2` and caps the `approvals_reviewer` requirement to `User`,
+/// and a requirement that refuses `AutoReview` disables all Guardian scoring
+/// (`ConfigRequirements::disables_all_guardian_scoring`). Nothing is then scored and no socket is
+/// ever warmed, so every wait in this file would run to its deadline. Enabling the feature after
+/// the load cannot undo either half, because both happen while the configuration is read.
+const CONFINEMENT_LIFTED: &str = "[features]\nallow_outside_writes = true\n";
+
+/// A fixture's `config.toml`: the confinement-lifting piece plus the fragment the test needs.
+/// A fragment that opens its own `[features]` table gets the key added there, because TOML
+/// refuses to define one table twice.
+fn guardian_config_toml(guardian_config: &str) -> String {
+    const ALLOW_OUTSIDE_WRITES: &str = "allow_outside_writes = true\n";
+    match guardian_config.find("[features]\n") {
+        Some(header) => {
+            let split = header + "[features]\n".len();
+            let (before, after) = guardian_config.split_at(split);
+            format!("{before}{ALLOW_OUTSIDE_WRITES}{after}")
+        }
+        None => format!("{CONFINEMENT_LIFTED}\n{guardian_config}"),
+    }
+}
+
 struct RefreshableAuth(std::sync::Mutex<&'static str>);
 
 impl ExternalAuth for RefreshableAuth {
@@ -209,6 +233,10 @@ async fn installed_extension_warms_connections_without_blocking_thread_start() -
 
     let thread_server = responses::start_mock_server().await;
     let test = test_codex()
+        .with_pre_build_hook(|home| {
+            std::fs::write(home.join("config.toml"), guardian_config_toml(""))
+                .expect("Guardian v2 configuration should be written");
+        })
         .with_config(|config| config.approvals_reviewer = ApprovalsReviewer::AutoReview)
         .build_with_auto_env(&thread_server)
         .await?;
@@ -278,6 +306,10 @@ async fn installed_extension_reviews_over_websocket_and_http_without_access_prog
     let thread_server = responses::start_mock_server().await;
     let test = test_codex()
         .with_auth_manager(Arc::clone(&auth_manager))
+        .with_pre_build_hook(|home| {
+            std::fs::write(home.join("config.toml"), guardian_config_toml(""))
+                .expect("Guardian v2 configuration should be written");
+        })
         .with_config(|config| config.approvals_reviewer = ApprovalsReviewer::AutoReview)
         .build_with_auto_env(&thread_server)
         .await?;
@@ -1079,9 +1111,9 @@ async fn sample_configured_conversation_history_with_delivery(
 )> {
     let thread_server = responses::start_mock_server().await;
     let guardian_policy = guardian_policy.map(str::to_owned);
-    let guardian_config = format!(
+    let guardian_config = guardian_config_toml(&format!(
         "{guardian_config}\n[features.guardianv2.review_scope]\ncomputer_use_only = false\n"
-    );
+    ));
     let has_model_defaults = model_defaults.is_some();
     let mut extensions = ExtensionRegistryBuilder::new();
     extensions.thread_lifecycle_contributor(Arc::new(ThreadIdle));
@@ -3681,7 +3713,9 @@ async fn assert_parent_compaction_reuse(parent_context_for_review: bool) -> Resu
         .with_pre_build_hook(|home| {
             std::fs::write(
                 home.join("config.toml"),
-                "[features.guardianv2]\nenabled = true\nmax_parent_compaction_tokens = 256\n\n[features.guardianv2.review_scope]\ncomputer_use_only = false\n",
+                guardian_config_toml(
+                    "[features.guardianv2]\nenabled = true\nmax_parent_compaction_tokens = 256\n\n[features.guardianv2.review_scope]\ncomputer_use_only = false\n",
+                ),
             )
             .expect("Guardian v2 parent compaction configuration should be written");
         })

@@ -25,8 +25,13 @@ async fn catalog_budget_fixture(base_url: String, window: i64) -> Result<Guardia
             model.comp_hash = Some("budget-checkpoint".to_owned());
         })
         .with_pre_build_hook(|home| {
-            std::fs::write(home.join("config.toml"),
-                "[features.guardianv2]\nenabled = true\nmax_parent_compaction_tokens = 4096\n[features.guardianv2.review_scope]\ncomputer_use_only = false\n[features.guardianv2.transcript]\ninclude_images = true\n").unwrap();
+            std::fs::write(
+                home.join("config.toml"),
+                guardian_config_toml(
+                    "[features.guardianv2]\nenabled = true\nmax_parent_compaction_tokens = 4096\n[features.guardianv2.review_scope]\ncomputer_use_only = false\n[features.guardianv2.transcript]\ninclude_images = true\n",
+                ),
+            )
+            .unwrap();
         })
         .with_config(move |config| {
             // A smaller parent window must not replace Luna's catalog allowance.
