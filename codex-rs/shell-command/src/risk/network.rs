@@ -18,9 +18,12 @@
 //! would appear, and only the kind of it is named ("Authorization header").
 
 use std::collections::VecDeque;
+use std::path::Path;
+use std::path::PathBuf;
 
 use tree_sitter::Node;
 
+use super::RiskContext;
 use crate::bash::extract_bash_command;
 use crate::bash::parse_literal_shell_word;
 use crate::bash::try_parse_shell;
@@ -60,16 +63,26 @@ pub struct NetworkFindings {
     pub summary: Option<String>,
     /// True when the command line carries a credential (token, password, auth header).
     pub credentials_in_command: bool,
+    /// The variables a credential's value is taken from, when the words name one
+    /// (`$GITHUB_TOKEN`). A literal value never comes here: an unreadable credential is named by
+    /// its kind, and a readable one is redacted wherever it appears.
+    pub credential_variables: Vec<String>,
     /// False when the analysis has not run or could not read the command at all.
     pub analysed: bool,
 }
 
 /// The network findings for `command`: which way its data flows, and one line that says so.
-pub fn network_findings(command: &[String]) -> NetworkFindings {
+/// `ctx` is the session: it says where the command runs, which is where a payload named by a
+/// relative path (`curl -T build.tar.gz`) is looked up, and what `~/secrets` means.
+pub fn network_findings(command: &[String], ctx: &RiskContext) -> NetworkFindings {
     if command.is_empty() {
         return NetworkFindings::default();
     }
-    let mut scan = Scan::default();
+    let mut scan = Scan {
+        run_dir: ctx.cwd.clone(),
+        home: ctx.home.clone(),
+        ..Default::default()
+    };
     match extract_bash_command(command) {
         Some((_, script)) => scan.script(script, 0),
         // Not a shell script handed to `-c`: the argument vector is the command itself.
@@ -78,8 +91,10 @@ pub fn network_findings(command: &[String]) -> NetworkFindings {
     scan.findings()
 }
 
-/// How far a `bash -c "..."` inside the script is read for the tools it runs.
-const MAX_NESTED_SHELLS: usize = 3;
+/// How far a `bash -c "..."` inside the script is read for the tools it runs. `writes` stops at
+/// the same depth, so a script too deep for one analyzer is too deep for the other and the claim
+/// pushed here for it is the one the person sees.
+pub(crate) const MAX_NESTED_SHELLS: usize = 3;
 
 /// What is reported when the grammar cannot be made sense of at all.
 const UNREADABLE_SCRIPT: &str = "the script cannot be parsed";
@@ -90,6 +105,10 @@ struct Scan {
     steps: Vec<Step>,
     /// A script the grammar could not read: nothing this command does is a plain fetch.
     unreadable_script: bool,
+    /// Where the command runs: the directory a relative payload name is looked up in.
+    run_dir: PathBuf,
+    /// The session's home directory, so a payload written `~/secrets.pem` can be looked up too.
+    home: Option<PathBuf>,
 }
 
 /// One program the command runs, as far as its words can be read.
@@ -106,6 +125,15 @@ struct Step {
     redirects: Vec<Redirect>,
     /// True when what it downloads ends up in a shell: `curl ... | sh`, `bash <(curl ...)`.
     fed_shell: bool,
+    /// True when this command is the one that reads a download another part of the script
+    /// fetches: the `sh` of `curl ... | sh`, the `bash` of `bash <(curl ...)`. The `FeedsShell`
+    /// finding says the whole of what happens there, so the interpreter does not also report
+    /// itself unreadable next to it.
+    consumes_a_download: bool,
+    /// The words whose value only exists when the command runs, spelled as the script writes
+    /// them. Their value cannot be read, but their spelling still says what they are for: a
+    /// word spelled `Authorization: Bearer $TOKEN` carries a credential to the remote.
+    hidden_words: Vec<String>,
     /// True when the shell hands it the previous command's output on standard input.
     stdin_from_a_pipe: bool,
     /// A script handed to `-c`, which is read for the tools it runs.
@@ -116,6 +144,11 @@ struct Step {
     /// when the command runs, a computed argument.
     unreadable: Vec<String>,
     start: usize,
+    /// Where the command runs, and the session's home: the two places a payload named by a
+    /// relative path (`curl -T build.tar.gz`, `--data @~/secrets.json`) is looked up. Only its
+    /// metadata is read, and only to say how big it is.
+    run_dir: PathBuf,
+    home: Option<PathBuf>,
 }
 
 /// A redirection the shell puts on a command.
@@ -151,6 +184,8 @@ impl Scan {
             name: words.first().cloned().flatten(),
             args: words.get(1..).unwrap_or_default().to_vec(),
             start: 0,
+            run_dir: self.run_dir.clone(),
+            home: self.home.clone(),
             ..Default::default()
         };
         step.read_through_wrappers();
@@ -173,7 +208,7 @@ impl Scan {
         // Where each step of this script starts, to line commands up with pipeline segments.
         let mut starts: Vec<(usize, usize)> = Vec::new();
         for command in &commands {
-            let step = Step::from_command(command, script);
+            let step = Step::from_command(command, script, &self.run_dir, self.home.as_deref());
             let nested = step.nested.clone();
             let name = step.name.clone();
             let index = self.steps.len();
@@ -245,9 +280,18 @@ impl Scan {
             if !segment.iter().any(|step| self.runs_code(*step)) {
                 continue;
             }
+            let mut feeds = false;
             for step in segments[..index].iter().flatten() {
                 if self.steps[*step].could_be_a_download() {
                     self.steps[*step].fed_shell = true;
+                    feeds = true;
+                }
+            }
+            // The segment that runs the download is told so: `FeedsShell` is the finding about
+            // it, and the shell does not also report itself unreadable next to that.
+            if feeds {
+                for step in segment {
+                    self.steps[*step].consumes_a_download = true;
                 }
             }
         }
@@ -265,20 +309,29 @@ impl Scan {
             return;
         };
         // The step is read when it is here, because the runner's arguments say what runs.
-        let runs_it = match starts
+        let owner_index = starts
             .iter()
             .find(|(start, _)| *start == owner.start_byte())
-        {
-            Some((_, index)) => self.runs_code(*index),
+            .map(|(_, index)| *index);
+        let runs_it = match owner_index {
+            Some(index) => self.runs_code(index),
             None => command_program(owner, script).is_some_and(|name| runs_code(&name)),
         };
         if !runs_it {
             return;
         }
+        let mut feeds = false;
         for (start, index) in starts {
             let inside = *start >= node.start_byte() && *start < node.end_byte();
             if inside && self.steps[*index].could_be_a_download() {
                 self.steps[*index].fed_shell = true;
+                feeds = true;
+            }
+        }
+        // The shell reading what the substitution fetched is the one `FeedsShell` is about.
+        if feeds {
+            if let Some(index) = owner_index {
+                self.steps[index].consumes_a_download = true;
             }
         }
     }
@@ -289,10 +342,16 @@ impl Scan {
         let mut effects = Vec::new();
         let mut clauses: Vec<String> = Vec::new();
         let mut credentials: Vec<String> = Vec::new();
+        let mut variables: Vec<String> = Vec::new();
         for step in &self.steps {
             let report = analyze(step);
             effects.extend(report.effects);
             clauses.extend(report.clause);
+            for variable in report.credential_variables {
+                if !variables.contains(&variable) {
+                    variables.push(variable);
+                }
+            }
             for kind in report.credentials {
                 if !credentials.contains(&kind) {
                     credentials.push(kind);
@@ -316,6 +375,7 @@ impl Scan {
             effects,
             summary: (!summary.is_empty()).then_some(summary),
             credentials_in_command: !credentials.is_empty(),
+            credential_variables: variables,
             analysed,
         }
     }
@@ -414,10 +474,34 @@ fn literal_word(node: Option<Node<'_>>, script: &str) -> Option<String> {
     node.and_then(|node| parse_literal_shell_word(node, script))
 }
 
+/// The word as the script spells it, with the quotes that only hold it together taken off.
+/// A computed word has no value to read here, but its spelling still says what it is for, and
+/// that is enough to name a credential: `Authorization: Bearer $TOKEN` sends a token wherever
+/// the request goes. Never shown as a value, only as the name of the variable.
+fn word_spelling(node: Node<'_>, script: &str) -> String {
+    let text = node
+        .utf8_text(script.as_bytes())
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let stripped = text
+        .strip_prefix(['"', '\''])
+        .and_then(|rest| rest.strip_suffix(['"', '\'']))
+        .unwrap_or(&text);
+    stripped.trim().to_string()
+}
+
 impl Step {
-    fn from_command(command: &Command<'_>, script: &str) -> Step {
+    fn from_command(
+        command: &Command<'_>,
+        script: &str,
+        run_dir: &Path,
+        home: Option<&Path>,
+    ) -> Step {
         let mut step = Step {
             start: command.node.start_byte(),
+            run_dir: run_dir.to_path_buf(),
+            home: home.map(Path::to_path_buf),
             ..Default::default()
         };
         let mut cursor = command.node.walk();
@@ -444,7 +528,13 @@ impl Step {
                 }
                 // A comment or a label changes nothing; anything else is a word.
                 "comment" => {}
-                _ => step.args.push(literal_word(Some(child), script)),
+                _ => {
+                    let word = literal_word(Some(child), script);
+                    if word.is_none() {
+                        step.hidden_words.push(word_spelling(child, script));
+                    }
+                    step.args.push(word);
+                }
             }
         }
         if !named {
@@ -642,6 +732,8 @@ struct Report {
     clause: Option<String>,
     /// The kinds of credential the command line carries, never the credential itself.
     credentials: Vec<String>,
+    /// The variables those credentials' values come from, when the words name one.
+    credential_variables: Vec<String>,
 }
 
 impl Report {
@@ -698,9 +790,33 @@ fn analyze(step: &Step) -> Report {
     };
     match tool_for(name, &step.args) {
         Some((tool, skip)) => {
+            // A word whose value only exists when the command runs can still be spelled like a
+            // credential, and a network program is where that matters: it goes to the remote.
+            for shape in &step.hidden_words {
+                if let Some(kind) = shape_credential(shape) {
+                    report.credential(kind);
+                    if let Some(variable) = credential_variable(shape) {
+                        report.credential_variables.push(variable);
+                    }
+                }
+            }
+            // A credential the option table found, with a word the shell fills in for its value:
+            // `--oauth2-bearer $API_TOKEN`. The line says which variable goes out; a value,
+            // literal or computed, never appears in it.
+            if !report.credentials.is_empty() && report.credential_variables.is_empty() {
+                if let Some(variable) = step.hidden_words.iter().find_map(|shape| a_bare_variable(shape))
+                {
+                    report.credential_variables.push(variable);
+                }
+            }
             let label = tool.label(name);
             tool.run(&label, &step.args[skip..], step, &mut report);
             if step.fed_shell {
+                // The download is the finding: the read underneath it is the same bytes the
+                // shell then runs, so naming both says one thing twice.
+                report
+                    .effects
+                    .retain(|effect| !matches!(effect, NetworkEffect::Fetch { .. }));
                 report
                     .effects
                     .push(NetworkEffect::FeedsShell { tool: label });
@@ -718,36 +834,68 @@ fn analyze(step: &Step) -> Report {
     report
 }
 
-/// A program this module has no table for: what can be said about it, said plainly.
+/// True when this module is the one that speaks for `name`, so [`crate::risk::writes`] stays
+/// quiet about it and a command is reported once for it. A network tool is not: the local files
+/// of `scp`, `curl -o` and `git` are judged there. A wrapper is not either, because `writes`
+/// reads through a different set of wrappers and would then report nothing at all. A program
+/// whose business is local files is not either: `writes` has the rule for it, and for the ones it
+/// has no rule for it reports a write it cannot name. Everything else — an interpreter, a runner,
+/// a downloader-and-runner, or a program neither analyzer has ever heard of — gets its one
+/// finding here, and is never GREEN.
+pub(crate) fn speaks_for(name: &str, args: &[Option<String>]) -> bool {
+    if tool_for(name, args).is_some() || is_a_wrapper(name) {
+        return false;
+    }
+    let family = program_family(name);
+    !READ_ONLY_LOCAL_TOOLS.contains(&family) && !writes_judges(name)
+}
+
+/// True for a program whose whole business is local files, which `writes` judges. The list is
+/// spelled with the names as they are typed and [`program_family`] cuts `bzip2` down to `bzip`, so
+/// both spellings are tried: on the family alone `bzip2` would be reported here *and* written about
+/// by `writes`, and its one write would be named twice in one line.
+fn writes_judges(name: &str) -> bool {
+    let spelled = name.rsplit('/').next().unwrap_or(name);
+    LOCAL_WRITERS.contains(&program_family(name)) || LOCAL_WRITERS.contains(&spelled)
+}
+
+/// A program [`tool_for`] has no table for: what can be said about it, said plainly. Only what it
+/// does to the network, or to the code and the programs it runs, is said here; where it writes is
+/// [`crate::risk::writes`] to say, so a program with no network effect yields no effect at all.
 fn read_the_rest(name: &str, step: &Step, report: &mut Report) {
+    // The name as it is spelled. `program_family` cuts `sqlite3` to `sqlite` and `mkfs.ext4` to
+    // `mkfs.ext`, which is what the tables below want and not what a sentence wants.
+    let shown = name.rsplit('/').next().unwrap_or(name);
     let family = program_family(name);
     if is_an_interpreter(family) {
+        // The shell of `curl ... | sh`, the shell whose `-c` script was read, and a command that
+        // already carries a claim of its own: something else says what cannot be read there, and
+        // saying it twice is noise, not safety.
+        if step.consumes_a_download || step.nested.is_some() || !step.unreadable.is_empty() {
+            return;
+        }
         let named = names_a_network_tool(&step.args);
         let suffix = match named {
             Some(tool) => format!(", and it names `{tool}`"),
             None => String::new(),
         };
         report.unreadable(format!(
-            "`{family}` runs code this classifier cannot read{suffix}"
+            "`{shown}` runs code this classifier cannot read{suffix}"
         ));
-    } else if is_an_in_place_editor(family, &step.args) {
-        report.unreadable(format!("`{family}` rewrites a file in place"));
     } else if RUNS_ANOTHER_PROGRAM.contains(&family) {
         report.unreadable(format!(
-            "`{family}` runs another program, named in its words"
+            "`{shown}` runs another program, named in its words"
         ));
     } else if DOWNLOADS_AND_RUNS.contains(&family) {
         report.unreadable(format!(
-            "`{family}` downloads from the network and runs what it downloads"
+            "`{shown}` downloads from the network and runs it"
         ));
     } else if READ_ONLY_LOCAL_TOOLS.contains(&family) {
         // Neither of the network's business: it reads and prints, and runs nothing.
-    } else if LOCAL_WRITERS.contains(&family) {
-        report.unreadable(format!("`{family}` writes local files"));
+    } else if writes_judges(name) {
+        // Local files and nothing else: `writes` places them and says whose file each one is.
     } else {
-        report.unreadable(format!(
-            "`{family}` is a program the classifier does not read"
-        ));
+        report.unreadable(format!("unknown tool `{shown}`"));
     }
 }
 
@@ -904,9 +1052,9 @@ impl Payload {
         }
     }
 
-    /// A local file the command reads. Only its metadata is consulted.
-    fn file(path: &str) -> Payload {
-        let size = file_size(path);
+    /// A local file the command reads. Only its metadata is consulted, and only for the size.
+    fn file(path: &str, step: &Step) -> Payload {
+        let size = file_size(path, step);
         Payload {
             description: match size {
                 Some(size) => format!("{path} ({})", format_size(size)),
@@ -1074,6 +1222,15 @@ impl HttpScan {
         }
     }
 
+    /// An option that carries a credential whose value the words do not give. Nothing may then
+    /// promise that the request goes out without one, which is what `why` says. When the command
+    /// shows a credential of its own anyway the point is already made, and `known` is true.
+    fn unreadable_credential_option(&mut self, tool: &str, known: bool, why: &str) {
+        if !known {
+            self.unreadable.push(format!("`{tool}` {why}"));
+        }
+    }
+
     /// A file the command sends: `-T file`, an upload, a computed path.
     fn add_file(&mut self, value: Option<String>, hidden: &str) {
         match value {
@@ -1088,7 +1245,7 @@ impl HttpScan {
     }
 
     /// The things this command sends, in the order the options name them.
-    fn payloads(&self, stdin: Option<Payload>) -> Vec<Payload> {
+    fn payloads(&self, stdin: Option<Payload>, step: &Step) -> Vec<Payload> {
         let mut out: Vec<Payload> = Vec::new();
         let mut groups: Vec<(&'static str, Vec<String>)> = Vec::new();
         for (text, kind) in &self.inline {
@@ -1104,7 +1261,7 @@ impl HttpScan {
             out.push(Payload::inline(bytes, kind));
         }
         for path in &self.files {
-            out.push(Payload::file(path));
+            out.push(Payload::file(path, step));
         }
         if self.stdin {
             out.push(stdin.unwrap_or_else(|| Payload::stdin(None)));
@@ -1450,11 +1607,13 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// The next word as an option's value; `None` when it is computed or missing.
+    /// The next word as an option's value; `None` when it is computed or missing. A computed
+    /// word is still the value and is used up here: read again it would look like a positional
+    /// word, so a `-H "Authorization: Bearer $TOKEN"` would end up as a second URL.
     fn value(&mut self) -> Option<String> {
-        let word = self.words.get(self.index)?.clone()?;
+        let word = self.words.get(self.index)?.clone();
         self.index += 1;
-        Some(word)
+        word
     }
 }
 
@@ -1485,8 +1644,6 @@ fn curl(tool: &str, args: &[Option<String>], step: &Step, report: &mut Report) {
                     Some(path) => scan.output = Some(output_name(&path)),
                     None => {
                         scan.output = Some("a file only known when the command runs".to_string());
-                        scan.unreadable
-                            .push(format!("`{tool}` writes to a file the words do not name"));
                     }
                 },
                 "remote-name" | "remote-name-all" | "remote-header-name" => {
@@ -1500,7 +1657,17 @@ fn curl(tool: &str, args: &[Option<String>], step: &Step, report: &mut Report) {
                     Some(url) => scan.add_url(url),
                     None => scan.url_hidden = true,
                 },
-                "header" => scan.add_header(value),
+                "header" => match value {
+                    Some(value) => scan.add_header(Some(value)),
+                    // An unreadable header may be the `Authorization:` line. Its spelling was
+                    // checked in `analyze`; if that said nothing, nothing here may promise that
+                    // the request goes out without a credential.
+                    None => scan.unreadable_credential_option(
+                        tool,
+                        !report.credentials.is_empty(),
+                        "sends a header the words do not name",
+                    ),
+                },
                 "user" | "proxy-user" => {
                     let _ = value;
                     scan.credentials.push("a user and password".to_string());
@@ -1512,6 +1679,12 @@ fn curl(tool: &str, args: &[Option<String>], step: &Step, report: &mut Report) {
                 "cookie" => {
                     if value.as_deref().is_some_and(|pair| pair.contains('=')) {
                         scan.credentials.push("a cookie".to_string());
+                    } else if value.is_none() {
+                        scan.unreadable_credential_option(
+                            tool,
+                            !report.credentials.is_empty(),
+                            "takes a cookie the words do not name",
+                        );
                     }
                 }
                 "cert" | "key" => {
@@ -1553,7 +1726,7 @@ fn curl(tool: &str, args: &[Option<String>], step: &Step, report: &mut Report) {
         ));
         scan.doubtful = Some(spelling.clone());
     }
-    let payloads = scan.payloads(stdin_payload(step));
+    let payloads = scan.payloads(stdin_payload(step), step);
     let method = http_method(&scan, &payloads);
     finish_http(tool, scan, payloads, method, step, report);
 }
@@ -1615,6 +1788,9 @@ fn finish_http(
     }
     if sends {
         let destination = match scan.urls.first() {
+            // Past an option the table does not carry, a word may be that option's value rather
+            // than the URL, so the host the words seem to name is not one to repeat.
+            Some(_) if scan.doubtful.is_some() => "a place the words do not name".to_string(),
             Some(url) => destination_name(url),
             None if scan.url_hidden => "a URL only known when the command runs".to_string(),
             None => "a place the words do not name".to_string(),
@@ -1636,7 +1812,7 @@ fn finish_http(
     if reads && scan.urls.is_empty() && !scan.reads_a_url_list {
         // Nothing to name what it reads, so nothing is claimed to be read.
         report.unreadable(if scan.url_hidden {
-            format!("`{tool}` is given a URL that is only known when the command runs")
+            format!("`{tool}` is given a URL only known when it runs")
         } else {
             format!("`{tool}` is given no URL to read")
         });
@@ -1647,15 +1823,18 @@ fn finish_http(
         }
     }
     if !reads && !sends && !scan.method_hidden && scan.doubtful.is_none() && !scan.hidden_options {
-        // A POST or DELETE with no body changes something somewhere: it is not a read, and it
-        // is not local data leaving the machine.
-        let where_to = match scan.urls.first() {
-            Some(url) => destination_name(url),
-            None => "a place the words do not name".to_string(),
-        };
-        report.unreadable(format!(
-            "`{tool}` sends a {named} to {where_to}, which changes something there"
-        ));
+        // A POST, a PUT or an OPTIONS with no body changes something somewhere: it is not a
+        // read, and it is not local data leaving the machine. It is still one request to one
+        // address, which is what the line says; the method tells the reader it is not a read.
+        if scan.urls.is_empty() {
+            report.unreadable(format!(
+                "`{tool}` is given no URL to send its {named} to"
+            ));
+        } else {
+            for url in &scan.urls {
+                report.fetch(tool, named, Some(redact(url)));
+            }
+        }
     }
     report.clause = Some(match (&scan.doubtful, scan.hidden_options) {
         (Some(spelling), _) => {
@@ -1682,7 +1861,10 @@ fn stdin_payload(step: &Step) -> Option<Payload> {
     match redirect.kind {
         RedirectKind::Heredoc => Some(Payload::stdin(None)),
         RedirectKind::Herestring => Some(Payload::stdin(redirect.target.as_deref())),
-        RedirectKind::File => redirect.target.as_deref().map(Payload::file),
+        RedirectKind::File => redirect
+            .target
+            .as_deref()
+            .map(|path| Payload::file(path, step)),
         RedirectKind::Descriptor => None,
     }
 }
@@ -1837,15 +2019,20 @@ fn wget(tool: &str, args: &[Option<String>], step: &Step, report: &mut Report) {
                     Some(path) => scan.output = Some(output_name(&path)),
                     None => {
                         scan.output = Some("a file only known when the command runs".to_string());
-                        scan.unreadable
-                            .push(format!("`{tool}` writes to a file the words do not name"));
                     }
                 },
                 "directory-prefix" => {
                     scan.directory = value;
                     scan.named_after_url = true;
                 }
-                "header" => scan.add_header(value),
+                "header" => match value {
+                    Some(value) => scan.add_header(Some(value)),
+                    None => scan.unreadable_credential_option(
+                        tool,
+                        !report.credentials.is_empty(),
+                        "sends a header the words do not name",
+                    ),
+                },
                 "user" | "password" => {
                     let _ = value;
                     scan.credentials.push("a user and password".to_string());
@@ -1880,7 +2067,7 @@ fn wget(tool: &str, args: &[Option<String>], step: &Step, report: &mut Report) {
         ));
         scan.doubtful = Some(spelling.clone());
     }
-    let payloads = scan.payloads(stdin_payload(step));
+    let payloads = scan.payloads(stdin_payload(step), step);
     let method = http_method(&scan, &payloads);
     finish_http(tool, scan, payloads, method, step, report);
 }
@@ -1899,7 +2086,14 @@ fn httpie(tool: &str, args: &[Option<String>], step: &Step, report: &mut Report)
                     let _ = value;
                     scan.credentials.push("a user and password".to_string());
                 }
-                "header" => scan.add_header(value),
+                "header" => match value {
+                    Some(value) => scan.add_header(Some(value)),
+                    None => scan.unreadable_credential_option(
+                        tool,
+                        !report.credentials.is_empty(),
+                        "sends a header the words do not name",
+                    ),
+                },
                 "form" | "multipart" => form = true,
                 // httpie sends JSON unless `--form` or `--multipart` says otherwise.
                 "json" => {}
@@ -1908,8 +2102,6 @@ fn httpie(tool: &str, args: &[Option<String>], step: &Step, report: &mut Report)
                     Some(path) => scan.output = Some(output_name(&path)),
                     None => {
                         scan.output = Some("a file only known when the command runs".to_string());
-                        scan.unreadable
-                            .push(format!("`{tool}` writes to a file the words do not name"));
                     }
                 },
                 "download" => scan.named_after_url = true,
@@ -1979,7 +2171,7 @@ fn httpie(tool: &str, args: &[Option<String>], step: &Step, report: &mut Report)
     if body_method && reads_stdin && scan.inline.is_empty() && scan.files.is_empty() {
         scan.stdin = step.stdin_from_a_pipe;
     }
-    let payloads = scan.payloads(stdin_payload(step));
+    let payloads = scan.payloads(stdin_payload(step), step);
     let method = http_method(&scan, &payloads);
     finish_http(tool, scan, payloads, method, step, report);
 }
@@ -2209,7 +2401,7 @@ fn gh(tool: &str, args: &[Option<String>], step: &Step, report: &mut Report) {
     {
         scan.url_hidden = true;
     }
-    let payloads = scan.payloads(stdin_payload(step));
+    let payloads = scan.payloads(stdin_payload(step), step);
     let method = http_method(&scan, &payloads);
     finish_http(tool, scan, payloads, method, step, report);
 }
@@ -2331,7 +2523,7 @@ fn copy_over_ssh(tool: &str, args: &[Option<String>], step: &Step, report: &mut 
             if matches!(remote_kind(source), Remote::Url(_)) {
                 continue;
             }
-            let payload = Payload::file(source);
+            let payload = Payload::file(source, step);
             report.sends(tool, &payload, &destination);
         }
         report.clause = Some(format!(
@@ -2421,7 +2613,7 @@ fn rsync(tool: &str, args: &[Option<String>], step: &Step, report: &mut Report) 
             if matches!(remote_kind(source), Remote::Url(_)) {
                 continue;
             }
-            let payload = Payload::file(source);
+            let payload = Payload::file(source, step);
             report.sends(tool, &payload, &destination);
             sent.push(payload.description);
         }
@@ -2727,6 +2919,7 @@ const CURL_OPTIONS: &[OptionSpec] = &[
     option("cookie-jar", Some('c'), true),
     option("trace", None, true),
     option("trace-ascii", None, true),
+    option("trace-time", None, false),
     option("write-out", Some('w'), true),
     // Who it logs in as.
     option("user", Some('u'), true),
@@ -2764,6 +2957,7 @@ const CURL_OPTIONS: &[OptionSpec] = &[
     option("compressed", None, false),
     option("compressed-ssh", None, false),
     option("fail", Some('f'), false),
+    option("fail-with-body", None, false),
     option("globoff", Some('g'), false),
     option("include", Some('i'), false),
     option("no-buffer", Some('N'), false),
@@ -2783,6 +2977,10 @@ const CURL_OPTIONS: &[OptionSpec] = &[
     option("tls-max", None, true),
     option("tls-min", None, true),
     option("tlsv1", None, false),
+    option("tlsv1.0", None, false),
+    option("tlsv1.1", None, false),
+    option("tlsv1.2", None, false),
+    option("tlsv1.3", None, false),
     option("http-version", Some('0'), true),
     option("http1.1", Some('1'), false),
     option("http2", Some('2'), false),
@@ -2800,6 +2998,7 @@ const CURL_OPTIONS: &[OptionSpec] = &[
     option("speed-limit", Some('y'), true),
     option("speed-time", Some('Y'), true),
     option("limit-rate", None, true),
+    option("max-redirs", None, true),
     option("max-filesize", None, true),
     option("continue-at", Some('C'), true),
     option("range", Some('r'), true),
@@ -3593,11 +3792,15 @@ const READ_ONLY_LOCAL_TOOLS: &[&str] = &[
 ];
 
 /// Tools whose whole business is changing local files. Where they write is
-/// [`crate::risk::writes`] to say; here it is enough that a plain fetch would be wrong.
+/// [`crate::risk::writes`] to say, so this module adds nothing about them; they are listed here so
+/// that [`speaks_for`] leaves them to that module's rule — including the ones (`gzip`, `patch`,
+/// `zip`) whose rule `writes` does not have, and whose write it then reports as one it cannot
+/// name, which is what keeps `gzip notes.md` out of `[YES]`.
 const LOCAL_WRITERS: &[&str] = &[
     "rm", "rmdir", "mv", "cp", "ln", "unlink", "touch", "mkdir", "chmod", "chgrp", "chown",
     "truncate", "dd", "shred", "tee", "tar", "cpio", "ar", "patch", "install", "gzip", "gunzip",
-    "bzip2", "bunzip2", "xz", "unxz", "zstd", "unzstd", "zip", "unzip", "setfacl",
+    "bzip2", "bunzip2", "xz", "unxz", "zstd", "unzstd", "zip", "unzip", "setfacl", "bsdtar",
+    "gtar", "7z", "7za", "7zr", "pax", "jar", "lzma", "unlzma", "compress", "uncompress",
 ];
 
 /// git subcommands that stay on the machine.
@@ -3894,19 +4097,6 @@ fn is_a_header_item(item: &str) -> bool {
     name.starts_with(char::is_uppercase) && !name.contains(' ')
 }
 
-/// True for an editor that rewrites the file it is given: `sed -i`, `perl -i`, `gawk -i inplace`.
-fn is_an_in_place_editor(family: &str, args: &[Option<String>]) -> bool {
-    if !matches!(family, "sed" | "perl" | "gawk" | "awk") {
-        return false;
-    }
-    args.iter().filter_map(Option::as_deref).any(|argument| {
-        argument == "--in-place"
-            || (argument.starts_with("-i")
-                && argument.chars().count() > 1
-                && !argument.starts_with("--"))
-    })
-}
-
 /// Options that neither carry data nor choose where it goes: how the tool talks, retries,
 /// prints and formats. Anything a tool's table knows but this list does not is reported as
 /// something the classifier cannot read, which keeps it out of the calm end of the verdict.
@@ -3922,6 +4112,7 @@ fn reads_only(name: &str) -> bool {
         "compressed",
         "compressed-ssh",
         "fail",
+        "fail-with-body",
         "globoff",
         "include",
         "no-buffer",
@@ -3944,6 +4135,10 @@ fn reads_only(name: &str) -> bool {
         "tls-max",
         "tls-min",
         "tlsv1",
+        "tlsv1.0",
+        "tlsv1.1",
+        "tlsv1.2",
+        "tlsv1.3",
         "http-version",
         "http1.1",
         "http2",
@@ -3962,6 +4157,7 @@ fn reads_only(name: &str) -> bool {
         "speed-time",
         "limit-rate",
         "max-filesize",
+        "max-redirs",
         "continue-at",
         "range",
         "time-cond",
@@ -4002,6 +4198,7 @@ fn reads_only(name: &str) -> bool {
         "cookie-jar",
         "trace",
         "trace-ascii",
+        "trace-time",
         "write-out",
         "unix-socket",
         "abstract-unix-socket",
@@ -4191,28 +4388,94 @@ fn url_credential(url: &str) -> Option<String> {
     None
 }
 
-/// A size a person reads at a glance: `812 B`, `3.4 KB`, `1.2 MB`.
-fn format_size(bytes: u64) -> String {
-    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
-    if bytes < 1024 {
-        return format!("{bytes} B");
+/// The kind of credential a word spells out even though its value only exists when the command
+/// runs: `"Authorization: Bearer $GITHUB_TOKEN"` and `"https://x?api_key=$KEY"` carry a
+/// credential to the remote exactly as a written-out token does, so the spelling is enough to
+/// name the kind. The variable it comes from is named with it; a value never is.
+fn shape_credential(shape: &str) -> Option<String> {
+    // A URL is spelled with a colon too (`https://…`), and `header_credential` reads the part
+    // before it as a header name, which finds nothing there; the URL rule then has its turn.
+    // A word can carry its own option: `--header=Authorization: Bearer $(cat token)`. What can
+    // hold a credential is what follows the `=`, quoted or not, not the option's own name.
+    let value = shape
+        .strip_prefix('-')
+        .and_then(|rest| rest.split_once('='))
+        .map_or(shape, |(_option, value)| value);
+    let value = value.trim().trim_matches(['"', '\'']);
+    let kind = header_credential(value).or_else(|| url_credential(value))?;
+    match credential_variable(shape) {
+        Some(variable) => Some(format!("{kind} in {variable}")),
+        None => Some(kind),
     }
-    let mut value = bytes as f64 / 1024.0;
-    let mut unit = 1;
-    while value >= 1024.0 && unit < UNITS.len() - 1 {
-        value /= 1024.0;
-        unit += 1;
-    }
-    format!("{value:.1} {}", UNITS[unit])
 }
 
-/// The size of a file the command names, from its metadata only. A directory, a missing file
-/// and anything the sandbox will not say give `None`, which the report shows as unknown.
-fn file_size(path: &str) -> Option<u64> {
+/// The `$NAME` or `${NAME}` a computed value is taken from, which is what a person needs to see
+/// to know which secret is going out. `None` for `$( … )`, whose text is a command, not a name.
+fn credential_variable(shape: &str) -> Option<String> {
+    let rest = shape.split('$').nth(1)?;
+    let body = rest.strip_prefix('{').unwrap_or(rest);
+    let name: String = body
+        .chars()
+        .take_while(|character| character.is_ascii_alphanumeric() || *character == '_')
+        .collect();
+    (!name.is_empty()).then(|| format!("${name}"))
+}
+
+/// The one word a credential's value can be named by: a whole word that is a variable and
+/// nothing else, `$TOKEN` or `${TOKEN}`. A word with more in it is not blamed for the
+/// credential: it could be any other word of the command. A value is never named, only the
+/// variable it comes from.
+fn a_bare_variable(shape: &str) -> Option<String> {
+    let rest = shape.strip_prefix('$')?;
+    let name = match rest.strip_prefix('{') {
+        Some(braced) => braced.strip_suffix('}')?,
+        None => rest,
+    };
+    let named: String = name
+        .chars()
+        .take_while(|character| character.is_ascii_alphanumeric() || *character == '_')
+        .collect();
+    (!named.is_empty() && named == name).then(|| format!("${name}"))
+}
+
+/// A size a person reads at a glance: `812 B`, `3.4 KB`, `1.2 MB`. The one spelling of a size in
+/// this classifier: [`crate::risk::policy`] shows the same bytes the same way, so a line never
+/// says `3.4 KB` and `3.3 KB` about one file.
+pub(crate) fn format_size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    if bytes < 1000 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes as f64;
+    let mut unit = 0usize;
+    while value >= 1000.0 && unit + 1 < UNITS.len() {
+        value /= 1000.0;
+        unit += 1;
+    }
+    let number = if value >= 100.0 {
+        format!("{}", value as u64)
+    } else {
+        format!("{value:.1}")
+    };
+    let number = number.strip_suffix(".0").unwrap_or(&number);
+    format!("{number} {}", UNITS[unit])
+}
+
+/// The size of a file the command names, from its metadata only. A relative name means the
+/// directory the command runs in, and `~/` the session's home: the classifier's own working
+/// directory is not where the command will be. A directory, a missing file and anything the
+/// sandbox will not say give `None`, which the report shows as unknown.
+fn file_size(path: &str, step: &Step) -> Option<u64> {
     if path == "-" || path.is_empty() || path.contains("://") {
         return None;
     }
-    let metadata = std::fs::symlink_metadata(path).ok()?;
+    let named = std::path::Path::new(path);
+    let path = match named.strip_prefix("~").ok() {
+        Some(rest) => step.home.as_ref()?.join(rest),
+        None if named.is_absolute() => named.to_path_buf(),
+        None => step.run_dir.join(named),
+    };
+    let metadata = std::fs::symlink_metadata(&path).ok()?;
     metadata.is_file().then_some(metadata.len())
 }
 
@@ -4374,6 +4637,13 @@ fn remote_kind(word: &str) -> Remote<'_> {
         return Remote::Path(word);
     }
     Remote::Name(word)
+}
+
+/// True when a word names a place on another machine rather than a file on this one.
+/// [`crate::risk::writes`] asks the same question of an `scp` operand, so that an upload stays
+/// one upload with a read in front of it, and is not also a local write nobody can name.
+pub(crate) fn names_a_remote(word: &str) -> bool {
+    matches!(remote_kind(word), Remote::Url(_))
 }
 
 /// Credentials written into the words that name another machine, such as the token in

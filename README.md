@@ -258,8 +258,9 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
   every check and prompt stays where it is, and no decision anywhere reads it. A wrong `[YES]`
   is the worst thing the classifier can do, so anything it cannot read for certain (`$(...)`,
   `eval`, a variable, an unknown tool, a command line that does not parse) is never `[YES]`. A
-  credential never travels in a reason: the line says `credential in the command line` and the
-  value is redacted. The verdict, the reasons and a longer plain-language `summary` ride along
+  credential never travels in a reason: the line says `credential in the command line`, and where
+  the value comes from a variable the line names the variable and never a value written out. The
+  verdict, the reasons and a longer plain-language `summary` ride along
   on the approval request in its optional `risk` field for clients that want them; a client
   that does not know the field ignores it. When the terminal is too narrow the line is cut at
   the end, never through the verdict.

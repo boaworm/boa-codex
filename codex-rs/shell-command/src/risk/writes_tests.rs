@@ -12,6 +12,10 @@ use std::path::PathBuf;
 use super::WriteKind;
 use super::WriteTarget;
 use crate::risk::RiskContext;
+use crate::risk::RiskLevel;
+use crate::risk::assess_command;
+use crate::risk::network::NetworkEffect;
+use crate::risk::network::network_findings;
 use crate::risk::writes::write_findings;
 
 /// One command and the writes it makes: `how`, the target, and the kind it is expected to be.
@@ -171,38 +175,45 @@ fn the_table_of_writes_a_command_makes() {
         ),
         (
             "make 2> err.log",
-            &[
-                ("a write by make", "-", WriteKind::Unreadable),
-                ("2>", "err.log", WriteKind::InsideNew),
-            ],
+            &[("2>", "err.log", WriteKind::InsideNew)],
         ),
         (
             "make all 2>&1 > out.log",
+            &[(">", "out.log", WriteKind::InsideNew)],
+        ),
+        // A program nobody here knows writes, and what it writes is not in the words. `make` runs
+        // programs, which is a thing the network analyzer says; here it is left alone so that the
+        // command is not reported twice for the same unreadable program.
+        ("make all 2>&1", &[]),
+        // A shell is read into: the writes of its `-c` script are this module's business, and the
+        // shell itself is the network analyzer's to call unreadable.
+        (
+            "bash -c 'rm notes_old.md'",
+            &[("rm", "notes_old.md", WriteKind::InsideExisting)],
+        ),
+        (
+            "sh -c \"touch new.txt && cp notes_old.md copy.md\"",
             &[
-                ("a write by make", "-", WriteKind::Unreadable),
-                (">", "out.log", WriteKind::InsideNew),
+                ("touch", "new.txt", WriteKind::InsideNew),
+                ("cp", "copy.md", WriteKind::InsideNew),
             ],
         ),
-        // A program nobody here knows writes, and what it writes is not in the words.
         (
-            "make all 2>&1",
-            &[("a write by make", "-", WriteKind::Unreadable)],
+            "bash -c 'cd sub && echo > out.log'",
+            &[(">", "sub/out.log", WriteKind::InsideNew)],
         ),
+        (
+            "bash -c 'bash -c \"echo > deepest\"'",
+            &[(">", "deepest", WriteKind::InsideNew)],
+        ),
+        // What the shell runs is not in the words: `network` says that, and no write is guessed.
+        ("bash deploy.sh", &[]),
+        ("bash -c \"$SCRIPT\"", &[]),
         ("echo hi >&2", &[]),
-        (
-            "build_project &> all.log",
-            &[
-                ("a write by build_project", "-", WriteKind::Unreadable),
-                ("&>", "all.log", WriteKind::InsideNew),
-            ],
-        ),
-        (
-            "build_project &>> all.log",
-            &[
-                ("a write by build_project", "-", WriteKind::Unreadable),
-                ("&>>", "all.log", WriteKind::InsideNew),
-            ],
-        ),
+        // A program neither analyzer knows: `network` names it as an unknown tool, and this module
+        // adds nothing to that — its redirect is all the words give about a write.
+        ("build_project &> all.log", &[("&>", "all.log", WriteKind::InsideNew)]),
+        ("build_project &>> all.log", &[("&>>", "all.log", WriteKind::InsideNew)]),
         (
             "echo hi >| clobber",
             &[(">|", "clobber", WriteKind::InsideNew)],
@@ -499,6 +510,67 @@ fn the_table_of_writes_a_command_makes() {
             "curl --trace=run.log https://example.com/x",
             &[("curl --trace", "run.log", WriteKind::InsideNew)],
         ),
+        // The answer's headers, curl's own messages and a `-w filename:` summary are files too.
+        (
+            "curl -D headers.txt https://example.com/x",
+            &[("curl -D", "headers.txt", WriteKind::InsideNew)],
+        ),
+        (
+            "curl --dump-header README.md https://example.com/x",
+            &[("curl -D", "README.md", WriteKind::InsideTracked)],
+        ),
+        (
+            "curl --stderr run.log https://example.com/x",
+            &[("curl --stderr", "run.log", WriteKind::InsideNew)],
+        ),
+        (
+            "curl -s -w 'filename:summary.txt' https://example.com/x",
+            &[("curl -w", "summary.txt", WriteKind::InsideNew)],
+        ),
+        // A format that is not read may still begin with `filename:`, and an option that is not
+        // in the table at all is no reason to believe nothing is written.
+        ("curl -s -w '%{http_code}' https://example.com/x", &[]),
+        (
+            "curl -s -w \"$FORMAT\" https://example.com/x",
+            &[("curl -w", "-", WriteKind::Unreadable)],
+        ),
+        // `-J` lets the answer name the file, `-r` lets the pages name theirs: the write stands,
+        // the names are not in the words.
+        (
+            "curl -J -O https://example.com/pkg.tgz",
+            &[("curl -J", "-", WriteKind::Unreadable)],
+        ),
+        (
+            "curl -J --output-dir sub -O https://example.com/pkg.tgz",
+            &[
+                ("curl --output-dir", "sub", WriteKind::InsideExisting),
+                ("curl -J", "-", WriteKind::Unreadable),
+            ],
+        ),
+        (
+            "wget -r https://example.com/index.html",
+            &[("wget -r", "-", WriteKind::Unreadable)],
+        ),
+        (
+            "wget -r -P sub https://example.com/index.html",
+            &[
+                ("wget -P", "sub", WriteKind::InsideExisting),
+                ("wget -r", "-", WriteKind::Unreadable),
+            ],
+        ),
+        (
+            "wget --content-disposition https://example.com/x.html",
+            &[("wget --content-disposition", "-", WriteKind::Unreadable)],
+        ),
+        // `-O` says the name, and with it the server and the pages have nothing to say.
+        (
+            "wget -O saved.txt -r https://example.com/x.html",
+            &[("wget -O", "saved.txt", WriteKind::InsideNew)],
+        ),
+        (
+            "wget --content-disposition -O saved.txt https://example.com/x.html",
+            &[("wget -O", "saved.txt", WriteKind::InsideNew)],
+        ),
         // `-o -` and `-O -` are stdout, not a file named `-`.
         ("curl -o - https://example.com/x", &[]),
         ("dd if=/dev/zero of=- bs=1", &[]),
@@ -534,10 +606,7 @@ fn the_table_of_writes_a_command_makes() {
         (
             // The name is only known when the command runs, and `mktemp` makes the file it prints.
             "echo hi > \"$(mktemp)\"",
-            &[
-                (">", "-", WriteKind::Unreadable),
-                ("a write by mktemp", "-", WriteKind::Unreadable),
-            ],
+            &[(">", "-", WriteKind::Unreadable)],
         ),
         (
             "cp notes_old.md \"$DST\"",
@@ -566,22 +635,169 @@ fn the_table_of_writes_a_command_makes() {
             &[("touch", "new.txt", WriteKind::InsideNew)],
         ),
         // A tool no rule here knows writes, and names nothing: the read-only list is the only
-        // thing that buys a command the answer "writes nothing".
+        // thing that buys a command the answer "writes nothing". `awk` prints, unless the program
+        // text it is handed sends its output somewhere — then it writes, and not where these
+        // words can say.
         (
             "awk '{print > \"out.txt\"}' README.md",
-            &[("a write by awk", "-", WriteKind::Unreadable)],
+            &[("awk", "-", WriteKind::Unreadable)],
         ),
         (
+            "awk -F, 'NR>1 { total += $3 } END { print total }' data.csv",
+            &[],
+        ),
+        (
+            "awk -f prog.awk data.csv",
+            &[("awk", "-", WriteKind::Unreadable)],
+        ),
+        ("jq -r .version version.json", &[]),
+        (
+            "jq '. > \"out.json\"' version.json",
+            &[("jq", "-", WriteKind::Unreadable)],
+        ),
+        ("rg -n TODO src", &[]),
+        (
+            "rg --pre unzip TODO src",
+            &[("rg with a program of its own", "-", WriteKind::Unreadable)],
+        ),
+        // An upload writes on the other machine; the files named here are only read.
+        ("scp notes.md bastion.example.com:/home/deploy/notes.md", &[]),
+        (
+            "scp bastion.example.com:/home/deploy/notes.md notes_old.md",
+            &[("scp", "notes_old.md", WriteKind::InsideExisting)],
+        ),
+        // Commits move between repositories; no file of this one is written by it.
+        ("git push origin main", &[]),
+        ("git fetch origin", &[]),
+        (
             "gzip README.md",
+            &[
+                ("gzip", "README.md.gz", WriteKind::InsideNew),
+                ("gzip removes", "README.md", WriteKind::InsideTracked),
+            ],
+        ),
+        // The compressors write the name they make from their operand, and remove the operand.
+        (
+            "gzip -k README.md",
+            &[("gzip", "README.md.gz", WriteKind::InsideNew)],
+        ),
+        (
+            "gzip -c README.md",
+            &[],
+        ),
+        (
+            "gunzip notes_old.md.gz",
+            &[
+                ("gunzip", "notes_old.md", WriteKind::InsideExisting),
+                ("gunzip removes", "notes_old.md.gz", WriteKind::InsideNew),
+            ],
+        ),
+        (
+            "bunzip2 README.md.bz2",
+            &[
+                ("bunzip2", "README.md", WriteKind::InsideTracked),
+                ("bunzip2 removes", "README.md.bz2", WriteKind::InsideNew),
+            ],
+        ),
+        (
+            "xz -d src/main.rs.xz",
+            &[
+                ("xz", "src/main.rs", WriteKind::InsideTracked),
+                ("xz removes", "src/main.rs.xz", WriteKind::InsideNew),
+            ],
+        ),
+        // `zstd` keeps the file it read unless `--rm` says otherwise, so one write and no removal.
+        (
+            "zstd notes_old.md",
+            &[("zstd", "notes_old.md.zst", WriteKind::InsideNew)],
+        ),
+        (
+            "zstd --rm notes_old.md",
+            &[
+                ("zstd", "notes_old.md.zst", WriteKind::InsideNew),
+                ("zstd removes", "notes_old.md", WriteKind::InsideExisting),
+            ],
+        ),
+        // `-S` picks its own suffix and `-r` walks a tree: neither name is in the words.
+        (
+            "gzip -S .bak README.md",
             &[("a write by gzip", "-", WriteKind::Unreadable)],
         ),
         (
+            "gzip -r src",
+            &[("a write by gzip", "-", WriteKind::Unreadable)],
+        ),
+        // A glob is several files and a `$` is none of them yet: the name the rule would work out
+        // for either is a guess, so nothing is named.
+        (
+            "gunzip *.gz",
+            &[("a write by gunzip", "-", WriteKind::Unreadable)],
+        ),
+        (
+            "gunzip $ARCHIVE.gz",
+            &[("a write by gunzip", "-", WriteKind::Unreadable)],
+        ),
+        // An unpacker names its archive and its destination, never a file of its own.
+        (
+            "7z x bundle.7z",
+            &[("7z x", ".", WriteKind::InsideExisting)],
+        ),
+        (
+            "7z x bundle.7z -ounpacked",
+            &[("7z x", "unpacked", WriteKind::InsideNew)],
+        ),
+        (
+            "7za e bundle.7z",
+            &[("7za e", ".", WriteKind::InsideExisting)],
+        ),
+        (
+            "ar x bundle.a",
+            &[("ar x", ".", WriteKind::InsideExisting)],
+        ),
+        (
+            "jar xf bundle.jar",
+            &[("jar xf", ".", WriteKind::InsideExisting)],
+        ),
+        (
+            "jar -xf bundle.jar",
+            &[("jar -x", ".", WriteKind::InsideExisting)],
+        ),
+        (
+            "bsdtar -xf bundle.tar -C sub",
+            &[("tar -x", "sub", WriteKind::InsideExisting)],
+        ),
+        (
+            "python3 -m zipfile -e bundle.zip sub",
+            &[("python -m", "sub", WriteKind::InsideExisting)],
+        ),
+        ("7z l bundle.7z", &[]),
+        ("ar t bundle.a", &[]),
+        ("jar tf bundle.jar", &[]),
+        // An archive on stdin has no name to give, so nothing is named.
+        (
+            "cpio -i < bundle.cpio",
+            &[("cpio -i", "-", WriteKind::Unreadable)],
+        ),
+        (
+            "pax -r < bundle.pax",
+            &[("pax -r", "-", WriteKind::Unreadable)],
+        ),
+        // What an unpacker does that is not unpacking is a write this module does not read.
+        (
+            "7z a bundle.7z src",
+            &[("a write by 7z", "-", WriteKind::Unreadable)],
+        ),
+        (
+            "ar r bundle.a src/main.rs",
+            &[("a write by ar", "-", WriteKind::Unreadable)],
+        ),
+        (
             "xargs rm < files.txt",
-            &[("a write by xargs", "-", WriteKind::Unreadable)],
+            &[],
         ),
         (
             "docker ps",
-            &[("a write by docker", "-", WriteKind::Unreadable)],
+            &[],
         ),
         (
             "time rm notes_old.md",
@@ -685,7 +901,8 @@ fn the_table_of_writes_a_command_makes() {
             "git rm notes_old.md",
             &[("git rm", "-", WriteKind::Unreadable)],
         ),
-        ("git push", &[("git push", "-", WriteKind::Unreadable)]),
+        // A push moves commits, not files: `network` says what it sends.
+        ("git push", &[]),
         (
             "git worktree add ../x",
             &[("git worktree", "-", WriteKind::Unreadable)],
@@ -788,6 +1005,8 @@ fn a_plain_argv_is_read_as_written() {
             path: Some(tree.root.join("copied.md")),
             kind: WriteKind::InsideNew,
             how: "cp".to_string(),
+            unpacks: None,
+            removes: false,
         }]
     );
     // A word of an argv is literal even when it looks like something the shell would expand.
@@ -882,34 +1101,120 @@ fn reading_names_no_target() {
     }
 }
 
-/// The rule the table must never break: a program that is not positively known to read yields a
-/// target, so no command is ever read as "writes nothing" just because this module has not met
-/// the program it names. The list is short on purpose — `jq` and `rg` have options that write or
-/// run a program, and are read as writers until someone has read every option of them.
+/// The rule the table must never break: a program that is not positively known to read is
+/// reported, never left to silence. It is reported **once** — either as a write this module cannot
+/// name, or as a program the network analyzer speaks for — and never as a command that writes
+/// nothing. A program that reaches no network and is unknown to both analyzers is the network
+/// module's `unknown tool`, because that module reads every program in the command and holds the
+/// free-text channel that can name it.
 #[test]
-fn a_program_that_is_not_known_to_read_is_taken_to_write() {
+fn a_program_that_is_not_known_to_read_is_reported_once() {
     let tree = Tree::new();
     for script in [
         "make",
         "cargo build --release",
         "python3 -c 'import os'",
-        "rg TODO src",
-        "jq . README.md",
-        "gzip README.md",
+        "rg --pre unzip TODO src",
+        "jq '. > \"out.json\"' README.md",
+        "awk '{print > \"out.txt\"}' README.md",
+        // The programs whose writes neither module can name, from either side.
+        "cpio -i < bundle.cpio",
+        "pax -r < bundle.pax",
+        "7z a bundle.7z src",
+        "zip bundle.zip src",
         "npm ci",
         "docker ps",
+        "mktemp",
         "mv-not-known notes_old.md",
         "/usr/local/bin/deploy.sh",
     ] {
+        let command = vec!["bash".to_string(), "-lc".to_string(), script.to_string()];
+        let here = tree.findings(script);
+        let there = network_findings(&command, &RiskContext::default()).effects;
+        let named_here = here
+            .iter()
+            .filter(|target| target.kind == WriteKind::Unreadable)
+            .count();
+        let named_there = there
+            .iter()
+            .filter(|effect| matches!(effect, NetworkEffect::Unreadable { .. }))
+            .count();
+        assert_eq!(
+            named_here + named_there,
+            1,
+            "{script}: writes {here:?}, network {there:?}"
+        );
+    }
+    // A wrapper does not hide the write, and does not double it either: `make` is spoken for once.
+    let found = tree.findings("sudo make install");
+    assert!(found.is_empty(), "{found:?}");
+}
+
+/// The unpackers, in every spelling their programs accept. Each claims one write: the archive it
+/// read and, when the words name one, the directory its members land in. The files themselves are
+/// written inside the archive — they can be `../x`, absolute, or a symlink, and they land on
+/// whatever is in the way — so none of these may ever come out `[YES]`, whatever the destination
+/// looks like on its own.
+#[test]
+fn an_unpacker_names_its_archive_and_is_never_a_clean_read() {
+    let tree = Tree::new();
+    let cases: &[(&str, &str, Option<&str>)] = &[
+        ("tar xf bundle.tar", "bundle.tar", None),
+        ("tar -xf bundle.tar", "bundle.tar", None),
+        ("tar xzf bundle.tar.gz", "bundle.tar.gz", None),
+        ("tar -xzf bundle.tar.gz -C sub", "bundle.tar.gz", Some("sub")),
+        (
+            "tar --extract --file=bundle.tar --directory=sub",
+            "bundle.tar",
+            Some("sub"),
+        ),
+        ("unzip bundle.zip", "bundle.zip", None),
+        ("unzip -o bundle.zip -d sub", "bundle.zip", Some("sub")),
+        ("7z x bundle.7z", "bundle.7z", None),
+        ("7za e bundle.7z", "bundle.7z", None),
+        ("7z x bundle.7z -ounpacked", "bundle.7z", Some("unpacked")),
+        ("ar x bundle.a", "bundle.a", None),
+        ("jar xf bundle.jar", "bundle.jar", None),
+        ("bsdtar -xf bundle.tar", "bundle.tar", None),
+        ("python3 -m zipfile -e bundle.zip sub", "bundle.zip", Some("sub")),
+        ("python3 -m tarfile -e bundle.tar sub", "bundle.tar", Some("sub")),
+    ];
+    for (script, archive, into) in cases {
         let found = tree.findings(script);
         assert_eq!(found.len(), 1, "{script}: {found:?}");
-        assert_eq!(found[0].kind, WriteKind::Unreadable, "{script}: {found:?}");
-        assert_eq!(found[0].path, None, "{script}: {found:?}");
+        let unpacks = found[0]
+            .unpacks
+            .as_ref()
+            .unwrap_or_else(|| panic!("{script}: no unpacking claimed in {found:?}"));
+        assert_eq!(unpacks.archive, *archive, "{script}: {found:?}");
+        assert_eq!(unpacks.into.as_deref(), *into, "{script}: {found:?}");
+
+        let command = vec!["bash".to_string(), "-lc".to_string(), script.to_string()];
+        let assessment = assess_command(&command, &tree.context());
+        assert_ne!(
+            assessment.level,
+            RiskLevel::Green,
+            "{script}: {}",
+            assessment.classifier_line()
+        );
     }
-    // A wrapper does not hide the write, and does not double it either.
-    let found = tree.findings("sudo make install");
-    assert_eq!(found.len(), 1, "{found:?}");
-    assert_eq!(found[0].kind, WriteKind::Unreadable, "{found:?}");
+
+    // A listing reads the archive and writes nothing, and so is not held anywhere.
+    for script in [
+        "tar tf bundle.tar",
+        "tar tvf bundle.tar",
+        "tar -tzf bundle.tar.gz",
+        "unzip -l bundle.zip",
+        "unzip -t bundle.zip",
+        "unzip -p bundle.zip NOTES.txt",
+        "7z l bundle.7z",
+        "7z t bundle.7z",
+        "ar t bundle.a",
+        "jar tf bundle.jar",
+    ] {
+        let found = tree.findings(script);
+        assert!(found.is_empty(), "{script}: {found:?}");
+    }
 }
 
 /// The names `-O` and `-P` take from a URL: the last part of its path, without a query.
@@ -964,6 +1269,8 @@ fn a_command_running_outside_the_launch_directory_writes_outside_it() {
             path: Some(tree.base.join("outside/newfile")),
             kind: WriteKind::OutsideNew,
             how: ">".to_string(),
+            unpacks: None,
+            removes: false,
         }]
     );
 

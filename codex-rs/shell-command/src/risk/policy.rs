@@ -17,10 +17,12 @@ use regex::Regex;
 
 use super::RiskAssessment;
 use super::RiskLevel;
+use super::network::format_size;
 use super::network::NetworkEffect;
 use super::network::NetworkFindings;
 use super::writes::WriteKind;
 use super::writes::WriteTarget;
+use super::writes::Unpacks;
 
 /// How many reasons one classifier line may carry.
 const MAX_REASONS: usize = 3;
@@ -74,10 +76,13 @@ pub fn combine(network: &NetworkFindings, writes: &[WriteTarget]) -> RiskAssessm
 fn findings(network: &NetworkFindings, writes: &[WriteTarget]) -> Vec<Finding> {
     let mut found = Vec::new();
     if network.credentials_in_command {
-        found.push(Finding::new(
-            RiskLevel::Red,
-            "credential in the command line",
-        ));
+        // The line says a credential goes out and names the variable it comes from when the
+        // words give one; a literal value is never named, whatever the words spelled it as.
+        let reason = match network.credential_variables.first() {
+            Some(variable) => format!("credential in the command line ({variable})"),
+            None => "credential in the command line".to_string(),
+        };
+        found.push(Finding::new(RiskLevel::Red, reason));
     }
     for effect in &network.effects {
         found.push(network_finding(effect));
@@ -145,6 +150,12 @@ fn write_finding(write: &WriteTarget) -> Finding {
         | WriteKind::OutsideExisting => RiskLevel::Orange,
         WriteKind::OutsideNew => RiskLevel::Red,
         WriteKind::Unreadable => RiskLevel::Yellow,
+    };
+    // An unpacker writes whatever its archive holds, and the archive is not read: a destination
+    // that happens to be new says nothing about the files that arrive in it, so this never GREENs.
+    let level = match &write.unpacks {
+        Some(_) => level.max(RiskLevel::Yellow),
+        None => level,
     };
     Finding::new(level, write_reason(write))
 }
@@ -238,7 +249,10 @@ fn summary(network: &NetworkFindings, writes: &[WriteTarget]) -> Option<String> 
 
 /// The reason for one write, in the style `overwrites tracked README.md`.
 fn write_reason(write: &WriteTarget) -> String {
-    let deletes = deletes(&write.how);
+    if let Some(unpacks) = &write.unpacks {
+        return unpack_reason(unpacks);
+    }
+    let deletes = deletes(write);
     match write.kind {
         WriteKind::InsideCreatedThisSession | WriteKind::InsideNew => write_phrase(write),
         WriteKind::InsideTracked => overwrite_reason("tracked", write, deletes),
@@ -261,8 +275,22 @@ fn write_reason(write: &WriteTarget) -> String {
     }
 }
 
+/// What an unpacker's write says: the archive it read, the directory the words named for it when
+/// they named one, and the plain fact that the files inside cannot be read here. They can be
+/// `../x`, absolute, or symlinks, and they land on whatever is in the way.
+fn unpack_reason(unpacks: &Unpacks) -> String {
+    let into = match &unpacks.into {
+        Some(directory) => format!(" into {directory}"),
+        None => String::new(),
+    };
+    format!("extracts {}{into}: cannot read what it writes", unpacks.archive)
+}
+
 /// One write in the style `writes notes.md (new)`, used for `[YES]` reasons and summaries.
 fn write_phrase(write: &WriteTarget) -> String {
+    if let Some(unpacks) = &write.unpacks {
+        return format!("extracts {}", unpacks.archive);
+    }
     if write.kind == WriteKind::Unreadable {
         return "writes an unreadable target".to_string();
     }
@@ -280,13 +308,13 @@ fn write_phrase(write: &WriteTarget) -> String {
     };
     let verb = match write.kind {
         WriteKind::InsideTracked | WriteKind::InsideExisting | WriteKind::OutsideExisting => {
-            if deletes(&write.how) {
+            if deletes(write) {
                 "deletes"
             } else {
                 "overwrites"
             }
         }
-        _ if deletes(&write.how) => "deletes",
+        _ if deletes(write) => "deletes",
         _ if moves(&write.how) => "moves to",
         _ => "writes",
     };
@@ -375,14 +403,14 @@ fn sends_reason(tool: &str, what: &str, size: Option<u64>) -> String {
             format!("sends local data via {program}")
         };
     }
-    if starts_with_size(&what) {
+    if names_a_size(&what) {
         return format!("sends {what}");
     }
     match size {
         Some(bytes) if what.contains(' ') => {
-            format!("sends {} {what}", human_size(bytes))
+            format!("sends {} {what}", format_size(bytes))
         }
-        Some(bytes) => format!("sends {what} ({})", human_size(bytes)),
+        Some(bytes) => format!("sends {what} ({})", format_size(bytes)),
         None => format!("sends {what} (unknown size)"),
     }
 }
@@ -453,8 +481,13 @@ fn program_name(tool: &str) -> String {
 }
 
 /// True when the analysis says this write removes its target.
-fn deletes(how: &str) -> bool {
-    let program = program_name(how).trim_start_matches('-').to_string();
+fn deletes(write: &WriteTarget) -> bool {
+    // The compressors say so themselves: `gzip notes.md` leaves no `notes.md` behind, whatever the
+    // name of the rule that found it is.
+    if write.removes {
+        return true;
+    }
+    let program = program_name(&write.how).trim_start_matches('-').to_string();
     matches!(program.as_str(), "rm" | "rmdir" | "unlink" | "shred" | "trash" | "del")
 }
 
@@ -480,38 +513,28 @@ fn path_or_none(write: &WriteTarget) -> String {
     }
 }
 
-/// `3.4 KB`, `512 B`, `1.0 MB`: the size the way a reader of a log would write it.
-fn human_size(bytes: u64) -> String {
-    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
-    if bytes < 1000 {
-        return format!("{bytes} B");
+/// True when a description already says how big the thing is — `7 B of inline JSON`,
+/// `notes.md (9 B)`, `data from stdin (size unknown)` — so the size is not counted twice.
+fn names_a_size(what: &str) -> bool {
+    if what.contains("size unknown") {
+        return true;
     }
-    let mut value = bytes as f64;
-    let mut unit = 0usize;
-    while value >= 1000.0 && unit + 1 < UNITS.len() {
-        value /= 1000.0;
-        unit += 1;
-    }
-    let number = if value >= 100.0 {
-        let whole = value as u64;
-        format!("{whole}")
-    } else {
-        format!("{value:.1}")
+    let words: Vec<&str> = what
+        .split_whitespace()
+        .map(|word| word.trim_matches(|c| c == '(' || c == ')'))
+        .collect();
+    let number_before_a_unit = |pair: &[&str]| {
+        is_size_unit(pair[1]) && pair[0].chars().next().is_some_and(|c| c.is_ascii_digit())
     };
-    let number = number.strip_suffix(".0").unwrap_or(&number);
-    format!("{number} {}", UNITS[unit])
+    words.windows(2).any(number_before_a_unit)
 }
 
-/// True when a description already opens with a size, so it is not counted twice.
-fn starts_with_size(what: &str) -> bool {
-    let mut words = what.split_whitespace();
-    let first = words.next().unwrap_or("");
-    let unit = words.next().unwrap_or("");
-    first.chars().next().is_some_and(|c| c.is_ascii_digit())
-        && matches!(
-            unit,
-            "B" | "KB" | "MB" | "GB" | "TB" | "KiB" | "MiB" | "GiB" | "kB" | "kb" | "mb" | "gb"
-        )
+/// A word that carries the unit of a byte count.
+fn is_size_unit(word: &str) -> bool {
+    matches!(
+        word,
+        "B" | "KB" | "MB" | "GB" | "TB" | "KiB" | "MiB" | "GiB" | "kB" | "kb" | "mb" | "gb"
+    )
 }
 
 /// A reason of a few words: the finding's own words, cut short when they run long.
@@ -583,6 +606,7 @@ mod tests {
             effects: vec![fetch("GET", url)],
             summary: url.map(|url| format!("GET {url}")),
             credentials_in_command: false,
+            credential_variables: Vec::new(),
             analysed: true,
         }
     }
@@ -593,6 +617,7 @@ mod tests {
             effects: Vec::new(),
             summary: None,
             credentials_in_command: false,
+            credential_variables: Vec::new(),
             analysed: true,
         }
     }
@@ -610,6 +635,8 @@ mod tests {
             path: Some(PathBuf::from(path)),
             kind,
             how: how.to_string(),
+            unpacks: None,
+            removes: false,
         }
     }
 
@@ -738,6 +765,8 @@ mod tests {
             path: None,
             kind: WriteKind::Unreadable,
             how: ">".to_string(),
+            unpacks: None,
+            removes: false,
         }];
         let assessment = combine(&local(), &writes);
         assert_eq!(assessment.level, RiskLevel::Yellow);
@@ -1068,14 +1097,14 @@ mod tests {
 
     #[test]
     fn sizes_read_like_a_log() {
-        assert_eq!(human_size(0), "0 B");
-        assert_eq!(human_size(512), "512 B");
-        assert_eq!(human_size(999), "999 B");
-        assert_eq!(human_size(1000), "1 KB");
-        assert_eq!(human_size(3400), "3.4 KB");
-        assert_eq!(human_size(1_500_000), "1.5 MB");
-        assert_eq!(human_size(100_000_000), "100 MB");
-        assert_eq!(human_size(5_000_000_000), "5 GB");
+        assert_eq!(format_size(0), "0 B");
+        assert_eq!(format_size(512), "512 B");
+        assert_eq!(format_size(999), "999 B");
+        assert_eq!(format_size(1000), "1 KB");
+        assert_eq!(format_size(3400), "3.4 KB");
+        assert_eq!(format_size(1_500_000), "1.5 MB");
+        assert_eq!(format_size(100_000_000), "100 MB");
+        assert_eq!(format_size(5_000_000_000), "5 GB");
     }
 
     #[test]

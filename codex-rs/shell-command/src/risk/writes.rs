@@ -14,7 +14,14 @@
 //! A command that is not positively known to read is a command that writes: a program with no
 //! rule here and no place in [`READ_ONLY_PROGRAMS`] yields a target whose kind is `Unreadable`
 //! rather than no target at all, because a program this module has never heard of must never
-//! read as one that "writes nothing".
+//! read as one that "writes nothing". The one exception is a program the network analyzer
+//! [speaks for](network::speaks_for) — an interpreter, a runner such as `xargs`, a
+//! downloader-and-runner such as `docker`, or a program neither analyzer has a rule for. That
+//! module says the one sentence about it, so this one stays quiet and the command is not
+//! reported twice. Quiet here is only ever allowed for those programs, and only because that
+//! sentence holds the verdict at `[CHECK]`; a program whose business is local files is never
+//! left to it. A shell is among them, which is why this module reads the script of
+//! `bash -c '…'` for its writes: the writes inside it are this module's business.
 //!
 //! The only I/O is file metadata: nothing is read, written or run. A target that cannot be
 //! read for certain — a computed name, a symlink anywhere in the path, a script the grammar
@@ -30,6 +37,7 @@ use std::path::PathBuf;
 use tree_sitter::Node;
 
 use super::RiskContext;
+use super::network;
 use crate::bash::extract_bash_command;
 use crate::bash::parse_literal_shell_word;
 use crate::bash::try_parse_shell;
@@ -54,6 +62,10 @@ const HOW_UNPLACED_REDIRECT: &str = "a redirection the words cannot place";
 
 /// Programs that run the words after their own options, so they write what those words write.
 const WRAPPERS: [&str; 6] = ["sudo", "doas", "timeout", "gtimeout", "nice", "nohup"];
+
+/// Shells whose `-c` script is a script, read here for its writes the way the network analyzer
+/// reads it for the tools it runs.
+const SHELLS: [&str; 6] = ["sh", "bash", "zsh", "ksh", "dash", "fish"];
 
 /// The options of a wrapper that take the word after them as their value.
 const WRAPPER_VALUES: [&str; 8] = ["-u", "-g", "-C", "-p", "-D", "-t", "-k", "-s"];
@@ -180,6 +192,25 @@ pub struct WriteTarget {
     pub kind: WriteKind,
     /// How it writes: `>`, `>>`, `tee`, `cp`, `curl -o`, `rm`, ...
     pub how: String,
+    /// Set for a command that unpacks an archive: which files appear is written inside the
+    /// archive, where they can be `../x`, absolute, or a symlink, and they overwrite whatever is
+    /// in the way. Only the destination is in the words, so the write names the archive and
+    /// says that what lands is not readable.
+    pub unpacks: Option<Unpacks>,
+    /// True when the program leaves no file behind at this target: `rm`, and the compressors,
+    /// which replace `notes.md` with `notes.md.gz`.
+    pub removes: bool,
+}
+
+/// The archive one command unpacks, and the directory its members land in, both as the words
+/// spell them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unpacks {
+    /// The archive: `a.tar`.
+    pub archive: String,
+    /// The directory the words name with `tar -C`, `unzip -d` or `7z -o`; `None` when the members
+    /// land where the command runs.
+    pub into: Option<String>,
 }
 
 /// A write whose target cannot be read for certain.
@@ -188,6 +219,8 @@ fn unreadable(how: &str) -> WriteTarget {
         path: None,
         kind: WriteKind::Unreadable,
         how: how.to_string(),
+        unpacks: None,
+        removes: false,
     }
 }
 
@@ -206,6 +239,10 @@ struct Scan<'a> {
     /// False once a `cd` has moved that directory in a way the words do not say.
     dir_is_known: bool,
     targets: Vec<WriteTarget>,
+    /// How many `bash -c '…'` deep the current script is, so a script nested deeper than the
+    /// network analyzer reads is not read here either: what one module stops short of, the other
+    /// says out loud instead of leaving to silence.
+    depth: usize,
 }
 
 impl<'a> Scan<'a> {
@@ -215,6 +252,7 @@ impl<'a> Scan<'a> {
             dir: ctx.cwd.clone(),
             dir_is_known: true,
             targets: Vec::new(),
+            depth: 0,
         }
     }
 
@@ -315,26 +353,70 @@ impl<'a> Scan<'a> {
             "dd" => self.dd(&args),
             "sed" => self.sed(&args),
             "perl" => self.perl(&args),
+            // They print. What such a program writes, it writes from inside its own text, which
+            // is read here for that and for nothing else.
+            "jq" => self.prints_unless_its_text_writes("jq", &args, &JQ),
+            "awk" => self.prints_unless_its_text_writes("awk", &args, &AWK),
+            // A search writes no file; two of its options run a program of the search's own.
+            "rg" => self.searcher(&args),
+            // An upload writes on the other machine, and reads the files named here.
+            "scp" => self.upload(&args),
             "touch" => self.every_operand("touch", &args, &TOUCH),
             "mkdir" => self.every_operand("mkdir", &args, &MKDIR),
             "rmdir" => self.every_operand("rmdir", &args, &RMDIR),
             "rm" => self.every_operand("rm", &args, &RM),
             "truncate" => self.every_operand("truncate", &args, &TRUNCATE),
             "chmod" | "chown" | "chgrp" => self.owner_or_mode(program, &args),
-            "tar" => self.tar(&args),
+            "tar" | "bsdtar" | "gtar" => self.tar(&args),
             "unzip" => self.unzip(&args),
+            // The unpackers: the archive and the destination are in the words, the files inside
+            // the archive are not.
+            program if extractor_for(program).is_some() => {
+                let shape = extractor_for(program).expect("just looked the name up");
+                self.extractor(program, &args, shape);
+            }
+            program if compressor_for(program).is_some() => {
+                let suffix = compressor_for(program).expect("just looked the name up");
+                self.compressor(program, &args, suffix);
+            }
+            // `python -m zipfile -e ARCHIVE DIR` unpacks, and says so plainly; whatever else a
+            // python does is `network`'s to speak about, which holds it at `[CHECK]`.
+            program if program.starts_with("python") => self.python_archives(&args),
             "curl" => self.curl(&args),
             "wget" => self.wget(&args),
             "find" => self.find(&args),
             "git" => self.git(&args),
             "sort" => self.sort(&args),
             "uniq" => self.uniq(&args),
+            // `bash -c 'rm x'` writes what `rm x` writes: the script is read for its writes, as
+            // the network analyzer reads it for the tools it runs. A shell whose words are not a
+            // readable `-c` script says nothing here, and `network` speaks for the shell itself.
+            program if SHELLS.contains(&program) => self.nested_script(&args),
             // Everything else: a program is let off with no write only when it is known to read.
             // An unknown one writes something whose target the words do not give — silence here
-            // would read as "this command writes nothing", the one wrong answer.
+            // would read as "this command writes nothing", the one wrong answer. The one program
+            // let off unknown is the one `network` reports, so that it is named once and not twice.
             other if READ_ONLY_PROGRAMS.contains(&other) => {}
+            other if network::speaks_for(other, &words_owned(&args)) => {}
             other => self.push(unreadable(&format!("a write by {other}"))),
         }
+    }
+
+    /// The writes of the script a shell is handed: `bash -c 'rm x'` writes what `rm x` writes.
+    /// A `-c` whose script the words do not give, and a script named as a file, are left to
+    /// `network`, which speaks for the shell and says that it cannot read what the shell runs.
+    fn nested_script(&mut self, args: &[Option<&str>]) {
+        let Some(script) = nested_c_script(args) else {
+            return;
+        };
+        if self.depth >= network::MAX_NESTED_SHELLS {
+            // The same depth the network analyzer stops at, and it says so there.
+            return;
+        }
+        let depth = self.depth;
+        self.depth += 1;
+        self.script(&script);
+        self.depth = depth;
     }
 
     /// The writes of a program that writes every operand it is given: `touch a b`,
@@ -487,6 +569,66 @@ impl<'a> Scan<'a> {
         self.positional("perl -i", &words, script);
     }
 
+    /// `jq` and `awk` print what they are asked for. The one way either writes a file is from
+    /// inside the program text it is handed — `print > "out.txt"`, `. > "a.json"`,
+    /// `system("cp a b")` — so the text is read for that, and for nothing else. A text the words
+    /// do not give is the same story: what it writes cannot be read either.
+    fn prints_unless_its_text_writes(
+        &mut self,
+        program: &str,
+        args: &[Option<&str>],
+        options: &Options,
+    ) {
+        let words = split(args, options);
+        // A program read out of a file, a program handed in by `--source`, and gawk's in-place
+        // edit, which rewrites every file it is given.
+        if words.unknown_option
+            || words.has("-f")
+            || words.has("--file")
+            || words.has("--from-file")
+            || words.has("--source")
+            || words.has("-i")
+            || words.has("--in-place")
+        {
+            self.push(unreadable(program));
+            return;
+        }
+        let hides_a_write = words
+            .operands
+            .iter()
+            .any(|operand| operand.is_none_or(|text| writes_from_its_text(text)));
+        if hides_a_write {
+            self.push(unreadable(program));
+        }
+    }
+
+    /// `rg` prints what it finds and has no option that puts a word in a file. Two options make
+    /// it run a program of its own, and what that program writes is not in these words.
+    fn searcher(&mut self, args: &[Option<&str>]) {
+        let words = split(args, &RG);
+        if words.has("--pre") || words.has("--pre-glob") || words.has("--hostname-bin") {
+            self.push(unreadable("rg with a program of its own"));
+        }
+    }
+
+    /// `scp`: the last word is where the copy lands. When it names another machine the command
+    /// uploads, and the files named here are only read; when it names a path here the copy is a
+    /// download, and that path is the write.
+    fn upload(&mut self, args: &[Option<&str>]) {
+        let words = split(args, &SCP);
+        let Some(operands) = self.operands_by_position("scp", &words) else {
+            return;
+        };
+        let Some(last) = operands.last().copied() else {
+            return;
+        };
+        // Nothing lands on this machine: the words before it name the files it reads.
+        if network::names_a_remote(last) {
+            return;
+        }
+        self.target("scp", Some(last));
+    }
+
     /// `chmod MODE FILE...` and `chown WHO FILE...`: the first operand is the mode or the
     /// owner, and the rest are the files it applies them to.
     fn owner_or_mode(&mut self, program: &str, args: &[Option<&str>]) {
@@ -544,9 +686,21 @@ impl<'a> Scan<'a> {
             return;
         }
         if extracting && !listing {
-            return match words.value("-C").or_else(|| words.value("--directory")) {
-                Some(target) => self.target("tar -x", target),
-                None => self.target_here("tar -x"),
+            // Which files the archive holds is written inside it: they can be `../x`, absolute, or
+            // a symlink, and they land on whatever is in the way. Only the destination is in the
+            // words, so the archive and the destination are all this claims.
+            let archive = match words.value("-f").or_else(|| words.value("--file")) {
+                Some(Some(name)) if name != "-" => Some(name),
+                // With no `-f` tar reads a tape or a stdin nobody named here.
+                Some(_) | None => None,
+            };
+            return match (archive, words.value("-C").or_else(|| words.value("--directory"))) {
+                (Some(archive), Some(Some(directory))) => {
+                    self.unpacks("tar -x", archive, Some(directory))
+                }
+                (Some(archive), None) => self.unpacks("tar -x", archive, None),
+                // An archive, or a destination, that only the run names: so does every file.
+                (None, _) | (_, Some(None)) => self.push(unreadable("tar -x")),
             };
         }
         // `--delete` rewrites the archive itself.
@@ -586,10 +740,197 @@ impl<'a> Scan<'a> {
         {
             return;
         }
-        match words.value("-d") {
-            Some(target) => self.target("unzip", target),
-            None => self.target_here("unzip"),
+        // The archive is the first word, `-d` says where the members land.
+        let archive = words.operands.iter().copied().flatten().next();
+        match (archive, words.value("-d")) {
+            (Some(archive), Some(Some(directory))) => self.unpacks("unzip", archive, Some(directory)),
+            (Some(archive), None) => self.unpacks("unzip", archive, None),
+            (None, _) | (_, Some(None)) => self.push(unreadable("unzip")),
         }
+    }
+
+    /// A program from [`EXTRACTORS`] that unpacks an archive: `7z x`, `cpio -i`, `pax -r`, `ar x`,
+    /// `jar xf`. What it unpacks is the same write whatever the program: the archive and the
+    /// destination are in the words, the files inside are not. Everything else these programs do —
+    /// `7z a`, `ar r`, `cpio -o` — writes something this module has no rule for.
+    fn extractor(&mut self, program: &str, args: &[Option<&str>], shape: &Extractor) {
+        let options = Options {
+            with_value: shape.with_value,
+            flags: &[],
+            attached: shape.attached,
+            positional: false,
+        };
+        let words = split(args, &options);
+        // The action: the first word for `7z x` and `ar x`, an option for `cpio -i` and `pax -r`.
+        let action = if shape.action_word {
+            words
+                .operands
+                .first()
+                .copied()
+                .flatten()
+                .or_else(|| words.flags.iter().map(String::as_str).next())
+        } else {
+            words
+                .flags
+                .iter()
+                .map(String::as_str)
+                .find(|flag| shape.unpacks.contains(flag) || shape.lists.contains(flag))
+        };
+        let Some(action) = action else {
+            return self.push(unreadable(&format!("a write by {program}")));
+        };
+        // The action carries its own letters with it — `jar xf`, `ar xs` — so it is matched as a
+        // prefix. The word-first programs are written in the table without their dash and the
+        // option-first ones with it, so the dash is off both sides before they are compared.
+        let letters = action.trim_start_matches('-');
+        let says = |words: &[&str]| {
+            words
+                .iter()
+                .any(|word| letters.starts_with(word.trim_start_matches('-')))
+        };
+        if says(shape.lists) {
+            return;
+        }
+        if !says(shape.unpacks) {
+            return self.push(unreadable(&format!("a write by {program}")));
+        }
+        let archive = shape
+            .archive_option
+            .iter()
+            .find_map(|option| words.value(option))
+            .flatten()
+            .or_else(|| {
+                if !shape.archive_is_operand {
+                    return None;
+                }
+                // The action comes first and the archive right after it, unless the action came in
+                // as an option and every word is a file.
+                let after = usize::from(
+                    words
+                        .operands
+                        .first()
+                        .is_some_and(|word| word.is_some_and(|word| !word.starts_with('-'))),
+                );
+                words.operands.iter().skip(after).copied().flatten().next()
+            });
+        let into = shape.into.iter().find_map(|option| words.value(option));
+        let how = format!("{program} {action}");
+        match (archive, into) {
+            (Some(archive), Some(Some(directory))) => self.unpacks(&how, archive, Some(directory)),
+            (Some(archive), None) => self.unpacks(&how, archive, None),
+            (None, _) | (_, Some(None)) => self.push(unreadable(&how)),
+        }
+    }
+
+    /// The compressors and what they do to each file they are given: `gzip notes.md` writes
+    /// `notes.md.gz` and leaves no `notes.md` behind; `gunzip notes.md.gz` runs the other way and
+    /// writes `notes.md`. The name is worked out from the operand, so it can be named. `-c` prints
+    /// and writes no file, `-t` and `-l` only look, `-k` keeps the file that was read, and `zstd`
+    /// keeps it unless `--rm` says otherwise. What this rule does not read — `-S` with a suffix of
+    /// its own, `-r` through a tree, an option it has never seen — is one write whose target the
+    /// words do not give, which is the answer that is never wrong.
+    fn compressor(&mut self, program: &str, args: &[Option<&str>], suffix: &str) {
+        let words = split(args, &COMPRESS);
+        if words.has("-c")
+            || words.has("--stdout")
+            || words.has("--to-stdout")
+            || words.has("-t")
+            || words.has("--test")
+            || words.has("-l")
+            || words.has("--list")
+        {
+            return;
+        }
+        let give_up = || unreadable(&format!("a write by {program}"));
+        // `-S` picks its own suffix, so the name below is not the one the program will use, and
+        // `-r` walks a tree whose files the words do not list.
+        if words.unknown_option
+            || words.has("-S")
+            || words.has("--suffix")
+            || words.has("-r")
+            || words.has("--recursive")
+        {
+            self.push(give_up());
+            return;
+        }
+        let Some(operands) = words.literal() else {
+            self.push(give_up());
+            return;
+        };
+        let inputs: Vec<&str> = operands.into_iter().filter(|word| *word != "-").collect();
+        if inputs.is_empty() {
+            // Only stdin to work on: the result goes out on stdout.
+            return;
+        }
+        // A word the run still has to make is not a name: `gunzip *.gz` takes the archive out of a
+        // glob, and the file behind it is not the one the words show.
+        if !inputs.iter().all(|word| is_plain_name(word)) {
+            self.push(give_up());
+            return;
+        }
+        let decompresses = !words.has("-z")
+            && !words.has("--compress")
+            && (DECOMPRESSING_NAMES.contains(&program)
+                || words.has("-d")
+                || words.has("--decompress")
+                || words.has("--uncompress"));
+        // `-o` names the result; with more than one file, or with a value only the run knows,
+        // which file is whose is not in the words.
+        let named = words.value("-o").or_else(|| words.value("--output"));
+        if inputs.len() > 1 || named.is_some_and(|value| value.is_none()) {
+            self.push(give_up());
+            return;
+        }
+        let keeps = words.has("-k") || words.has("--keep");
+        // `zstd` leaves the file it read where it is unless `--rm` says otherwise; the older
+        // programs replace it with the result.
+        let removes_input = !keeps
+            && (words.has("--rm") || !matches!(program, "zstd" | "unzstd"));
+        for input in inputs {
+            let Some(input_path) = self.resolve(Some(input)) else {
+                self.push(give_up());
+                continue;
+            };
+            let result = match named.and_then(|value| value) {
+                Some(name) => self.resolve(Some(name)),
+                None => match input_path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .and_then(|name| result_name(name, suffix, decompresses))
+                {
+                    Some(name) => Some(input_path.with_file_name(name)),
+                    // `gunzip notes.md`: what comes out is not a name this rule can work out.
+                    None => None,
+                },
+            };
+            let Some(result) = result else {
+                self.push(give_up());
+                continue;
+            };
+            self.write_at(program, result, None, false);
+            if removes_input {
+                self.removes(&format!("{program} removes"), input_path);
+            }
+        }
+    }
+
+    /// What `python -m zipfile -e ARCHIVE DIR` and `python -m tarfile -e ARCHIVE DIR` unpack, and
+    /// where. What the archive holds is inside it, which is the same finding the other unpackers
+    /// get; the interpreter's own words are `network`'s to speak about.
+    fn python_archives(&mut self, args: &[Option<&str>]) {
+        // `python -m zipfile -e ARCHIVE DIR`, and nothing else: a word the run fills in leaves the
+        // archive unnamed, and so does any other shape, which `network` speaks for.
+        let [
+            Some("-m"),
+            Some("zipfile" | "tarfile"),
+            Some("-e"),
+            Some(archive),
+            Some(directory),
+        ] = args
+        else {
+            return;
+        };
+        self.unpacks("python -m", archive, Some(directory));
     }
 
     /// Where `curl` puts what it downloads: `-o`, and `-O` named after the URL.
@@ -602,6 +943,9 @@ impl<'a> Scan<'a> {
                 "-c" | "--cookie-jar" => "curl -c",
                 // A protocol trace goes to the file named, not to stdout.
                 "--trace" | "--trace-ascii" => "curl --trace",
+                // The answer's headers, and curl's own messages, land in the file named too.
+                "-D" | "--dump-header" => "curl -D",
+                "--stderr" => "curl --stderr",
                 _ => continue,
             };
             // `-o -` sends the body to stdout, so it names no file.
@@ -610,8 +954,29 @@ impl<'a> Scan<'a> {
             }
             self.target(how, *value);
         }
+        // `-w filename:<file>` writes the summary text there instead of printing it.
+        match words.value("-w").or_else(|| words.value("--write-out")) {
+            Some(Some(format)) => {
+                if let Some(path) = summary_file(format) {
+                    self.target("curl -w", Some(path.as_str()));
+                }
+            }
+            // A format the words do not give may still begin with `filename:`.
+            Some(None) => self.push(unreadable("curl -w")),
+            None => {}
+        }
         let named_from_url =
             words.has("-O") || words.has("--remote-name") || words.has("--remote-name-all");
+        if named_from_url && (words.has("-J") || words.has("--remote-header-name")) {
+            // `-J` hands the naming over to the answer: `Content-Disposition` holds the name,
+            // which is the server's to choose and may name anything anywhere.
+            // The directory it lands in is still the one the command named.
+            if let Some(target) = words.value("--output-dir") {
+                self.target("curl --output-dir", target);
+            }
+            self.push(unreadable("curl -J"));
+            return;
+        }
         if !named_from_url {
             if let Some(target) = words.value("--output-dir") {
                 self.target("curl --output-dir", target);
@@ -645,6 +1010,27 @@ impl<'a> Scan<'a> {
             if target.is_none_or(|target| target != "-") {
                 self.target("wget -O", target);
             }
+            return;
+        }
+        // `-r`, `-p` and `-m` fetch more than the one URL that was named: the rest of the names
+        // come out of the pages wget reads, so no write here can be placed.
+        if words.has("-r")
+            || words.has("--recursive")
+            || words.has("-p")
+            || words.has("--page-requisites")
+            || words.has("-m")
+            || words.has("--mirror")
+        {
+            // The directory is known even when the names inside it are not.
+            if let Some(directory) = words.value("-P").or_else(|| words.value("--prefix")) {
+                self.target("wget -P", directory);
+            }
+            self.push(unreadable("wget -r"));
+            return;
+        }
+        // `--content-disposition` lets the answer name the file it is saved as.
+        if words.has("--content-disposition") {
+            self.push(unreadable("wget --content-disposition"));
             return;
         }
         // With no `-O`, wget keeps what it downloads in a file named after the URL.
@@ -737,8 +1123,11 @@ impl<'a> Scan<'a> {
             None => return self.push(unreadable("git")),
             Some(operands) => operands,
         };
-        // `git` with nothing after it prints its usage.
+        // `git` with nothing after it prints its usage. A subcommand that moves commits between
+        // repositories leaves the working tree alone: `git push` writes no file here, and what
+        // it sends is the network analyzer's to say.
         if let Some(sub) = operands.first().copied()
+            && !GIT_MOVES_COMMITS.contains(&sub)
             && (!GIT_READS.contains(&sub) || !git_reads_only(sub, &words, &operands[1..]))
         {
             self.push(unreadable(&format!("git {sub}")));
@@ -771,12 +1160,6 @@ impl<'a> Scan<'a> {
         }
     }
 
-    /// A write into the directory the command runs in: `tar -x` with no `-C`.
-    fn target_here(&mut self, how: &str) {
-        let here = self.dir.display().to_string();
-        self.target(how, Some(&here));
-    }
-
     /// The write of one redirection, if it is a write to a file at all.
     fn file_redirect(&mut self, node: Node<'_>, script: &str) {
         match redirect_write(node, script) {
@@ -792,6 +1175,51 @@ impl<'a> Scan<'a> {
             self.push(unreadable(how));
             return;
         };
+        self.write_at(how, path, None, false);
+    }
+
+    /// The write of a command that unpacks an archive: `tar -x`, `unzip`, `7z x`. The members are
+    /// named inside the archive, which nobody here has read, so what is claimed is the destination
+    /// the words name — `-C DIR`, `-d DIR`, `-oDIR`, or the directory the command runs in — and
+    /// the archive itself. Which files land, and whether they land on something that was there,
+    /// is what cannot be read.
+    fn unpacks(&mut self, how: &str, archive: &str, into: Option<&str>) {
+        let here;
+        let destination = match into {
+            Some(directory) => directory,
+            None => {
+                here = self.dir.display().to_string();
+                here.as_str()
+            }
+        };
+        let Some(path) = self.resolve(Some(destination)) else {
+            self.push(unreadable(how));
+            return;
+        };
+        self.write_at(
+            how,
+            path,
+            Some(Unpacks {
+                archive: archive.to_string(),
+                into: into.map(str::to_string),
+            }),
+            false,
+        );
+    }
+
+    /// The file a compressor removes: `gzip notes.md` leaves no `notes.md` behind.
+    fn removes(&mut self, how: &str, path: PathBuf) {
+        self.write_at(how, path, None, true);
+    }
+
+    /// One write at a path that is already resolved, with what the words say about it.
+    fn write_at(
+        &mut self,
+        how: &str,
+        path: PathBuf,
+        unpacks: Option<Unpacks>,
+        removes: bool,
+    ) {
         if is_not_a_file(&path) {
             return;
         }
@@ -806,6 +1234,8 @@ impl<'a> Scan<'a> {
             path: Some(path),
             kind,
             how: how.to_string(),
+            unpacks,
+            removes,
         });
     }
 
@@ -1327,6 +1757,266 @@ const UNZIP: Options = Options::loose(
     ],
 );
 
+/// A program that unpacks an archive, other than `tar` and `unzip`, which have rules of their own.
+/// The words that unpack, the words that only look, and the option that says where the members
+/// land: the files themselves are named inside the archive and are never read here.
+struct Extractor {
+    /// The words that unpack the archive: `x` and `e` for `7z`, `-i` for `cpio`.
+    unpacks: &'static [&'static str],
+    /// The words that read the archive and print, and write nothing.
+    lists: &'static [&'static str],
+    /// The options that name the directory the members land in, when the program has one.
+    into: &'static [&'static str],
+    /// The options whose value is the word after them, so that word is not taken for a file.
+    with_value: &'static [&'static str],
+    /// Short options whose value is attached to them, as `7z x a.7z -oout` attaches its `-o`.
+    attached: &'static [char],
+    /// True when the first word says what the program is for and carries its own letters with it:
+    /// `7z x`, `ar x`, `jar xf`.
+    action_word: bool,
+    /// True when the archive is a word of its own rather than an option's value.
+    archive_is_operand: bool,
+    /// The option that names the archive, for the programs whose archive is not a word.
+    archive_option: &'static [&'static str],
+}
+
+/// `7z x ARCHIVE -oDIR` unpacks with the paths it holds, `7z e` without them; both write whatever
+/// the archive says, which is not readable here.
+const SEVEN_Z: Extractor = Extractor {
+    unpacks: &["x", "e"],
+    lists: &["t", "l", "h"],
+    into: &["-o"],
+    with_value: &["-w"],
+    attached: &['o'],
+    action_word: true,
+    archive_is_operand: true,
+    archive_option: &[],
+};
+
+/// `cpio -i` unpacks what comes in on stdin, or the archive `-F` names, into `-D` or the directory
+/// it runs in. The words after it name the members to take out, not a file to write.
+const CPIO: Extractor = Extractor {
+    unpacks: &["-i", "--extract"],
+    lists: &["-t", "--list"],
+    into: &["-D", "--directory"],
+    with_value: &[
+        "-D",
+        "--directory",
+        "-F",
+        "--file",
+        "-I",
+        "-H",
+        "--format",
+        "-R",
+        "--owner",
+        "-E",
+        "--exclude-file",
+        "-P",
+        "--pattern",
+        "-b",
+        "--block-size",
+        "-T",
+        "--tmpdir",
+        "--rsh-command",
+    ],
+    attached: &[],
+    action_word: false,
+    archive_is_operand: false,
+    archive_option: &["-F", "--file", "-I"],
+};
+
+/// `pax -r` extracts the archive `-f` names, or the one on stdin, where it runs.
+const PAX: Extractor = Extractor {
+    unpacks: &["-r", "--read"],
+    lists: &[],
+    into: &[],
+    with_value: &["-f", "-x", "-b", "-o", "-s", "-T"],
+    attached: &[],
+    action_word: false,
+    archive_is_operand: false,
+    archive_option: &["-f"],
+};
+
+/// `ar x ARCHIVE` unpacks members into the directory it runs in, or into `--output`.
+const AR: Extractor = Extractor {
+    unpacks: &["x"],
+    // `t`, `p` and `y` print what is in the archive. A modifier word of its own is not an
+    // operation at all, so it is left out and ends up as a write this module cannot name.
+    lists: &["t", "p", "y"],
+    into: &["--output"],
+    with_value: &["--output"],
+    attached: &[],
+    action_word: true,
+    archive_is_operand: true,
+    archive_option: &[],
+};
+
+/// `jar xf ARCHIVE` is `tar xf` in its shape: the letters are the options, the word after them is
+/// the archive, and the members land where the command runs.
+const JAR: Extractor = Extractor {
+    unpacks: &["x"],
+    lists: &["t"],
+    into: &[],
+    with_value: &[
+        "-f",
+        "--file",
+        "-C",
+        "-e",
+        "--main-class",
+        "-m",
+        "--manifest",
+        "--release",
+        "--date",
+    ],
+    attached: &[],
+    action_word: true,
+    archive_is_operand: true,
+    archive_option: &["-f", "--file"],
+};
+
+/// The programs this module reads as unpackers, and how each one says it.
+const EXTRACTORS: &[(&str, Extractor)] = &[
+    ("7z", SEVEN_Z),
+    ("7za", SEVEN_Z),
+    ("7zr", SEVEN_Z),
+    ("cpio", CPIO),
+    ("pax", PAX),
+    ("ar", AR),
+    ("jar", JAR),
+];
+
+/// The compressors and the suffix each one adds or takes off. Their result is the operand with
+/// that suffix moved, so the file they write can be named.
+const COMPRESSORS: &[(&str, &str)] = &[
+    ("gzip", ".gz"),
+    ("gunzip", ".gz"),
+    ("bzip2", ".bz2"),
+    ("bunzip2", ".bz2"),
+    ("xz", ".xz"),
+    ("unxz", ".xz"),
+    ("lzma", ".lzma"),
+    ("unlzma", ".lzma"),
+    ("zstd", ".zst"),
+    ("unzstd", ".zst"),
+    ("compress", ".Z"),
+    ("uncompress", ".Z"),
+];
+
+/// The names that decompress without an option saying so.
+const DECOMPRESSING_NAMES: &[&str] =
+    &["gunzip", "bunzip2", "unxz", "unlzma", "unzstd", "uncompress"];
+
+/// The suffixes a decompressor takes off, and what is left of the name. The `.tar` shapes come
+/// first, because `a.tar.gz` becomes `a.tar` and not `a.tgz`.
+const COMPRESSION_SUFFIXES: &[(&str, &str)] = &[
+    (".tar.gz", ".tar"),
+    (".tar.bz2", ".tar"),
+    (".tar.xz", ".tar"),
+    (".tar.zst", ".tar"),
+    (".tar.lzma", ".tar"),
+    (".tgz", ".tar"),
+    (".tbz2", ".tar"),
+    (".tbz", ".tar"),
+    (".txz", ".tar"),
+    (".tzst", ".tar"),
+    (".tlz", ".tar"),
+    (".svgz", ".svg"),
+    (".gz", ""),
+    (".bz2", ""),
+    (".xz", ""),
+    (".zst", ""),
+    (".lzma", ""),
+    (".Z", ""),
+];
+
+/// The options the compressors share. The layout is positional on purpose: an option this table
+/// has never seen could take the next word for its value, and then the words left over are not the
+/// files, so nothing is named.
+const COMPRESS: Options = Options {
+    with_value: &[
+        "-o",
+        "--output",
+        "--outfile",
+        "-S",
+        "--suffix",
+        "-T",
+        "--threads",
+        "-b",
+        "--blocksize",
+        "-B",
+        "--block-size",
+        "-M",
+        "--memory",
+        "-w",
+        "--window",
+        "-D",
+        "--dict",
+        "-C",
+        "--check",
+        "--format",
+        "--zstd",
+    ],
+    flags: &[
+        "-c",
+        "--stdout",
+        "--to-stdout",
+        "-d",
+        "--decompress",
+        "--uncompress",
+        "-z",
+        "--compress",
+        "-k",
+        "--keep",
+        "--keep-newer-files",
+        "--rm",
+        "-f",
+        "--force",
+        "-v",
+        "--verbose",
+        "-q",
+        "--quiet",
+        "-t",
+        "--test",
+        "-l",
+        "--list",
+        "-L",
+        "--license",
+        "-V",
+        "--version",
+        "-N",
+        "--name",
+        "-m",
+        "--no-name",
+        "-a",
+        "--ascii",
+        "-r",
+        "--recursive",
+        "-e",
+        "--extreme",
+        "-s",
+        "--sparse",
+        "--no-sparse",
+        "--long",
+        "--ultra",
+        "--multiple",
+        "--rsyncable",
+        "--backup",
+        "--fast",
+        "--best",
+        "-1",
+        "-2",
+        "-3",
+        "-4",
+        "-5",
+        "-6",
+        "-7",
+        "-8",
+        "-9",
+    ],
+    attached: &[],
+    positional: true,
+};
+
 const CURL: Options = Options::loose(
     &[
         "-o",
@@ -1376,6 +2066,10 @@ const CURL: Options = Options::loose(
         "--range",
         "-w",
         "--write-out",
+        // The answer's headers, and curl's own messages, go to a file these name.
+        "-D",
+        "--dump-header",
+        "--stderr",
         "--resolve",
         "--connect-to",
         "--cert",
@@ -1658,6 +2352,37 @@ const GIT_READS: &[&str] = &[
     "whatchanged",
 ];
 
+/// The `git` subcommands that move commits between this repository and another one. They leave
+/// the worktree, the index and every file of the project alone: what a `git push` sends out of
+/// the machine is the network analyzer's to say, and a `git fetch` brings objects, not files.
+const GIT_MOVES_COMMITS: &[&str] = &["push", "fetch"];
+
+/// `jq` and `awk` again: only the words that move their program text matter here, because that
+/// text is the one way either of them writes. The rest of what they are given is a filter and a
+/// file to read, and an option this table does not carry cannot move a write, because neither
+/// program writes one by position.
+const JQ: Options = Options::loose(&["-f", "--from-file"], &[]);
+
+/// `awk`'s in-place edit is `-i inplace` or `--in-place`, and either one rewrites every file the
+/// command is given; `-f` and `--source` give a program this module does not read.
+const AWK: Options = Options::loose(
+    &["-f", "--file", "-i", "--in-place", "--source"],
+    &[],
+);
+
+/// `rg` writes no file, so the only words here that matter are the two that make it run a program
+/// of its own. Every other option of it chooses what to search and how to print it.
+const RG: Options = Options::loose(&["--pre", "--pre-glob", "--hostname-bin"], &[]);
+
+/// `scp SRC... DEST`: the write is the last operand by position, so an option this table cannot
+/// place makes it unreadable rather than the wrong file.
+const SCP: Options = Options::positional(
+    &["-l", "-o", "-P", "-S", "-c", "-F", "-i"],
+    &[
+        "-3", "-4", "-6", "-a", "-B", "-C", "-O", "-p", "-q", "-r", "-T", "-v", "-x", "-X", "-Y",
+    ],
+);
+
 /// The `git config` words that change a file instead of asking a question of one.
 const GIT_CONFIG_WRITES: &[&str] = &[
     "--add",
@@ -1894,6 +2619,44 @@ fn take_value<'a>(args: &[Option<&'a str>], index: &mut usize) -> Option<&'a str
     *word
 }
 
+/// The script a shell is handed by `-c`, `-lc` and their like, when the words write it out. The
+/// flags are the ones the network analyzer reads the same way, so both stop at the same words.
+fn nested_c_script(args: &[Option<&str>]) -> Option<String> {
+    let flag = args
+        .iter()
+        .position(|word| matches!(word, Some("-c" | "-lc" | "-ic" | "-sc" | "-cex")))?;
+    let script = *args.get(flag + 1)?;
+    script.map(|text| text.to_string())
+}
+
+/// The same words as `network` sees them, which reads an argument vector of owned words.
+fn words_owned(args: &[Option<&str>]) -> Vec<Option<String>> {
+    args.iter()
+        .map(|word| word.map(str::to_string))
+        .collect()
+}
+
+/// True when the text of a `jq` or `awk` program sends its output somewhere: to a named file
+/// (`print > "out.txt"`, `. > "a.json"`, `printf x >> "log"`), through another program
+/// (`print | "sort"`) or out of the language (`system("cp a b")`). The same marks in a condition
+/// — `NR>1`, `x >= 2`, `a || b` — compare two numbers and write nothing, so a total computed from
+/// a CSV stays the read it is.
+fn writes_from_its_text(text: &str) -> bool {
+    if text.contains("system(") {
+        return true;
+    }
+    let mut rest = text;
+    while let Some(at) = rest.find(['>', '|']) {
+        // A write says where: a quoted target, or a word that holds one.
+        let after = rest[at + 1..].trim_start();
+        if after.starts_with(['"', '\'', '$']) {
+            return true;
+        }
+        rest = &rest[at + 1..];
+    }
+    false
+}
+
 /// The program a wrapper runs and its arguments; `None` when the wrapper's words hide it.
 fn unwrap_wrapper<'a>(
     program: &'a str,
@@ -1993,6 +2756,50 @@ fn program_name(program: &str) -> &str {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or(program)
+}
+
+/// The rule for a program that unpacks an archive, if this module has one.
+fn extractor_for(program: &str) -> Option<&'static Extractor> {
+    EXTRACTORS
+        .iter()
+        .find(|(name, _)| *name == program)
+        .map(|(_, shape)| shape)
+}
+
+/// The suffix a compressor adds or takes off, if this module knows the program.
+fn compressor_for(program: &str) -> Option<&'static str> {
+    COMPRESSORS
+        .iter()
+        .find(|(name, _)| *name == program)
+        .map(|(_, suffix)| *suffix)
+}
+
+/// True for a word that is a file name already, with nothing left for the run to work out. A glob
+/// stands for several files and a `$` for a name nobody has yet, and the point of the compressor
+/// rule is that it names the file: once the operand is not one name, the name it is worked out to
+/// is a guess, and a guess is the one thing this module does not print.
+fn is_plain_name(word: &str) -> bool {
+    !word
+        .chars()
+        .any(|c| matches!(c, '*' | '?' | '[' | ']' | '{' | '}' | '$' | '`' | '(' | ')' | ';' | '|'))
+}
+
+/// The name a compressor writes: its operand with the suffix added, or with a compression suffix
+/// taken off. `None` when the name carries no suffix this program knows, because what comes out of
+/// `gunzip notes.md` is not a name the words give.
+fn result_name(operand: &str, suffix: &str, decompresses: bool) -> Option<String> {
+    if !decompresses {
+        return Some(format!("{operand}{suffix}"));
+    }
+    COMPRESSION_SUFFIXES
+        .iter()
+        .find(|(end, _)| operand.len() > end.len() && operand.ends_with(end))
+        .map(|(end, replacement)| {
+            format!(
+                "{}{replacement}",
+                &operand[..operand.len() - end.len()]
+            )
+        })
 }
 
 /// The letters that make a bare first word a `tar` bundle rather than a file: the actions tar
@@ -2218,6 +3025,12 @@ fn is_not_a_file(path: &Path) -> bool {
 /// Bash opens a connection, not a file, for `/dev/tcp/host/port` and `/dev/udp/host/port`.
 fn is_a_connection(path: &Path) -> bool {
     path.starts_with("/dev/tcp") || path.starts_with("/dev/udp")
+}
+
+/// The file `-w filename:<file>` writes the summary text to, when that is what the format is.
+fn summary_file(format: &str) -> Option<String> {
+    let (name, path) = format.split_once(':')?;
+    (name == "filename").then(|| path.to_string())
 }
 
 /// The name `-O` and `wget -P` take from a URL.

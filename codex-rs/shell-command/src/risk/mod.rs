@@ -47,7 +47,7 @@ pub struct RiskContext {
 
 /// The advisory verdict for `command` (an argv, usually `["bash", "-lc", script]`).
 pub fn assess_command(command: &[String], ctx: &RiskContext) -> RiskAssessment {
-    let network = network::network_findings(command);
+    let network = network::network_findings(command, ctx);
     let writes = writes::write_findings(command, ctx);
     policy::combine(&network, &writes)
 }
