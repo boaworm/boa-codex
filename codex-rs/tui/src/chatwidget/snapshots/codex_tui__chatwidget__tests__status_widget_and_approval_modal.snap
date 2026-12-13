@@ -1,5 +1,6 @@
 ---
 source: tui/src/chatwidget/tests/status_and_layout.rs
+assertion_line: 2577
 expression: normalized_backend_snapshot(terminal.backend())
 ---
 "                                                                                                    "
@@ -9,7 +10,6 @@ expression: normalized_backend_snapshot(terminal.backend())
 "  Reason: this is a test reason such as one that would be produced by the model                     "
 "                                                                                                    "
 "  $ echo 'hello world'                                                                              "
-"                                                                                                    "
 "                                                                                                    "
 "› 1. Yes, proceed (y)                                                                               "
 "  2. Yes, and don't ask again for [echo] in this session (a)                                        "

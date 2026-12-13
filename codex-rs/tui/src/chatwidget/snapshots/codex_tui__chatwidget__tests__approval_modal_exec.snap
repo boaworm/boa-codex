@@ -1,5 +1,6 @@
 ---
 source: tui/src/chatwidget/tests/exec_flow.rs
+assertion_line: 1455
 expression: terminal.backend().vt100().screen().contents()
 ---
 
@@ -9,7 +10,6 @@ expression: terminal.backend().vt100().screen().contents()
   Reason: this is a test reason such as one that would be produced by the model
 
   $ echo hello world
-
 
 › 1. Yes, proceed (y)                                                                               
   2. Yes, and don't ask again for [echo] in this session (a)

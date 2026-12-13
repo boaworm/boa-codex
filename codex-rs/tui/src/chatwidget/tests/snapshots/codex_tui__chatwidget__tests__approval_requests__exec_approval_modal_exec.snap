@@ -1,9 +1,10 @@
 ---
 source: tui/src/chatwidget/tests/approval_requests.rs
+assertion_line: 42
 expression: "format!(\"{buf:?}\")"
 ---
 Buffer {
-    area: Rect { x: 0, y: 0, width: 80, height: 19 },
+    area: Rect { x: 0, y: 0, width: 80, height: 18 },
     content: [
         "                                                                                ",
         "                                                                                ",
@@ -15,7 +16,6 @@ Buffer {
         "  model                                                                         ",
         "                                                                                ",
         "  $ echo hello world                                                            ",
-        "                                                                                ",
         "                                                                                ",
         "› 1. Yes, proceed (y)                                                           ",
         "  2. Yes, and don't ask again for [echo] in this session (a)                    ",
@@ -38,26 +38,26 @@ Buffer {
         x: 4, y: 9, fg: Rgb(137, 180, 250), bg: Reset, underline: Reset, modifier: NONE,
         x: 8, y: 9, fg: Rgb(205, 214, 244), bg: Reset, underline: Reset, modifier: NONE,
         x: 20, y: 9, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
-        x: 0, y: 12, fg: Reset, bg: Reset, underline: Reset, modifier: BOLD | REVERSED,
-        x: 0, y: 13, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
-        x: 5, y: 13, fg: Green, bg: Reset, underline: Reset, modifier: BOLD,
-        x: 8, y: 13, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
-        x: 58, y: 13, fg: Reset, bg: Reset, underline: Reset, modifier: BOLD,
-        x: 59, y: 13, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
+        x: 0, y: 11, fg: Reset, bg: Reset, underline: Reset, modifier: BOLD | REVERSED,
+        x: 0, y: 12, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
+        x: 5, y: 12, fg: Green, bg: Reset, underline: Reset, modifier: BOLD,
+        x: 8, y: 12, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
+        x: 58, y: 12, fg: Reset, bg: Reset, underline: Reset, modifier: BOLD,
+        x: 59, y: 12, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
+        x: 5, y: 13, fg: Red, bg: Reset, underline: Reset, modifier: BOLD,
+        x: 7, y: 13, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
+        x: 38, y: 13, fg: Reset, bg: Reset, underline: Reset, modifier: BOLD,
+        x: 39, y: 13, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
         x: 5, y: 14, fg: Red, bg: Reset, underline: Reset, modifier: BOLD,
         x: 7, y: 14, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
-        x: 38, y: 14, fg: Reset, bg: Reset, underline: Reset, modifier: BOLD,
-        x: 39, y: 14, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
         x: 5, y: 15, fg: Red, bg: Reset, underline: Reset, modifier: BOLD,
         x: 7, y: 15, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
-        x: 5, y: 16, fg: Red, bg: Reset, underline: Reset, modifier: BOLD,
-        x: 7, y: 16, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
-        x: 48, y: 16, fg: Reset, bg: Reset, underline: Reset, modifier: BOLD,
-        x: 51, y: 16, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
-        x: 2, y: 18, fg: Reset, bg: Reset, underline: Reset, modifier: DIM,
-        x: 8, y: 18, fg: Reset, bg: Reset, underline: Reset, modifier: BOLD,
-        x: 13, y: 18, fg: Reset, bg: Reset, underline: Reset, modifier: DIM,
-        x: 28, y: 18, fg: Reset, bg: Reset, underline: Reset, modifier: BOLD,
-        x: 31, y: 18, fg: Reset, bg: Reset, underline: Reset, modifier: DIM,
+        x: 48, y: 15, fg: Reset, bg: Reset, underline: Reset, modifier: BOLD,
+        x: 51, y: 15, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
+        x: 2, y: 17, fg: Reset, bg: Reset, underline: Reset, modifier: DIM,
+        x: 8, y: 17, fg: Reset, bg: Reset, underline: Reset, modifier: BOLD,
+        x: 13, y: 17, fg: Reset, bg: Reset, underline: Reset, modifier: DIM,
+        x: 28, y: 17, fg: Reset, bg: Reset, underline: Reset, modifier: BOLD,
+        x: 31, y: 17, fg: Reset, bg: Reset, underline: Reset, modifier: DIM,
     ]
 }
