@@ -7,6 +7,7 @@ use crate::PluginProviderFuture;
 use crate::PluginProviders;
 use crate::PluginsThreadState;
 use crate::install_plugin_providers;
+use crate::test_support::assert_test_codex_home;
 use codex_core_plugins::ExecutorPluginProvider;
 use codex_core_plugins::PluginCatalog;
 use codex_core_plugins::PluginCatalogEntry;
@@ -37,6 +38,7 @@ async fn cloud_source_policy_skips_startup_discovery() -> anyhow::Result<()> {
         .fallback_cwd(Some(home.path().to_path_buf()))
         .build()
         .await?;
+    assert_test_codex_home(&config);
     config.features.enable(Feature::Plugins)?;
     config.features.disable(Feature::Apps)?;
     let provider = Arc::new(CloudProvider::default());
@@ -80,6 +82,7 @@ async fn disabling_plugins_clears_cloud_catalog_and_skips_discovery() -> anyhow:
         .fallback_cwd(Some(config_home.path().to_path_buf()))
         .build()
         .await?;
+    assert_test_codex_home(&config);
     let provider = Arc::new(CloudProvider::default());
     let mut builder = ExtensionRegistryBuilder::new();
     let providers = PluginProviders::new(Arc::new(ExecutorPluginProvider::new(Arc::new(
@@ -177,6 +180,7 @@ async fn account_change_clears_hosted_plugins_before_waiting_for_executor() -> a
         .fallback_cwd(Some(home.path().to_path_buf()))
         .build()
         .await?;
+    assert_test_codex_home(&config);
     config.features.enable(Feature::Plugins)?;
     let manager = Arc::new(EnvironmentManager::default_for_tests());
     manager

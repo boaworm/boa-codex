@@ -1,3 +1,8 @@
+// Local patch: registers a local endpoint for the unit-test binary, which builds a `Config`
+// with no provider. See `test-provider-support`.
+#[cfg(test)]
+use codex_test_provider_support as _;
+
 use codex_core::config::Config;
 use codex_extension_api::ExtensionFuture;
 use codex_extension_api::ExtensionRegistryBuilder;
@@ -51,6 +56,9 @@ pub fn install(builder: &mut ExtensionRegistryBuilder<Config>) {
     builder.mcp_server_contributor(std::sync::Arc::new(HostedPluginRuntimeExtension));
 }
 
+#[cfg(test)]
+#[path = "test_support.rs"]
+mod test_support;
 #[cfg(test)]
 #[path = "lib_tests.rs"]
 mod tests;

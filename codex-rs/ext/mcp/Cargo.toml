@@ -36,6 +36,7 @@ core_test_support = { workspace = true }
 axum = { workspace = true }
 codex-exec-server-test-support = { workspace = true }
 codex-login = { workspace = true }
+codex-test-provider-support = { workspace = true }
 futures = { workspace = true }
 pretty_assertions = { workspace = true }
 tempfile = { workspace = true }

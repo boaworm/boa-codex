@@ -1,6 +1,7 @@
 //! Verifies merged MCPs follow the enabled environment scope while preserving all package identities.
 
 use super::*;
+use crate::test_support::assert_test_codex_home;
 use codex_config::McpServerTransportConfig;
 use codex_config::types::PluginsConfigToml;
 use codex_core::config::ConfigBuilder;
@@ -18,6 +19,7 @@ async fn merged_mcp_declarations_require_an_executor_location() -> anyhow::Resul
         .cli_overrides(vec![("features.plugins".to_string(), true.into())])
         .build()
         .await?;
+    assert_test_codex_home(&config);
     let mut entry = PluginCatalogEntry {
         enabled: true,
         id: PluginIdentity::Remote {
