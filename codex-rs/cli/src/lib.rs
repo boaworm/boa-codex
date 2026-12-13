@@ -89,6 +89,20 @@ pub struct SeatbeltCommand {
     #[arg(long = "log-denials", default_value_t = false)]
     pub log_denials: bool,
 
+    /// Let the sandboxed command use the GPU: `metal` allows the GPU driver's IOKit
+    /// user clients and the Metal compiler service. Repeatable or comma separated.
+    /// Off by default, and it adds to `sandbox_gpu` in config.toml. Trade-off: the
+    /// sandboxed command carries the GPU driver's attack surface. The rules are
+    /// unverified until scripts/metal-probe/check.sh passes; see
+    /// docs/sandbox_gpu_macos.md.
+    #[arg(
+        long = "sandbox-gpu",
+        value_name = "NAME",
+        value_delimiter = ',',
+        value_parser = codex_utils_cli::parse_sandbox_gpu
+    )]
+    pub sandbox_gpu: Vec<codex_protocol::sandbox_gpu::SandboxGpu>,
+
     #[clap(skip)]
     pub config_overrides: CliConfigOverrides,
 

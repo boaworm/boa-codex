@@ -78,9 +78,18 @@ pub async fn start_command_under_seatbelt(
         include_managed_config,
         allow_unix_sockets,
         log_denials,
+        sandbox_gpu,
         config_overrides,
         command,
     } = command;
+    // Same route as the Linux helper: the families become a session flag, the loader adds
+    // them to `sandbox_gpu`, and the Seatbelt policy reads them from the exec request.
+    let mut config_overrides = config_overrides;
+    if !sandbox_gpu.is_empty() {
+        config_overrides
+            .raw_overrides
+            .push(codex_utils_cli::sandbox_gpu_config_override(&sandbox_gpu));
+    }
     let managed_requirements_mode = ManagedRequirementsMode::for_profile_invocation(
         &permissions_profile,
         include_managed_config,

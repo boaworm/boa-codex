@@ -6,6 +6,7 @@ use codex_network_proxy::ManagedNetworkSandboxContext;
 use codex_protocol::permissions::FileSystemPolicyProjection;
 use codex_protocol::permissions::FileSystemSandboxPolicy;
 use codex_protocol::permissions::NetworkSandboxPolicy;
+use codex_protocol::sandbox_gpu::SandboxGpu;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -52,6 +53,7 @@ impl SandboxBackend for Seatbelt<'_> {
             },
             profile,
             self.allowed_symlinked_codex_home,
+            &exec.sandbox_gpu,
         )
         .map_err(|SeatbeltPreparationError::FileSystem(message)| {
             SandboxTransformError::SeatbeltPreparation(message)
@@ -809,6 +811,7 @@ fn create_seatbelt_command_args(
         args,
         MacosSeatbeltProfile::Process,
         /*allowed_symlinked_codex_home*/ None,
+        /*sandbox_gpus*/ &[],
     )
     .map_err(|err| err.to_string())
 }
@@ -817,6 +820,7 @@ pub(crate) fn create_seatbelt_command_args_with_profile(
     args: CreateSeatbeltCommandArgsParams<'_>,
     profile: MacosSeatbeltProfile,
     allowed_symlinked_codex_home: Option<&AbsolutePathBuf>,
+    sandbox_gpus: &[SandboxGpu],
 ) -> Result<Vec<String>, SeatbeltPreparationError> {
     let CreateSeatbeltCommandArgsParams {
         command,
@@ -1012,6 +1016,15 @@ pub(crate) fn create_seatbelt_command_args_with_profile(
              (allow sysctl-read (sysctl-name \"sysctl.proc_translated\"))",
             codex_protocol::container_runtime::APPLE_CONTAINER_MACH_SERVICE_PREFIX
         ));
+    }
+    // boa-codex: GPU access for sandboxed commands (docs/sandbox_gpu_macos.md). The text is
+    // empty unless the request names SandboxGpu::Metal, and it uses no `(param ...)`, so no
+    // `-D` argument travels with it. After the `(deny mach-lookup (xpc-service-name-prefix
+    // ""))` above, which would otherwise swallow the Metal shader compiler, and before every
+    // deny that has to stay last.
+    let gpu_policy = crate::seatbelt_gpu::seatbelt_gpu_policy(sandbox_gpus);
+    if !gpu_policy.is_empty() {
+        policy_sections.push(gpu_policy);
     }
     policy_sections.push(deny_read_policy);
     // Renaming an allowed ancestor relocates its protected descendants past
