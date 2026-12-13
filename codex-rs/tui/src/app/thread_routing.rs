@@ -382,6 +382,7 @@ impl App {
                     permission_origins: params.permission_origins.clone(),
                     additional_permissions,
                     cwd: params.cwd.as_ref().map(|cwd| cwd.as_str().to_string()),
+                    risk: params.risk.clone().map(Into::into),
                 };
                 Some(ThreadInteractiveRequest::Approval(ApprovalRequest::Exec(
                     approval,

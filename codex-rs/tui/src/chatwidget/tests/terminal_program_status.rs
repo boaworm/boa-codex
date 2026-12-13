@@ -33,6 +33,7 @@ async fn session_status_follows_existing_lifecycle_state() {
             permission_origins: None,
             additional_permissions: None,
             available_decisions: None,
+            risk: None,
         },
     );
     states.push(chat.desired_program_status());

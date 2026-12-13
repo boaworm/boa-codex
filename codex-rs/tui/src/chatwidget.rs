@@ -853,6 +853,7 @@ fn exec_approval_request_from_params(
         proposed_execpolicy_amendment: params.proposed_execpolicy_amendment,
         proposed_network_policy_amendments: params.proposed_network_policy_amendments,
         available_decisions: params.available_decisions,
+        risk: params.risk.map(Into::into),
     }
 }
 

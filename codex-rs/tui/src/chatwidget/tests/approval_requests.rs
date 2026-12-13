@@ -26,6 +26,7 @@ async fn exec_approval_emits_proposed_command_and_decision_history() {
         permission_origins: None,
         additional_permissions: None,
         available_decisions: None,
+        risk: None,
     };
     handle_exec_approval_request(&mut chat, "sub-short", ev);
 
@@ -420,6 +421,7 @@ async fn exec_approval_uses_approval_id_when_present() {
             permission_origins: None,
             additional_permissions: None,
             available_decisions: None,
+            risk: None,
         },
     );
 
@@ -465,6 +467,7 @@ async fn exec_approval_decision_truncates_multiline_and_long_commands() {
         permission_origins: None,
         additional_permissions: None,
         available_decisions: None,
+        risk: None,
     };
     handle_exec_approval_request(&mut chat, "sub-multi", ev_multi);
     let proposed_multi = drain_insert_history(&mut rx);
@@ -517,6 +520,7 @@ async fn exec_approval_decision_truncates_multiline_and_long_commands() {
         permission_origins: None,
         additional_permissions: None,
         available_decisions: None,
+        risk: None,
     };
     handle_exec_approval_request(&mut chat, "sub-long", ev_long);
     let proposed_long = drain_insert_history(&mut rx);

@@ -30,6 +30,7 @@ async fn program_status_tracks_live_results_and_resolved_approvals() {
             permission_origins: None,
             additional_permissions: None,
             available_decisions: None,
+            risk: None,
         },
     );
     statuses.push(chat.desired_program_status());

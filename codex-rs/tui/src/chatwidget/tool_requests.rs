@@ -338,6 +338,7 @@ impl ChatWidget {
             permission_origins: ev.permission_origins,
             additional_permissions: ev.additional_permissions,
             cwd: Some(ev.cwd.as_path().display().to_string()),
+            risk: ev.risk,
         });
         self.bottom_pane
             .push_approval_request(request, &self.config.features);

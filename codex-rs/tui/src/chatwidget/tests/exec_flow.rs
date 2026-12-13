@@ -1428,6 +1428,7 @@ async fn approval_modal_exec_snapshot() -> anyhow::Result<()> {
         permission_origins: None,
         additional_permissions: None,
         available_decisions: None,
+        risk: None,
     };
     handle_exec_approval_request(&mut chat, "sub-approve", ev);
     // Render to a fixed-size test terminal and snapshot.
@@ -1486,6 +1487,7 @@ async fn approval_modal_exec_without_reason_snapshot() -> anyhow::Result<()> {
         permission_origins: None,
         additional_permissions: None,
         available_decisions: None,
+        risk: None,
     };
     handle_exec_approval_request(&mut chat, "sub-approve-noreason", ev);
 
@@ -1532,6 +1534,7 @@ async fn approval_modal_exec_multiline_prefix_hides_execpolicy_option_snapshot()
         permission_origins: None,
         additional_permissions: None,
         available_decisions: None,
+        risk: None,
     };
     handle_exec_approval_request(&mut chat, "sub-approve-multiline-trunc", ev);
 

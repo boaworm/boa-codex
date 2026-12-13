@@ -207,6 +207,7 @@ mod tests {
             permission_origins: None,
             additional_permissions: None,
             available_decisions: None,
+            risk: None,
         }
     }
 

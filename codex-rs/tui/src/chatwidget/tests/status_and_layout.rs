@@ -2562,6 +2562,7 @@ async fn status_widget_and_approval_modal_snapshot() {
         permission_origins: None,
         additional_permissions: None,
         available_decisions: None,
+        risk: None,
     };
     handle_exec_approval_request(&mut chat, "sub-approve-exec", ev);
 

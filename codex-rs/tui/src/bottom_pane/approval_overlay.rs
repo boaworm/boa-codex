@@ -23,6 +23,7 @@ use crate::approval_ledger;
 use crate::approval_ledger::Verdict;
 use crate::bottom_pane::BottomPaneView;
 use crate::bottom_pane::CancellationEvent;
+use crate::bottom_pane::classifier_line::ClassifierLine;
 use crate::bottom_pane::list_selection_view::ListSelectionView;
 use crate::bottom_pane::list_selection_view::SelectionItem;
 use crate::bottom_pane::list_selection_view::SelectionViewParams;
@@ -56,6 +57,7 @@ use codex_app_server_protocol::PermissionOrigins;
 use codex_app_server_protocol::RequestId;
 use codex_features::Features;
 use codex_protocol::ThreadId;
+use codex_protocol::approvals::RiskAssessment;
 use codex_protocol::permission_display::PermissionDisplayInput;
 use codex_protocol::permission_display::PermissionRowEmphasis;
 use codex_protocol::permission_display::permission_display_rows;
@@ -100,6 +102,9 @@ pub(crate) struct ExecApprovalRequest {
     pub permission_origins: Option<PermissionOrigins>,
     /// The directory the command runs in; what a remembered answer is tied to.
     pub cwd: Option<String>,
+    /// boa-codex (classifier): the advisory verdict shown on one line above the command.
+    /// `None` when the server sent no assessment, and then the prompt looks as it did before.
+    pub risk: Option<RiskAssessment>,
 }
 
 #[derive(Clone, Debug)]
@@ -1001,7 +1006,22 @@ fn build_header(request: &ApprovalRequest) -> Box<dyn Renderable> {
                     header.extend(full_cmd_lines);
                 }
             }
-            Box::new(crate::terminal_hyperlinks::HyperlinkText::new(header))
+            let command_block = Box::new(crate::terminal_hyperlinks::HyperlinkText::new(header));
+            // boa-codex (classifier): the verdict, one row of its own above everything else the
+            // prompt shows about this command. It is its own renderable rather than one more
+            // line of the header so it is cut at the end in a narrow terminal instead of
+            // wrapped, and it never pushes the answers off the screen. No assessment, no line:
+            // a prompt from an older core looks exactly as it did.
+            let header: Box<dyn Renderable> = match &request.risk {
+                Some(risk) => ColumnRenderable::with(vec![
+                    Box::new(ClassifierLine::new(risk)) as Box<dyn Renderable>,
+                    Line::from("").into(),
+                    command_block,
+                ])
+                .into(),
+                None => command_block,
+            };
+            header
         }
         ApprovalRequest::Permissions(request) => {
             let mut header: Vec<Line<'static>> = Vec::new();
@@ -1701,6 +1721,7 @@ mod tests {
     use codex_config::types::KeybindingSpec;
     use codex_config::types::KeybindingsSpec;
     use codex_config::types::TuiKeymap;
+    use codex_protocol::approvals::RiskLevel;
     use codex_protocol::models::FileSystemPermissions;
     use codex_protocol::models::NetworkPermissions;
     use codex_utils_absolute_path::AbsolutePathBuf;
@@ -1709,6 +1730,8 @@ mod tests {
     use crossterm::event::KeyModifiers;
     use insta::assert_snapshot;
     use pretty_assertions::assert_eq;
+    use ratatui::style::Color;
+    use ratatui::style::Modifier;
     use tokio::sync::mpsc::unbounded_channel;
 
     fn absolute_path(path: &str) -> AbsolutePathBuf {
@@ -1805,6 +1828,7 @@ mod tests {
             permission_origins: None,
             additional_permissions: None,
             cwd: None,
+            risk: None,
         })
     }
 
@@ -2010,6 +2034,7 @@ mod tests {
                 permission_origins: None,
                 additional_permissions: None,
                 cwd: None,
+                risk: None,
             }),
             tx,
             Features::with_defaults(),
@@ -2117,6 +2142,7 @@ mod tests {
                 permission_origins: None,
                 additional_permissions: None,
                 cwd: None,
+                risk: None,
             }),
             tx,
             Features::with_defaults(),
@@ -2200,6 +2226,7 @@ mod tests {
                 permission_origins: None,
                 additional_permissions: None,
                 cwd: None,
+                risk: None,
             }),
             tx,
             Features::with_defaults(),
@@ -2238,6 +2265,7 @@ mod tests {
                 permission_origins: None,
                 additional_permissions: None,
                 cwd: None,
+                risk: None,
             }),
             tx,
             Features::with_defaults(),
@@ -2280,6 +2308,7 @@ mod tests {
                 permission_origins: None,
                 additional_permissions: None,
                 cwd: None,
+                risk: None,
             }),
             tx,
             Features::with_defaults(),
@@ -2317,6 +2346,7 @@ mod tests {
                 permission_origins: None,
                 additional_permissions: None,
                 cwd: None,
+                risk: None,
             }),
             tx,
             Features::with_defaults(),
@@ -2378,6 +2408,7 @@ mod tests {
                 permission_origins: None,
                 additional_permissions: None,
                 cwd: None,
+                risk: None,
             }),
             tx,
             Features::with_defaults(),
@@ -2411,6 +2442,7 @@ mod tests {
             permission_origins: None,
             additional_permissions: None,
             cwd: None,
+            risk: None,
         });
 
         let view = make_overlay(exec_request, tx, Features::with_defaults());
@@ -3182,6 +3214,7 @@ mod tests {
                 ),
             }),
             cwd: None,
+            risk: None,
         });
 
         let view = make_overlay(exec_request, tx, Features::with_defaults());
@@ -3240,6 +3273,7 @@ mod tests {
                 ),
             }),
             cwd: None,
+            risk: None,
         });
 
         let view = make_overlay(exec_request, tx, Features::with_defaults());
@@ -3474,6 +3508,7 @@ mod tests {
             permission_origins: None,
             additional_permissions: None,
             cwd: None,
+            risk: None,
         });
 
         let view = make_overlay(exec_request, tx, Features::with_defaults());
@@ -3607,6 +3642,7 @@ mod tests {
                 permission_origins: None,
                 additional_permissions: None,
                 cwd: None,
+                risk: None,
             }),
             tx,
             Features::with_defaults(),
@@ -3741,6 +3777,306 @@ mod tests {
             }
         }
         assert_eq!(decision, Some(CommandExecutionApprovalDecision::Accept));
+    }
+
+    // boa-codex (classifier): the assessment, when the server sends one, is one line above the
+    // command; when it does not, the prompt is the prompt it always was.
+    fn exec_request_with_risk(command: &[&str], risk: Option<RiskAssessment>) -> ApprovalRequest {
+        let mut request = make_exec_request();
+        if let ApprovalRequest::Exec(request) = &mut request {
+            request.command = command.iter().map(|arg| (*arg).to_string()).collect();
+            request.reason = None;
+            request.risk = risk;
+        }
+        request
+    }
+
+    fn risk(level: RiskLevel, reasons: &[&str], summary: Option<&str>) -> RiskAssessment {
+        RiskAssessment {
+            level,
+            reasons: reasons.iter().map(|reason| (*reason).to_string()).collect(),
+            summary: summary.map(str::to_string),
+        }
+    }
+
+    /// What the prompt paints in `width` by `height`, one entry per row, with the OSC 8 bytes
+    /// a hyperlinked cell carries next to its text taken back out again.
+    fn overlay_rows(view: &ApprovalOverlay, width: u16, height: u16) -> Vec<String> {
+        let mut buf = Buffer::empty(Rect::new(0, 0, width, height));
+        view.render(Rect::new(0, 0, width, height), &mut buf);
+        (0..height)
+            .map(|row| {
+                (0..width)
+                    .map(|col| crate::terminal_hyperlinks::strip_osc8(buf[(col, row)].symbol()))
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect()
+    }
+
+    /// The whole prompt, as tall as it wants to be.
+    fn overlay_at(view: &ApprovalOverlay, width: u16) -> Vec<String> {
+        overlay_rows(view, width, view.desired_height(width))
+    }
+
+    /// The classifier rows, without the two columns of indentation the prompt adds, and
+    /// failing when there is not exactly one of them.
+    fn classifier_rows(rows: &[String]) -> Vec<String> {
+        let rows = rows
+            .iter()
+            .map(|row| row.trim_start().to_string())
+            .filter(|row| row.starts_with("classifier: "))
+            .collect::<Vec<_>>();
+        assert_eq!(rows.len(), 1, "exactly one line, never wrapped:\n{rows:#?}");
+        rows
+    }
+
+    #[test]
+    fn classifier_line_shows_one_line_per_level() {
+        let mut snapshots = Vec::new();
+        for (level, command, reasons) in [
+            (
+                RiskLevel::Green,
+                vec!["cat", "README.md"],
+                vec!["clean", "no outbound data", "no large requests"],
+            ),
+            (
+                RiskLevel::Yellow,
+                vec!["flyctl", "apps", "status", "--json"],
+                vec![
+                    "unknown tool flyctl",
+                    "a computed value names the host",
+                    "read-only fetch from api.fly.dev",
+                ],
+            ),
+            (
+                RiskLevel::Orange,
+                vec!["sed", "-i", "s/old/new/", "README.md"],
+                vec![
+                    "overwrites tracked README.md",
+                    "a file it did not create",
+                    "no outbound data",
+                ],
+            ),
+            (
+                RiskLevel::Red,
+                vec![
+                    "curl",
+                    "-d",
+                    "@payload.json",
+                    "https://api.example.com/v1/import",
+                ],
+                vec![
+                    "sends 3.4 KB from payload.json to api.example.com",
+                    "carries a credential in the URL",
+                    "writes ./out/response.json",
+                ],
+            ),
+        ] {
+            let (tx, _rx) = unbounded_channel::<AppEvent>();
+            let view = make_overlay(
+                exec_request_with_risk(
+                    &command,
+                    Some(risk(
+                        level,
+                        &reasons,
+                        Some("Sends payload.json to the api."),
+                    )),
+                ),
+                AppEventSender::new(tx),
+                Features::with_defaults(),
+            );
+            let rows = overlay_at(&view, /*width*/ 60);
+            let shown = rows.join("\n");
+            let line = classifier_rows(&rows).remove(0);
+            assert!(
+                line.starts_with(&format!("classifier: [{}]", level.verdict())),
+                "{line:?}"
+            );
+            assert!(
+                line.chars().count() <= 60,
+                "wider than the terminal: {line:?}"
+            );
+            assert!(
+                shown.contains("classifier:") && shown.find("classifier:") < shown.find("$ "),
+                "the line has to come above the command:\n{shown}"
+            );
+            // The longer summary goes to clients, never onto this line.
+            assert!(
+                !shown.contains("Sends payload.json to the api."),
+                "the summary was shown:\n{shown}"
+            );
+            snapshots.push(format!("{level:?} at 60 columns\n{shown}"));
+        }
+        assert_snapshot!(
+            "approval_overlay_classifier_line_each_level",
+            snapshots.join("\n\n")
+        );
+    }
+
+    // A long verdict line is cut at the end, so it stays on one row and cannot push the
+    // answers off the screen, however short the terminal is.
+    #[test]
+    fn classifier_line_stays_on_one_row_and_keeps_the_answers() {
+        let (tx, _rx) = unbounded_channel::<AppEvent>();
+        let view = make_overlay(
+            exec_request_with_risk(
+                &[
+                    "curl",
+                    "-d",
+                    "@payload.json",
+                    "https://api.example.com/v1/import",
+                ],
+                Some(risk(
+                    RiskLevel::Red,
+                    &[
+                        "sends 3.4 KB from payload.json to api.example.com",
+                        "carries a credential in the URL",
+                        "writes ./out/response.json",
+                    ],
+                    /*summary*/ None,
+                )),
+            ),
+            AppEventSender::new(tx),
+            Features::with_defaults(),
+        );
+        // One row at any width, cut at the end with the verdict whole and first.
+        for width in [40, 60] {
+            let rows = overlay_at(&view, width);
+            let line = classifier_rows(&rows).remove(0);
+            assert!(line.starts_with("classifier: [NO] "), "{line:?}");
+            assert!(line.ends_with("..."), "not cut at {width}: {line:?}");
+            assert!(line.chars().count() <= usize::from(width), "{line:?}");
+        }
+        // It cannot push the answers away, however short the prompt is.
+        for width in [40, 60] {
+            for height in 7..=14 {
+                let joined = overlay_rows(&view, width, height).join("\n");
+                assert!(
+                    joined.contains("Yes, proceed") && joined.contains("cancel"),
+                    "the answers went off the screen at {width}x{height}:\n{joined}"
+                );
+            }
+        }
+    }
+
+    // The line quotes URLs and file names out of the command, so it is escaped the same way
+    // the command is; the summary that comes with it is not shown at all.
+    #[test]
+    fn classifier_line_escapes_a_url_it_cannot_trust() {
+        let hidden_url = "https://ex\u{202e}ample.com/notes.txt";
+        let reason = format!("reads {hidden_url}");
+        let summary = format!("Downloads {hidden_url} into ./notes.txt");
+        let (tx, _rx) = unbounded_channel::<AppEvent>();
+        let view = make_overlay(
+            exec_request_with_risk(
+                &["curl", hidden_url],
+                Some(risk(
+                    RiskLevel::Yellow,
+                    &[reason.as_str()],
+                    Some(summary.as_str()),
+                )),
+            ),
+            AppEventSender::new(tx),
+            Features::with_defaults(),
+        );
+        let rows = overlay_at(&view, /*width*/ 80);
+        let rendered = rows.join("\n");
+        assert!(
+            !rendered.contains('\u{202e}'),
+            "raw U+202E reached the screen:\n{rendered}"
+        );
+        assert!(
+            rendered.contains(r"reads https://ex\u{202e}ample.com/notes.txt"),
+            "the URL is not escaped:\n{rendered}"
+        );
+        assert!(
+            !rendered.contains("Downloads"),
+            "the summary was shown:\n{rendered}"
+        );
+        assert!(classifier_rows(&rows).remove(0).chars().count() <= 80);
+        assert_snapshot!("approval_overlay_classifier_line_escaped_url", rendered);
+    }
+
+    // No assessment, nothing extra: an older core gets the prompt it has always had.
+    #[test]
+    fn no_assessment_shows_no_classifier_line() {
+        let (tx, _rx) = unbounded_channel::<AppEvent>();
+        let view = make_overlay(
+            exec_request_with_risk(&["cat", "README.md"], /*risk*/ None),
+            AppEventSender::new(tx),
+            Features::with_defaults(),
+        );
+        let rendered = render_overlay_lines(&view, /*width*/ 60);
+        assert!(!rendered.contains("classifier:"), "{rendered}");
+        assert_snapshot!("approval_overlay_without_assessment", rendered);
+    }
+
+    // A snapshot keeps the glyphs, not the paint, so the line's own colours are checked here, on
+    // the cells the prompt actually painted: a dim label, the verdict in its level's colour, and
+    // the reasons in the normal text colour.
+    #[test]
+    fn classifier_line_is_painted_in_its_level_colour() {
+        let (tx, _rx) = unbounded_channel::<AppEvent>();
+        let view = make_overlay(
+            exec_request_with_risk(
+                &[
+                    "curl",
+                    "-d",
+                    "@payload.json",
+                    "https://api.example.com/imports",
+                ],
+                Some(risk(
+                    RiskLevel::Red,
+                    &["sends 3.4 KB from payload.json", "to api.example.com"],
+                    /*summary*/ None,
+                )),
+            ),
+            AppEventSender::new(tx),
+            Features::with_defaults(),
+        );
+        let width = 60;
+        let height = view.desired_height(width);
+        let mut buf = Buffer::empty(Rect::new(0, 0, width, height));
+        view.render(Rect::new(0, 0, width, height), &mut buf);
+        let row = (0..height)
+            .find(|row| {
+                (0..width)
+                    .map(|col| buf[(col, *row)].symbol())
+                    .collect::<String>()
+                    .trim_start()
+                    .starts_with("classifier: ")
+            })
+            .expect("the classifier row");
+        let text: String = (0..width)
+            .map(|col| buf[(col, row)].symbol().to_string())
+            .collect();
+        let cell = |column: usize| buf[(column as u16, row)].style();
+        let indent = text.len() - text.trim_start().len();
+
+        let label = cell(indent);
+        assert!(
+            label.add_modifier.contains(Modifier::DIM),
+            "the label is dim, a style the command block never uses: {label:?}"
+        );
+        let badge = indent + "classifier: ".len();
+        assert_eq!(&text[badge..badge + "[NO]".len()], "[NO]");
+        assert_eq!(cell(badge).fg, Some(Color::Red), "the verdict colour");
+        assert!(
+            cell(badge).add_modifier.contains(Modifier::BOLD),
+            "the verdict stands out"
+        );
+        let last = text.trim_end().len() - 1;
+        let reasons = cell(last);
+        assert!(
+            matches!(reasons.fg, None | Some(Color::Reset)),
+            "the reasons are in the normal text colour: {reasons:?}"
+        );
+        assert!(
+            reasons.add_modifier.is_empty() && reasons.sub_modifier.is_empty(),
+            "the reasons carry no style of their own: {reasons:?}"
+        );
     }
 }
 

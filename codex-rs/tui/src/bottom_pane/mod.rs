@@ -2698,6 +2698,7 @@ mod tests {
             permission_origins: None,
             additional_permissions: None,
             cwd: None,
+            risk: None,
         })
     }
 
