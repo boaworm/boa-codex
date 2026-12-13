@@ -121,6 +121,17 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
   The app-server `command/exec` request refuses a working directory outside the launch
   directory with an error instead of starting a command that could not read it, unless
   the directory was added with `--add-dir` or `allow_outside_reads` is enabled.
+- **GPU access is on request, one family at a time.** A sandboxed command sees no GPU: the
+  Linux sandbox hands it a fresh minimal `/dev`, so `/dev/nvidia*` and `/dev/dri/*` are not
+  there. `sandbox_gpu = ["nvidia"]` in your `config.toml`, or `--sandbox-gpu nvidia` for one
+  run, passes that family's device nodes and only those: `nvidia` for `/dev/nvidia*` (CUDA,
+  NVENC, `nvidia-smi`), `dri` for `/dev/dri` - Intel including Iris Xe, and AMD: VA-API,
+  Quick Sync, Vulkan. `codex --help` shows the same. A project's `.codex/config.toml` cannot
+  set it, and no tool call, approval or permission profile from the model can add a family.
+  A command that can open a device node can use the driver behind it, and on a shared machine
+  it uses the GPU beside the next user's job; the isolation of GPU memory between those jobs
+  is the driver's, not the sandbox's. `docs/sandbox_gpu.md` has the nodes, the read paths and
+  how to check it.
 - **Git's configuration is readable, unless it holds a secret.** So that git has your
   identity and cargo finds your ignore file, commands can read: `$GIT_CONFIG_GLOBAL` if
   set, else `~/.gitconfig`; `$XDG_CONFIG_HOME/git/config` (default `~/.config/git/`) with

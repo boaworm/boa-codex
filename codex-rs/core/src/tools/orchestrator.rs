@@ -145,7 +145,11 @@ impl ToolOrchestrator {
         let mut initial_approval_source = None;
 
         let environment = tool.turn_environment(req);
-        let sandbox_manager = SandboxManager::new();
+        // The host's own GPU opt-in travels with the manager, so the families a
+        // command may reach come from the user's config and command line and from
+        // nothing else: no tool call, approval grant or repository setting can add
+        // one. An empty list passes no GPU device into the sandbox.
+        let sandbox_manager = SandboxManager::new().with_sandbox_gpu(&turn_ctx.config.sandbox_gpu);
         #[cfg(target_os = "macos")]
         let sandbox_manager = sandbox_manager.with_allowed_symlinked_codex_home(
             environment

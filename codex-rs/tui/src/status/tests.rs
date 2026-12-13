@@ -47,6 +47,7 @@ use codex_protocol::permissions::FileSystemPath;
 use codex_protocol::permissions::FileSystemSandboxEntry;
 use codex_protocol::permissions::FileSystemSpecialPath;
 use codex_protocol::permissions::NetworkSandboxPolicy;
+use codex_protocol::sandbox_gpu::SandboxGpu;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_path_uri::PathUri;
 use insta::assert_snapshot;
@@ -855,6 +856,26 @@ async fn status_permissions_full_disk_managed_without_network_is_external_sandbo
     assert_eq!(
         permissions_text_for(&config).as_deref(),
         Some("Custom (external-sandbox, Ask for approval)")
+    );
+}
+
+/// The GPU families a confined command may reach are shown beside the sandbox that
+/// confines them, and a session that asked for none says nothing about a GPU.
+#[tokio::test]
+async fn status_permissions_line_names_the_gpu_families() {
+    let temp_home = TempDir::new().expect("temp home");
+    let mut config = test_config(&temp_home).await;
+
+    // A wide render, because the label is long enough to wrap at 80 columns and the
+    // families are the last thing on it.
+    let without_gpu = permissions_text_for_width(&config, /*width*/ 160).expect("permissions line");
+    assert!(!without_gpu.contains("gpu:"), "{without_gpu}");
+
+    config.sandbox_gpu = vec![SandboxGpu::Nvidia, SandboxGpu::Dri];
+    let with_gpu = permissions_text_for_width(&config, /*width*/ 160).expect("permissions line");
+    assert!(
+        with_gpu.starts_with(without_gpu.as_str()) && with_gpu.contains("gpu: nvidia, dri"),
+        "{with_gpu}"
     );
 }
 

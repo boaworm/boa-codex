@@ -274,6 +274,10 @@ async fn start_process(
         config_profile: None,
         cwd: Some(cwd),
         include_managed_config: false,
+        // The controller asks for a GPU with a `sandbox_gpu` config override,
+        // which the launcher resolves through the ordinary config loader.
+        #[cfg(target_os = "linux")]
+        sandbox_gpu: Vec::new(),
         #[cfg(target_os = "macos")]
         allow_unix_sockets: start.allow_unix_sockets,
         #[cfg(target_os = "macos")]

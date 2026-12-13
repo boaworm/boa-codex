@@ -136,6 +136,7 @@ use codex_protocol::permissions::NetworkSandboxPolicy;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::SandboxPolicy;
+use codex_protocol::sandbox_gpu::SandboxGpu;
 use codex_rmcp_client::McpOAuthRefreshMode;
 use codex_rollout_trace::TraceCaptureLimits;
 use codex_sandboxing::SandboxType;
@@ -713,6 +714,15 @@ pub struct Config {
 
     /// User-defined permission profiles available from effective config.
     pub custom_permission_profiles: Vec<PermissionProfileCatalogEntry>,
+
+    /// GPU families sandboxed commands may reach, from `sandbox_gpu` in
+    /// `config.toml` plus the `--sandbox-gpu` names for this run. Empty by
+    /// default, so a confined command sees no GPU. Only the user can set this:
+    /// a project's `.codex/config.toml` is outside the key's allowlist, and no
+    /// tool call, approval request or permission profile from the model can add
+    /// a family. Names this platform cannot honour are dropped at startup with
+    /// one warning. See `docs/sandbox_gpu.md`.
+    pub sandbox_gpu: Vec<SandboxGpu>,
 
     /// Configures who approval requests are routed to for review once they have
     /// been escalated. This does not disable separate safety checks such as
@@ -2972,6 +2982,105 @@ fn dedupe_absolute_paths(paths: &mut Vec<AbsolutePathBuf>) {
     paths.retain(|path| seen.insert(path.clone()));
 }
 
+/// The GPU families named by one group of config layers: the session-flag layers
+/// that `--sandbox-gpu` and `-c sandbox_gpu=...` write, or every layer that is
+/// not one of those.
+///
+/// Both groups have to be read out of the stack instead of out of the merged
+/// `ConfigToml`, because a TOML merge *replaces* a list: the session-flag layer
+/// would hide the `sandbox_gpu` in `config.toml`, and the option is meant to add
+/// to that line for one run, not to answer it.
+fn sandbox_gpu_names_in_layers(
+    config_layer_stack: &ConfigLayerStack,
+    session_layers: bool,
+) -> Vec<SandboxGpu> {
+    let mut names = Vec::new();
+    for layer in config_layer_stack
+        .layers_low_to_high()
+        .filter(|layer| is_session_layer(&layer.name) == session_layers)
+    {
+        let Some(values) = layer
+            .config
+            .get("sandbox_gpu")
+            .and_then(|value| value.as_array())
+        else {
+            continue;
+        };
+        names.extend(
+            values
+                .iter()
+                .filter_map(|value| value.as_str())
+                .filter_map(SandboxGpu::from_name),
+        );
+    }
+    names
+}
+
+/// Effective GPU families for sandboxed commands.
+///
+/// Names named on the command line add to the names in `config.toml`, and each
+/// family stands for a fixed set of devices chosen by Codex. Only the user can
+/// reach this function: a project layer cannot set the key, and no runtime
+/// permission grant carries a GPU family.
+///
+/// A name this platform cannot honour (`metal` on Linux, `nvidia` and `dri` on
+/// macOS) is dropped with one startup warning naming what is supported here.
+/// Legacy Landlock mode builds no device tree of its own, so there is nothing
+/// there to widen: asking for a GPU with it is an error rather than a silent
+/// no-op. See `docs/sandbox_gpu.md`.
+fn resolve_sandbox_gpu(
+    configured: &[SandboxGpu],
+    cli: &[SandboxGpu],
+    use_legacy_landlock: bool,
+    startup_warnings: &mut Vec<String>,
+) -> Result<Vec<SandboxGpu>, String> {
+    let mut families: Vec<SandboxGpu> = configured.iter().chain(cli).copied().collect();
+    families.sort();
+    families.dedup();
+    if families.is_empty() {
+        return Ok(families);
+    }
+    if use_legacy_landlock {
+        return Err(format!(
+            "`sandbox_gpu = [{}]` needs the bubblewrap sandbox, which is the only Linux sandbox \
+             that builds a device tree; it cannot be used with the legacy Landlock mode \
+             (`use_legacy_landlock`). Remove one of the two settings.",
+            families
+                .iter()
+                .map(|gpu| format!("\"{}\"", gpu.name()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    let supported_names = SandboxGpu::ALL
+        .into_iter()
+        .filter(|gpu| gpu.supported_here())
+        .map(SandboxGpu::name)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let (supported, unsupported): (Vec<SandboxGpu>, Vec<SandboxGpu>) =
+        families.into_iter().partition(|gpu| gpu.supported_here());
+    if !unsupported.is_empty() {
+        startup_warnings.push(format!(
+            "sandbox_gpu: {} {} not supported on this platform and {} ignored. Supported here: \
+             {}.",
+            unsupported
+                .iter()
+                .map(|gpu| format!("`{}`", gpu.name()))
+                .collect::<Vec<_>>()
+                .join(", "),
+            if unsupported.len() == 1 { "is" } else { "are" },
+            if unsupported.len() == 1 {
+                "was"
+            } else {
+                "were"
+            },
+            supported_names
+        ));
+    }
+    Ok(supported)
+}
+
 /// Resolves the OSS provider from CLI override or global config.
 /// Returns `None` if no provider is configured at any level.
 pub fn resolve_oss_provider(
@@ -4956,6 +5065,21 @@ impl Config {
         )
         .map_err(std::io::Error::from)?;
         let otel = otel::resolve_config(cfg.otel.unwrap_or_default(), &mut startup_warnings);
+        // The merged list plus the names each group of layers holds on its own, so
+        // that a name from `config.toml` and a name from this run's command line
+        // both survive, whichever one the TOML merge kept in `cfg`.
+        let mut configured_sandbox_gpu = cfg.sandbox_gpu.clone().unwrap_or_default();
+        configured_sandbox_gpu.extend(sandbox_gpu_names_in_layers(
+            &config_layer_stack,
+            /*session_layers*/ false,
+        ));
+        let sandbox_gpu = resolve_sandbox_gpu(
+            &configured_sandbox_gpu,
+            &sandbox_gpu_names_in_layers(&config_layer_stack, /*session_layers*/ true),
+            features.use_legacy_landlock(),
+            &mut startup_warnings,
+        )
+        .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidInput, message))?;
         let mut config = Self {
             plugins: cfg.plugins,
             prefer_mxc,
@@ -4991,6 +5115,7 @@ impl Config {
             },
             explicit_permission_profile_mode,
             custom_permission_profiles,
+            sandbox_gpu,
             approvals_reviewer: constrained_approvals_reviewer.value(),
             // boa-codex: the reviewer a caller asked for is remembered so clients can show it,
             // and MCP approvals use it (Session::mcp_requested_reviewer). Under the

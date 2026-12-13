@@ -24,6 +24,7 @@ use codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_WORKSPACE;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::openai_models::ReasoningEffort;
 use codex_utils_path_uri::PathUri;
+use codex_utils_sandbox_summary::append_gpu_families;
 use codex_utils_sandbox_summary::summarize_permission_profile;
 use ratatui::prelude::*;
 use ratatui::style::Stylize;
@@ -344,13 +345,20 @@ impl StatusHistoryCell {
         let sandbox = status_permission_summary(&permission_profile, &cwd, &workspace_roots);
         let workspace_root_suffix = workspace_root_suffix(&workspace_roots, &cwd);
         let approval = status_approval_label(approval_policy, config.approvals_reviewer, &approval);
-        let permissions = status_permissions_label(
-            active_permission_profile.as_ref(),
-            &permission_profile,
-            approval_policy,
-            &sandbox,
-            &approval,
-            workspace_root_suffix.as_deref(),
+        // The GPU families the user allowed ride along with the sandbox that confines
+        // them, so the line says what a command can reach. They go after the whole
+        // label, which is matched on word for word above, and nothing is added when
+        // no family is set, which is the default. docs/sandbox_gpu.md.
+        let permissions = append_gpu_families(
+            status_permissions_label(
+                active_permission_profile.as_ref(),
+                &permission_profile,
+                approval_policy,
+                &sandbox,
+                &approval,
+                workspace_root_suffix.as_deref(),
+            ),
+            &config.sandbox_gpu,
         );
         let show_chatgpt_usage_link = requires_openai_auth;
         let mut account = compose_account_display(account_display);

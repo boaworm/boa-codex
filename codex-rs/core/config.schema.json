@@ -4772,6 +4772,32 @@
         }
       ]
     },
+    "SandboxGpu": {
+      "description": "One family of GPU devices a sandboxed command may use.",
+      "oneOf": [
+        {
+          "description": "Linux: the NVIDIA device nodes (`/dev/nvidia0..N`, `nvidiactl`, `nvidia-uvm`, `nvidia-uvm-tools`, `nvidia-modeset`, `nvidia-caps/`). CUDA, NVENC/NVDEC, `nvidia-smi`.",
+          "enum": [
+            "nvidia"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Linux: the DRM nodes (`/dev/dri/card*`, `/dev/dri/renderD*`). Intel (including Iris Xe) and AMD GPUs: VA-API, Quick Sync, Vulkan, OpenCL.",
+          "enum": [
+            "dri"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "macOS: Metal, through the GPU driver's IOKit user clients and the Metal compiler service.",
+          "enum": [
+            "metal"
+          ],
+          "type": "string"
+        }
+      ]
+    },
     "SandboxMode": {
       "enum": [
         "read-only",
@@ -8903,6 +8929,14 @@
         }
       ],
       "description": "Capture limits for local rollout traces when recording is enabled."
+    },
+    "sandbox_gpu": {
+      "default": null,
+      "description": "GPU families that sandboxed commands may reach, for example `sandbox_gpu = [\"nvidia\"]`. Each name stands for a fixed set of device nodes chosen by Codex; nothing else in `/dev` is passed through. Off by default, so a sandboxed command sees no GPU. A name this platform does not support is reported at startup and ignored, and a project's `.codex/config.toml` cannot set this key. See `docs/sandbox_gpu.md`.",
+      "items": {
+        "$ref": "#/definitions/SandboxGpu"
+      },
+      "type": "array"
     },
     "sandbox_mode": {
       "allOf": [

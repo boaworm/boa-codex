@@ -34,7 +34,7 @@ pub(super) async fn run_main_inner(
     };
 
     cli.shared
-        .take_auto_review_config_overrides(&mut cli.config_overrides);
+        .take_shared_config_overrides(&mut cli.config_overrides);
 
     // Map the legacy --search flag to the canonical web_search mode.
     if cli.web_search {

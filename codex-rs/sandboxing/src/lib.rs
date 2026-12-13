@@ -98,6 +98,9 @@ impl From<SandboxTransformError> for CodexErr {
             SandboxTransformError::WindowsMxcPreparation(message) => {
                 CodexErr::UnsupportedOperation(message)
             }
+            SandboxTransformError::GpuRequiresBubblewrap(message) => {
+                CodexErr::InvalidRequest(message)
+            }
             #[cfg(target_os = "macos")]
             SandboxTransformError::SeatbeltPreparation(message) => {
                 CodexErr::UnsupportedOperation(message)

@@ -39,6 +39,7 @@ use codex_protocol::protocol::FileSystemPath;
 use codex_protocol::protocol::FileSystemSandboxPolicy;
 use codex_protocol::protocol::FileSystemSpecialPath;
 use codex_protocol::protocol::WritableRoot;
+use codex_protocol::sandbox_gpu::SandboxGpu;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use ignore::WalkState;
 use ignore::overrides::OverrideBuilder;
@@ -64,7 +65,7 @@ pub(crate) const WSL_INTEROP_DIR: &str = "/run/WSL";
 pub(crate) const WSLG_DISTRO_ROOT: &str = "/mnt/wslg/distro";
 
 /// Options that control how bubblewrap is invoked.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BwrapOptions {
     /// Whether to mount a fresh `/proc`; disabled by `--no-proc` or mount fallback.
     pub mount_proc: bool,
@@ -82,6 +83,14 @@ pub(crate) struct BwrapOptions {
     /// Keep this uncapped by default so existing nested deny-read matches are
     /// masked before the sandboxed command starts.
     pub glob_scan_max_depth: Option<usize>,
+    /// GPU families the user allowed for this command, in any order: the argv
+    /// they produce does not depend on the order they were named in. Empty (the
+    /// default) passes no GPU device into the sandbox.
+    pub gpu_families: Vec<SandboxGpu>,
+    /// Root the host's GPU paths are read from: `/` for a real command, and a
+    /// fake host tree for tests that have no `/dev` of their own. Only ever
+    /// joined with names Codex owns, never taken from configuration.
+    pub gpu_host_root: PathBuf,
 }
 
 impl Default for BwrapOptions {
@@ -93,6 +102,8 @@ impl Default for BwrapOptions {
             mask_wsl_interop: false,
             mask_wslg_distro: false,
             glob_scan_max_depth: None,
+            gpu_families: Vec::new(),
+            gpu_host_root: PathBuf::from("/"),
         }
     }
 }
@@ -118,6 +129,178 @@ impl BwrapNetworkMode {
     fn should_unshare_network(self) -> bool {
         matches!(self, Self::Isolated | Self::ProxyOnly)
     }
+}
+
+/// Fixed device nodes the `nvidia` family passes, as names inside `/dev`.
+const NVIDIA_DEV_NODES: &[&str] = &[
+    "nvidiactl",
+    "nvidia-uvm",
+    "nvidia-uvm-tools",
+    "nvidia-modeset",
+];
+
+/// Directories the `nvidia` family passes: per-instance capability mounts.
+const NVIDIA_DEV_DIRS: &[&str] = &["nvidia-caps"];
+
+/// Directories the `dri` family passes: `card*`, `renderD*` and `by-path`.
+const DRI_DEV_DIRS: &[&str] = &["dri"];
+
+/// Files the NVIDIA userspace driver reads before it opens a device node.
+const NVIDIA_READ_PATHS: &[&str] = &["/proc/driver/nvidia", "/sys/bus/pci", "/sys/devices"];
+
+/// Files the DRM/KMS userspace driver reads before it opens a device node.
+/// `/sys/bus/pci` holds the device links that resolve into `/sys/devices`, so
+/// both are needed to open a card.
+const DRI_READ_PATHS: &[&str] = &[
+    "/sys/class/drm",
+    "/sys/dev/char",
+    "/sys/devices",
+    "/sys/bus/pci",
+];
+
+/// bwrap flags that pass the requested GPU families' device nodes into `/dev`.
+///
+/// Each family adds only the nodes it owns that this host actually has, in a
+/// fixed order, and nothing else from `/dev`. Mount these after `--dev /dev`,
+/// which replaces the whole device tree with its minimal nodes.
+fn gpu_device_args(options: &BwrapOptions) -> Vec<String> {
+    let mut args = Vec::new();
+    for (host_node, node) in gpu_dev_nodes(options) {
+        // `-try` keeps a node that disappeared between the listing and the
+        // mount from failing the command; the driver simply cannot use it.
+        args.push("--dev-bind-try".to_string());
+        args.push(host_node);
+        args.push(node);
+    }
+    args
+}
+
+/// Host path and sandbox path of every device node the requested families own.
+///
+/// The names are Codex's own pattern, never a path from configuration: a family
+/// is a fixed set of devices, and `/dev/nvidia<digits>` is read from the host's
+/// `/dev` because the count depends on the machine.
+fn gpu_dev_nodes(options: &BwrapOptions) -> Vec<(String, String)> {
+    let dev_dir = options.gpu_host_root.join("dev");
+    let entries = read_dir_names(&dev_dir);
+    let mut nodes: Vec<(String, String)> = Vec::new();
+    // The argv is the same whatever order the families were named in, so a run
+    // that asks the same thing twice mounts the same way.
+    let mut families = options.gpu_families.clone();
+    families.sort_unstable();
+    families.dedup();
+    // The host path is the one bubblewrap reads; the sandbox path is always
+    // `/dev/<name>`, so a fake host root still mounts at the real device path.
+    let push_node = |nodes: &mut Vec<(String, String)>, name: &str| {
+        nodes.push((path_to_string(&dev_dir.join(name)), format!("/dev/{name}")));
+    };
+    for family in &families {
+        let (names, dirs): (&[&str], &[&str]) = match family {
+            SandboxGpu::Nvidia => (NVIDIA_DEV_NODES, NVIDIA_DEV_DIRS),
+            SandboxGpu::Dri => (&[], DRI_DEV_DIRS),
+            // Metal is macOS Seatbelt's; it names no Linux device node. The
+            // config loader drops it here, so this is a second line of defence.
+            SandboxGpu::Metal => (&[], &[]),
+        };
+        for name in names {
+            if entries.contains(*name) && !is_dir_entry(&dev_dir, name) {
+                push_node(&mut nodes, name);
+            }
+        }
+        if *family == SandboxGpu::Nvidia {
+            // One node per GPU, numbered by the driver: /dev/nvidia0, /dev/nvidia1...
+            let mut indices: Vec<u32> = entries
+                .iter()
+                .filter_map(|name| name.strip_prefix("nvidia"))
+                .filter_map(|suffix| suffix.parse::<u32>().ok())
+                .collect();
+            indices.sort_unstable();
+            for index in indices {
+                let name = format!("nvidia{index}");
+                if !is_dir_entry(&dev_dir, &name) {
+                    push_node(&mut nodes, &name);
+                }
+            }
+        }
+        for name in dirs {
+            if is_dir_entry(&dev_dir, name) {
+                push_node(&mut nodes, name);
+            }
+        }
+    }
+    nodes
+}
+
+/// bwrap flags that make the GPU driver files readable under `--tmpfs /`.
+///
+/// A restricted-read policy starts from an empty root, so a sandboxed command
+/// that was given a GPU still has to read the driver's own `/sys` and `/proc`
+/// files before it can open a node. Only read-only binds, only for a family the
+/// user asked for, and only paths this host has.
+fn gpu_read_only_args(options: &BwrapOptions) -> Vec<String> {
+    let mut paths: BTreeSet<&str> = BTreeSet::new();
+    let mut wants_nvidia_modules = false;
+    for family in &options.gpu_families {
+        match family {
+            SandboxGpu::Nvidia => {
+                paths.extend(NVIDIA_READ_PATHS);
+                wants_nvidia_modules = true;
+            }
+            SandboxGpu::Dri => paths.extend(DRI_READ_PATHS),
+            SandboxGpu::Metal => {}
+        }
+    }
+    let mut args = Vec::new();
+    for path in paths {
+        // A fresh procfs carries `/proc/driver/nvidia` with it, and mounting it
+        // first would only be hidden again by `--proc /proc`.
+        if options.mount_proc && path.starts_with("/proc/") {
+            continue;
+        }
+        if !options
+            .gpu_host_root
+            .join(path.trim_start_matches('/'))
+            .exists()
+        {
+            continue;
+        }
+        args.push("--ro-bind".to_string());
+        args.push(path_to_string(
+            &options.gpu_host_root.join(path.trim_start_matches('/')),
+        ));
+        args.push(path.to_string());
+    }
+    if wants_nvidia_modules {
+        // Module parameters, one directory per loaded module (nvidia, nvidia-uvm,
+        // nvidia-drm, ...). The driver reads these to match its own build.
+        for name in read_dir_names(&options.gpu_host_root.join("sys/module")) {
+            if !name.starts_with("nvidia") {
+                continue;
+            }
+            let path = format!("/sys/module/{name}");
+            args.push("--ro-bind".to_string());
+            args.push(path_to_string(
+                &options.gpu_host_root.join("sys").join("module").join(&name),
+            ));
+            args.push(path);
+        }
+    }
+    args
+}
+
+/// Basenames of one directory, empty when it cannot be read.
+fn read_dir_names(dir: &Path) -> BTreeSet<String> {
+    match fs::read_dir(dir) {
+        Ok(entries) => entries
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect(),
+        Err(_) => BTreeSet::new(),
+    }
+}
+
+fn is_dir_entry(dir: &Path, name: &str) -> bool {
+    fs::metadata(dir.join(name)).is_ok_and(|metadata| metadata.is_dir())
 }
 
 #[derive(Debug)]
@@ -292,6 +475,12 @@ fn create_bwrap_flags_full_filesystem(command: Vec<String>, options: BwrapOption
         // Preserve nodev on the root bind while exposing only standard devices.
         "--dev".to_string(),
         "/dev".to_string(),
+    ];
+    // A GPU the user asked for is passed through right after the minimal device
+    // tree, which `--dev` replaces. Nothing else from `/dev` goes in, and the
+    // root bind already leaves the driver's own files readable.
+    args.extend(gpu_device_args(&options));
+    args.extend([
         // Restore shared memory without exposing other host devices.
         "--bind-try".to_string(),
         "/dev/shm".to_string(),
@@ -300,7 +489,7 @@ fn create_bwrap_flags_full_filesystem(command: Vec<String>, options: BwrapOption
         // not need ambient CAP_SYS_ADMIN to create the remaining namespaces.
         "--unshare-user".to_string(),
         "--unshare-ipc".to_string(),
-    ];
+    ]);
     if !options.inherit_pid_namespace {
         args.push("--unshare-pid".to_string());
     }
@@ -351,7 +540,11 @@ fn create_bwrap_flags(
         args: filesystem_args,
         preserved_files,
         synthetic_mount_targets,
-    } = create_filesystem_args(file_system_sandbox_policy, sandbox_policy_cwd, options)?;
+    } = create_filesystem_args(
+        file_system_sandbox_policy,
+        sandbox_policy_cwd,
+        options.clone(),
+    )?;
     let normalized_command_cwd = normalize_command_cwd_for_bwrap(command_cwd);
     let mut args = Vec::new();
     args.push("--new-session".to_string());
@@ -581,6 +774,15 @@ fn create_filesystem_args(
 
         args
     };
+    // The device nodes for a GPU the user asked for go straight after the
+    // `--dev /dev` every branch above mounts, and before the writable binds
+    // below, so nothing here can hide them again.
+    args.extend(gpu_device_args(&options));
+    if args.first().map(String::as_str) == Some("--tmpfs") {
+        // A restricted-read root also hides the files the userspace drivers read
+        // before they open a node. Read-only binds, requested family only.
+        args.extend(gpu_read_only_args(&options));
+    }
     if args[0] == "--ro-bind" {
         append_daemon_socket_masks(&mut args, Path::new("/"), &daemon_directories)?;
     }
@@ -651,9 +853,13 @@ fn create_filesystem_args(
             if mount_root == Path::new("/") {
                 // The root bind shadows the earlier device tree and applies nodev.
                 // Recreate only standard devices before applying explicit deny masks.
+                bwrap_args
+                    .args
+                    .extend(["--dev".to_string(), "/dev".to_string()]);
+                // The root bind hid the requested GPU nodes; put them back before
+                // the deny masks and writable carveouts below are applied.
+                bwrap_args.args.extend(gpu_device_args(&options));
                 bwrap_args.args.extend([
-                    "--dev".to_string(),
-                    "/dev".to_string(),
                     "--bind-try".to_string(),
                     "/dev/shm".to_string(),
                     "/dev/shm".to_string(),

@@ -273,6 +273,7 @@ pub async fn process_exec_tool_call(
     codex_linux_sandbox_exe: &Option<PathBuf>,
     codex_self_exe: &Option<PathBuf>,
     use_legacy_landlock: bool,
+    sandbox_gpu: &[codex_protocol::sandbox_gpu::SandboxGpu],
     stdout_stream: Option<StdoutStream>,
 ) -> Result<ExecToolCallOutput> {
     let windows_sandbox_type = if params.windows_sandbox_level
@@ -295,6 +296,7 @@ pub async fn process_exec_tool_call(
         codex_self_exe,
         windows_sandbox_type,
         use_legacy_landlock,
+        sandbox_gpu,
     )
     .await?;
 
@@ -314,6 +316,10 @@ pub async fn build_exec_request(
     codex_self_exe: &Option<PathBuf>,
     windows_sandbox_type: SandboxType,
     use_legacy_landlock: bool,
+    // `sandbox_gpu`: the GPU families the user allowed on this host, from
+    // `sandbox_gpu` in `config.toml` plus `--sandbox-gpu`. Empty passes no GPU
+    // device through; only the host's own settings can fill it.
+    sandbox_gpu: &[codex_protocol::sandbox_gpu::SandboxGpu],
 ) -> Result<PreparedLocalExecRequest> {
     let ExecParams {
         command,
@@ -332,7 +338,7 @@ pub async fn build_exec_request(
         sandbox_permissions: _,
     } = params;
 
-    let manager = SandboxManager::new();
+    let manager = SandboxManager::new().with_sandbox_gpu(sandbox_gpu);
     let enforce_managed_network = network.is_some();
     let sandbox_policy_cwd_uri = PathUri::from_abs_path(sandbox_cwd);
     let workspace_roots = if windows_sandbox_workspace_roots.is_empty() {

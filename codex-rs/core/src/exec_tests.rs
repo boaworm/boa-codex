@@ -505,6 +505,7 @@ async fn process_exec_tool_call_preserves_full_buffer_capture_policy(
         &None,
         /*codex_self_exe*/ &None,
         /*use_legacy_landlock*/ false,
+        /*sandbox_gpu*/ &[],
         /*stdout_stream*/ None,
     )
     .await?;
@@ -1008,6 +1009,7 @@ async fn process_exec_tool_call_uses_platform_sandbox_for_network_only_restricti
         /*codex_self_exe*/ &None,
         SandboxType::None,
         /*use_legacy_landlock*/ false,
+        /*sandbox_gpu*/ &[],
     )
     .await?;
     assert_eq!(
@@ -1043,6 +1045,7 @@ async fn build_exec_request_projects_workspace_roots_only_for_windows_sandbox() 
             /*codex_self_exe*/ &None,
             SandboxType::WindowsRestrictedToken,
             /*use_legacy_landlock*/ false,
+            /*sandbox_gpu*/ &[],
         )
         .await
         .map(PreparedLocalExecRequest::into_exec_request)
@@ -1147,6 +1150,7 @@ fn command_runs_after_integrity_check_failure(time_out: bool) -> anyhow::Result<
         windows_sandbox_level: WindowsSandboxLevel::Disabled,
         permission_profile,
         arg0: None,
+        sandbox_gpu: Vec::new(),
     };
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -1308,6 +1312,7 @@ async fn process_exec_tool_call_respects_cancellation_token() -> Result<()> {
             &None,
             /*codex_self_exe*/ &None,
             /*use_legacy_landlock*/ false,
+            /*sandbox_gpu*/ &[],
             /*stdout_stream*/ None,
         ),
     )
@@ -1398,6 +1403,7 @@ while :; do sleep 1; done"#
             &None,
             /*codex_self_exe*/ &None,
             /*use_legacy_landlock*/ false,
+            /*sandbox_gpu*/ &[],
             /*stdout_stream*/ None,
         )
         .await

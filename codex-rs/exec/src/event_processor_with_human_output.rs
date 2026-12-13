@@ -14,6 +14,7 @@ use codex_model_provider_info::WireApi;
 use codex_protocol::num_format::format_with_separators;
 use codex_protocol::protocol::SessionConfiguredEvent;
 use codex_utils_path_uri::PathUri;
+use codex_utils_sandbox_summary::append_gpu_families;
 use codex_utils_sandbox_summary::summarize_permission_profile;
 use owo_colors::OwoColorize;
 use owo_colors::Style;
@@ -446,6 +447,17 @@ fn config_summary_entries(
     session_configured_event: &SessionConfiguredEvent,
     workspace_roots: &[PathUri],
 ) -> Vec<(&'static str, String)> {
+    // The GPU families the user allowed ride along with the sandbox that confines
+    // them, so the line says what a command can reach. `append_gpu_families` says
+    // nothing when no family is set, which is the default. docs/sandbox_gpu.md.
+    let sandbox = append_gpu_families(
+        summarize_permission_profile(
+            &session_configured_event.permission_profile,
+            &PathUri::from_abs_path(&session_configured_event.cwd),
+            workspace_roots,
+        ),
+        &config.sandbox_gpu,
+    );
     let mut entries = vec![
         (
             "workdir",
@@ -460,14 +472,7 @@ fn config_summary_entries(
             "approval",
             config.permissions.approval_policy.value().to_string(),
         ),
-        (
-            "sandbox",
-            summarize_permission_profile(
-                &session_configured_event.permission_profile,
-                &PathUri::from_abs_path(&session_configured_event.cwd),
-                workspace_roots,
-            ),
-        ),
+        ("sandbox", sandbox),
     ];
     if config.model_provider.wire_api == WireApi::Responses {
         entries.push((

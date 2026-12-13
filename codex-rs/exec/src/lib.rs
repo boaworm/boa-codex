@@ -292,7 +292,7 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
         mut config_overrides,
     } = cli;
     let mut shared = shared.into_inner();
-    shared.take_auto_review_config_overrides(&mut config_overrides);
+    shared.take_shared_config_overrides(&mut config_overrides);
     let SharedCliOptions {
         images,
         model: model_cli_arg,
@@ -300,6 +300,7 @@ pub async fn run_main(cli: Cli, arg0_paths: Arg0DispatchPaths) -> anyhow::Result
         oss_provider,
         config_profile_v2,
         sandbox_mode: sandbox_mode_cli_arg,
+        sandbox_gpu: _,
         auto_review: _,
         dangerously_bypass_approvals_and_sandbox,
         bypass_hook_trust,

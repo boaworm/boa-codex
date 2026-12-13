@@ -350,6 +350,7 @@ impl CommandExecRequestProcessor {
             &self.arg0_paths.codex_self_exe,
             self.config.effective_local_windows_sandbox_type(),
             use_legacy_landlock,
+            &self.config.sandbox_gpu,
         )
         .await
         .map_err(|err| internal_error(format!("exec failed: {err}")))?;

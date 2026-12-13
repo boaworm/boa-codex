@@ -141,6 +141,20 @@ pub struct LinuxSandboxCommand {
     )]
     pub include_managed_config: bool,
 
+    /// Pass one GPU family's device nodes into the sandbox: `nvidia` for
+    /// /dev/nvidia* (CUDA, NVENC, nvidia-smi), `dri` for /dev/dri (Intel including
+    /// Iris Xe and AMD: VA-API, Quick Sync, Vulkan). Repeatable or comma separated.
+    /// Off by default, and it adds to `sandbox_gpu` in config.toml. Trade-off: the
+    /// sandboxed command carries the GPU driver's attack surface and, on a shared
+    /// machine, uses the GPU beside other users. See docs/sandbox_gpu.md.
+    #[arg(
+        long = "sandbox-gpu",
+        value_name = "NAME",
+        value_delimiter = ',',
+        value_parser = codex_utils_cli::parse_sandbox_gpu
+    )]
+    pub sandbox_gpu: Vec<codex_protocol::sandbox_gpu::SandboxGpu>,
+
     #[clap(skip)]
     pub config_overrides: CliConfigOverrides,
 

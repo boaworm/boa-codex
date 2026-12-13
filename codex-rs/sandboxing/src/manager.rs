@@ -13,6 +13,7 @@ use codex_protocol::models::AdditionalPermissionProfile;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::sandbox::SandboxOverride;
 pub use codex_protocol::sandbox::SandboxType;
+use codex_protocol::sandbox_gpu::SandboxGpu;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_path_uri::PathUri;
 use std::collections::HashMap;
@@ -100,6 +101,13 @@ pub struct SandboxExecRequest {
     pub windows_sandbox_level: WindowsSandboxLevel,
     pub permission_profile: PermissionProfile,
     pub arg0: Option<String>,
+    /// GPU families the user allowed for sandboxed commands on this host
+    /// (`sandbox_gpu` in `config.toml` plus `--sandbox-gpu`). Empty by default,
+    /// which passes no GPU device through. Both platform backends read this from
+    /// the request: bubblewrap passes its device nodes, and the macOS Seatbelt
+    /// policy allows the Metal services. Nothing a command or repository sets can
+    /// put a family here; see `docs/sandbox_gpu.md`.
+    pub sandbox_gpu: Vec<SandboxGpu>,
 }
 
 impl SandboxExecRequest {
@@ -223,6 +231,10 @@ pub enum SandboxTransformError {
     SandboxUnavailable,
     WindowsMxcPreparation(String),
     EnvironmentNetworkProxy(String),
+    /// `sandbox_gpu` names a GPU family, but the command is set up for the legacy
+    /// Landlock mode, which has no device tree to pass a device node through. The
+    /// names are joined for the message.
+    GpuRequiresBubblewrap(String),
     #[cfg(target_os = "macos")]
     SeatbeltPreparation(String),
     #[cfg(target_os = "linux")]
@@ -257,6 +269,12 @@ impl std::fmt::Display for SandboxTransformError {
             Self::EnvironmentNetworkProxy(err) => {
                 write!(f, "failed to prepare environment network proxy: {err}")
             }
+            Self::GpuRequiresBubblewrap(names) => write!(
+                f,
+                "`sandbox_gpu = {names}` needs the bubblewrap sandbox, which is the only Linux \
+                 sandbox that builds a device tree; the legacy Landlock mode passes no GPU device \
+                 through. Run without `use_legacy_landlock`, or remove `sandbox_gpu`."
+            ),
             #[cfg(target_os = "macos")]
             Self::SeatbeltPreparation(err) => {
                 write!(f, "failed to prepare Seatbelt sandbox: {err}")
@@ -275,7 +293,9 @@ impl std::error::Error for SandboxTransformError {
             Self::InvalidPolicy(source) => Some(source),
             Self::InvalidCommandCwd { source, .. }
             | Self::InvalidSandboxPolicyCwd { source, .. } => Some(source),
-            Self::MissingLinuxSandboxExecutable | Self::SandboxUnavailable => None,
+            Self::MissingLinuxSandboxExecutable
+            | Self::SandboxUnavailable
+            | Self::GpuRequiresBubblewrap(_) => None,
             Self::WindowsMxcPreparation(_) => None,
             Self::EnvironmentNetworkProxy(_) => None,
             #[cfg(target_os = "macos")]
@@ -305,6 +325,8 @@ pub struct SandboxManager {
     operation: SandboxOperation,
     #[cfg(target_os = "macos")]
     allowed_symlinked_codex_home: Option<AbsolutePathBuf>,
+    /// GPU families the user allowed for sandboxed commands on this host.
+    sandbox_gpu: Vec<SandboxGpu>,
 }
 
 impl SandboxManager {
@@ -343,6 +365,17 @@ impl SandboxManager {
     /// Route managed Linux command traffic through the transparent TCP adapter.
     pub fn with_linux_sandbox_transparent_tcp(mut self, enabled: bool) -> Self {
         self.linux_sandbox_transparent_tcp = enabled;
+        self
+    }
+
+    /// Allow GPU families for sandboxed commands launched through this manager.
+    ///
+    /// The list comes from the host's own configuration and command line, never
+    /// from a command, a repository or the model: a confined command gets the
+    /// devices the user named and no others. Pass an empty slice to keep the
+    /// default, which passes no GPU device through.
+    pub fn with_sandbox_gpu(mut self, sandbox_gpu: &[SandboxGpu]) -> Self {
+        self.sandbox_gpu = sandbox_gpu.to_vec();
         self
     }
 
@@ -527,6 +560,7 @@ impl SandboxManager {
             windows_sandbox_level: request.windows_sandbox_level,
             permission_profile: policy.permissions,
             arg0: None,
+            sandbox_gpu: self.sandbox_gpu.clone(),
         };
         if backend == SandboxType::None {
             return Ok(wrapped(exec, None));

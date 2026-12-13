@@ -158,6 +158,7 @@ impl ExecRequest {
                 permission_profile,
                 arg0,
                 sandbox_override: SandboxOverride::NoOverride,
+                sandbox_gpu: Vec::new(),
             },
             expiration,
             capture_policy,

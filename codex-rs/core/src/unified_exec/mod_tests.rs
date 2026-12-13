@@ -860,6 +860,7 @@ async fn completed_local_commands_preserve_exit_code(tty: bool) -> anyhow::Resul
             /*codex_self_exe*/ &None,
             SandboxType::None,
             /*use_legacy_landlock*/ false,
+            /*sandbox_gpu*/ &[],
         )
         .await?
         .into_exec_request()

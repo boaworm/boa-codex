@@ -56,6 +56,7 @@ where
         &None,
         /*codex_self_exe*/ &None,
         /*use_legacy_landlock*/ false,
+        /*sandbox_gpu*/ &[],
         /*stdout_stream*/ None,
     )
     .await

@@ -2,6 +2,7 @@ use codex_protocol::models::PermissionProfile;
 use codex_protocol::permissions::FileSystemPath;
 use codex_protocol::permissions::FileSystemSandboxPolicyContext;
 use codex_protocol::permissions::FileSystemSpecialPath;
+use codex_protocol::sandbox_gpu::SandboxGpu;
 use codex_utils_path_uri::PathConvention;
 use codex_utils_path_uri::PathUri;
 
@@ -97,6 +98,25 @@ pub fn summarize_permission_profile(
         summary.push_str(" (network access enabled)");
     }
     summary
+}
+
+/// A sandbox summary with the GPU families a confined command may reach, for
+/// example `workspace-write, gpu: nvidia`.
+///
+/// With no family the summary comes back as it was, which is the default: a
+/// sandboxed command sees no GPU. The status surfaces share this so that the
+/// session and `codex exec` say the same thing about the same run. Only the host's
+/// own configuration and command line can fill the list; see `docs/sandbox_gpu.md`.
+pub fn append_gpu_families(summary: String, sandbox_gpu: &[SandboxGpu]) -> String {
+    if sandbox_gpu.is_empty() {
+        return summary;
+    }
+    let names = sandbox_gpu
+        .iter()
+        .map(|gpu| gpu.name())
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("{summary}, gpu: {names}")
 }
 
 #[cfg(test)]
@@ -270,5 +290,26 @@ mod tests {
                 "custom permissions"
             );
         }
+    }
+
+    /// The GPU families ride along with the sandbox that confines them, and a run
+    /// that asked for none says nothing about a GPU.
+    #[test]
+    fn gpu_families_follow_the_sandbox_summary() {
+        assert_eq!(
+            append_gpu_families("workspace-write".to_string(), &[]),
+            "workspace-write"
+        );
+        assert_eq!(
+            append_gpu_families("workspace-write".to_string(), &[SandboxGpu::Nvidia]),
+            "workspace-write, gpu: nvidia"
+        );
+        assert_eq!(
+            append_gpu_families(
+                "read-only".to_string(),
+                &[SandboxGpu::Nvidia, SandboxGpu::Dri]
+            ),
+            "read-only, gpu: nvidia, dri"
+        );
     }
 }

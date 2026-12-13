@@ -55,6 +55,7 @@ pub(super) async fn spawn_command_under_sandbox(
         /*codex_self_exe*/ &None,
         codex_protocol::sandbox::SandboxType::None,
         /*use_legacy_landlock*/ false,
+        /*sandbox_gpu*/ &[],
     )
     .await
     .map_err(|err| io::Error::other(err.to_string()))?;

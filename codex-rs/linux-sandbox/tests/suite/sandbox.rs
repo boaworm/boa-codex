@@ -210,6 +210,7 @@ async fn run_cmd_result_with_permission_profile_for_cwd(
         &codex_linux_sandbox_exe,
         /*codex_self_exe*/ &None,
         use_legacy_landlock,
+        /*sandbox_gpu*/ &[],
         /*stdout_stream*/ None,
     )
     .await
@@ -849,6 +850,7 @@ async fn assert_network_blocked(cmd: &[&str]) {
         &codex_linux_sandbox_exe,
         /*codex_self_exe*/ &None,
         /*use_legacy_landlock*/ false,
+        /*sandbox_gpu*/ &[],
         /*stdout_stream*/ None,
     )
     .await;

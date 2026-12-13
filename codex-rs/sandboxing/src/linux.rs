@@ -6,6 +6,7 @@ use crate::SandboxTransformError;
 use crate::manager::SandboxBackend;
 use codex_network_proxy::ManagedNetworkSandboxContext;
 use codex_protocol::models::PermissionProfile;
+use codex_protocol::sandbox_gpu::SandboxGpu;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use std::ffi::OsStr;
 use std::path::Path;
@@ -49,6 +50,24 @@ impl<'a> LinuxSandboxMode<'a> {
         }
         Ok(())
     }
+
+    /// Legacy Landlock never builds a device tree of its own, so there is no
+    /// `/dev` here to widen with the device nodes a GPU family needs.
+    fn ensure_gpu_needs_no_more_than_bubblewrap(
+        &self,
+        sandbox_gpu: &[SandboxGpu],
+    ) -> Result<(), SandboxTransformError> {
+        if !sandbox_gpu.is_empty() && matches!(self, Self::LegacyLandlock) {
+            return Err(SandboxTransformError::GpuRequiresBubblewrap(
+                sandbox_gpu
+                    .iter()
+                    .map(|gpu| gpu.name())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            ));
+        }
+        Ok(())
+    }
 }
 
 pub(super) struct Linux<'a> {
@@ -70,6 +89,7 @@ impl SandboxBackend for Linux<'_> {
             .sandbox_exe
             .ok_or(SandboxTransformError::MissingLinuxSandboxExecutable)?;
         let mode = LinuxSandboxMode::resolve(self.use_legacy_landlock, self.route.as_ref());
+        mode.ensure_gpu_needs_no_more_than_bubblewrap(&exec.sandbox_gpu)?;
         #[cfg(target_os = "linux")]
         if crate::bwrap::is_wsl1() {
             mode.ensure_supported_on_wsl1(&exec.permission_profile)?;
@@ -81,6 +101,7 @@ impl SandboxBackend for Linux<'_> {
             &exec.permission_profile,
             policy_cwd,
             mode,
+            &exec.sandbox_gpu,
         );
         // Only the startup opt-in requires a helper that understands PID inheritance.
         if self.pid_namespace == LinuxSandboxPidNamespace::Inherit {
@@ -127,6 +148,7 @@ fn create_linux_sandbox_command_args_for_permission_profile(
     permission_profile: &PermissionProfile,
     sandbox_policy_cwd: &Path,
     mode: LinuxSandboxMode<'_>,
+    sandbox_gpu: &[SandboxGpu],
 ) -> Vec<String> {
     let permission_profile_json = serde_json::to_string(permission_profile)
         .unwrap_or_else(|err| panic!("failed to serialize permission profile: {err}"));
@@ -160,6 +182,12 @@ fn create_linux_sandbox_command_args_for_permission_profile(
             managed_network: None,
         } => {}
         LinuxSandboxMode::LegacyLandlock => linux_cmd.push("--use-legacy-landlock".to_string()),
+    }
+    // One repeatable flag per family the user allowed, so the helper enumerates
+    // that family's device nodes when it builds the sandbox's `/dev`.
+    for gpu in sandbox_gpu {
+        linux_cmd.push("--gpu".to_string());
+        linux_cmd.push(gpu.name().to_string());
     }
     linux_cmd.push("--".to_string());
     linux_cmd.extend(command);

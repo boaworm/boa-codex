@@ -70,6 +70,7 @@ pub(super) fn sandbox_request(
             NetworkSandboxPolicy::Restricted,
         ),
         arg0: None,
+        sandbox_gpu: Vec::new(),
     }
 }
 #[cfg(target_os = "linux")]

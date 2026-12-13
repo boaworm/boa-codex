@@ -10,7 +10,11 @@ use std::path::PathBuf;
 #[derive(Parser, Debug)]
 #[command(
     version,
-    override_usage = "codex exec [OPTIONS] [PROMPT]\n       codex exec [OPTIONS] <COMMAND> [ARGS]"
+    override_usage = "codex exec [OPTIONS] [PROMPT]\n       codex exec [OPTIONS] <COMMAND> [ARGS]",
+    // GPU access is off by default and easy to miss, so point at it here too:
+    // `codex exec` is where a transcode or a CUDA run actually happens.
+    after_help = codex_utils_cli::SANDBOX_GPU_HELP,
+    after_long_help = codex_utils_cli::SANDBOX_GPU_LONG_HELP,
 )]
 pub struct Cli {
     /// Action to perform. If omitted, runs a new non-interactive session.

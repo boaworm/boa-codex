@@ -38,6 +38,7 @@ use codex_protocol::protocol::FileSystemSandboxEntry;
 use codex_protocol::protocol::FileSystemSandboxPolicy;
 use codex_protocol::protocol::FileSystemSpecialPath;
 use codex_protocol::protocol::NetworkSandboxPolicy;
+use codex_protocol::sandbox_gpu::SandboxGpu;
 use codex_sandboxing::linux::CODEX_LINUX_SANDBOX_ARG0;
 
 static BWRAP_CHILD_PID: AtomicI32 = AtomicI32::new(0);
@@ -129,6 +130,15 @@ pub struct LinuxSandboxCommand {
     #[arg(long = "inherit-pid-namespace", hide = true)]
     pub inherit_pid_namespace: bool,
 
+    /// Pass one GPU family's device nodes into the sandbox's `/dev`. Repeatable.
+    ///
+    /// Each name stands for a fixed set of device nodes that Codex owns; a path
+    /// is never accepted. No `--gpu` means a sandboxed command sees no GPU.
+    /// Requested by the user through `sandbox_gpu` in `config.toml` or
+    /// `--sandbox-gpu`; see `docs/sandbox_gpu.md`.
+    #[arg(long = "gpu", value_name = "NAME", value_parser = parse_gpu_family)]
+    pub gpu: Vec<SandboxGpu>,
+
     /// Full command args to run under the Linux sandbox helper.
     #[arg(trailing_var_arg = true)]
     pub command: Vec<String>,
@@ -157,6 +167,7 @@ pub fn run_main() -> ! {
         verify_fd_mounts,
         no_proc,
         inherit_pid_namespace,
+        gpu,
         command,
     } = LinuxSandboxCommand::parse();
     let allow_network_for_proxy = managed_network.is_some();
@@ -179,6 +190,7 @@ pub fn run_main() -> ! {
         panic!("--verify-fd-mount is only supported in the inner sandbox stage");
     }
     ensure_inner_stage_mode_is_valid(apply_seccomp_then_exec, use_legacy_landlock);
+    ensure_gpu_mode_is_valid(use_legacy_landlock, &gpu);
     let EffectivePermissions {
         permission_profile,
         file_system_sandbox_policy,
@@ -363,6 +375,7 @@ pub fn run_main() -> ! {
                     .is_empty())
                 && crate::wslg::is_duplicate_root(Path::new(WSLG_DISTRO_ROOT))
                     .unwrap_or_else(|err| exit_with_bwrap_build_error(err.into())),
+            gpu_families: gpu,
             ..Default::default()
         };
         if options.mask_wslg_distro
@@ -442,6 +455,20 @@ fn parse_managed_network(value: &str) -> std::result::Result<ManagedNetworkSandb
         .map_err(|err| format!("invalid managed network context JSON: {err}"))
 }
 
+/// Parse one `--gpu` name into the family of device nodes it stands for.
+fn parse_gpu_family(value: &str) -> std::result::Result<SandboxGpu, String> {
+    SandboxGpu::from_name(value).ok_or_else(|| {
+        format!(
+            "unknown GPU family `{value}`; expected one of: {}",
+            SandboxGpu::ALL
+                .into_iter()
+                .map(SandboxGpu::name)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    })
+}
+
 fn resolve_permission_profile(
     permission_profile: Option<PermissionProfile>,
 ) -> Result<EffectivePermissions, ResolvePermissionProfileError> {
@@ -459,6 +486,22 @@ fn resolve_permission_profile(
 fn ensure_inner_stage_mode_is_valid(apply_seccomp_then_exec: bool, use_legacy_landlock: bool) {
     if apply_seccomp_then_exec && use_legacy_landlock {
         panic!("--apply-seccomp-then-exec is incompatible with --use-legacy-landlock");
+    }
+}
+
+/// Legacy Landlock mode never builds a device tree, so there is no `/dev` here
+/// to pass a GPU node into. Asking for both is a configuration mistake, so it is
+/// refused instead of silently dropping the GPU the user asked for.
+fn ensure_gpu_mode_is_valid(use_legacy_landlock: bool, gpu: &[SandboxGpu]) {
+    if use_legacy_landlock && !gpu.is_empty() {
+        panic!(
+            "--gpu ({}) requires the bubblewrap sandbox, which is the only Linux sandbox that \
+             builds a device tree; it is incompatible with --use-legacy-landlock",
+            gpu.iter()
+                .map(|gpu| gpu.name())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
     }
 }
 
@@ -504,7 +547,7 @@ fn run_bwrap_with_proc_fallback(
     // verifies that socket identities are visible before the command starts.
     if !transparent_tcp
         && options.mount_proc
-        && !preflight_proc_mount_support(options)
+        && !preflight_proc_mount_support(options.clone())
             .unwrap_or_else(|err| exit_with_bwrap_build_error(err))
     {
         // Keep the retry silent so sandbox-internal diagnostics do not leak into the

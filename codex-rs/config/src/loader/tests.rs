@@ -434,6 +434,9 @@ fn project_config_keys_outside_the_allowlist_have_no_effect() {
             ["sandbox_workspace_write"],
             "",
         ),
+        // A repository cannot hand its commands the GPU: the device nodes a name
+        // stands for belong to the machine, and only the user names them.
+        ("sandbox_gpu = ['nvidia', 'dri']", ["sandbox_gpu"], ""),
         ("default_permissions = 'full'", ["default_permissions"], ""),
         ("[permissions.full]\nnetwork = true", ["permissions"], ""),
         (

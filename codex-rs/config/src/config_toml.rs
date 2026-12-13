@@ -53,6 +53,7 @@ use codex_protocol::config_types::WindowsSandboxLevel;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::protocol::AskForApproval;
+use codex_protocol::sandbox_gpu::SandboxGpu;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_path_uri::Platform;
 use schemars::JsonSchema;
@@ -246,6 +247,15 @@ pub struct ConfigToml {
 
     /// Sandbox configuration to apply if `sandbox` is `WorkspaceWrite`.
     pub sandbox_workspace_write: Option<SandboxWorkspaceWrite>,
+
+    /// GPU families that sandboxed commands may reach, for example
+    /// `sandbox_gpu = ["nvidia"]`. Each name stands for a fixed set of device
+    /// nodes chosen by Codex; nothing else in `/dev` is passed through. Off by
+    /// default, so a sandboxed command sees no GPU. A name this platform does
+    /// not support is reported at startup and ignored, and a project's
+    /// `.codex/config.toml` cannot set this key. See `docs/sandbox_gpu.md`.
+    #[serde(default)]
+    pub sandbox_gpu: Option<Vec<SandboxGpu>>,
 
     /// Default permissions profile to apply. Names starting with `:` refer to
     /// built-in profiles; other names are resolved from the `[permissions]`

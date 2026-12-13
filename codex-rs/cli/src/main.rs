@@ -90,7 +90,11 @@ use codex_terminal_detection::TerminalName;
     // `codex-x86_64-unknown-linux-musl`, but the help output should always use
     // the generic `codex` command name that users run.
     bin_name = "codex",
-    override_usage = "codex [OPTIONS] [PROMPT]\n       codex [OPTIONS] <COMMAND> [ARGS]"
+    override_usage = "codex [OPTIONS] [PROMPT]\n       codex [OPTIONS] <COMMAND> [ARGS]",
+    // GPU access is easy to miss in the option list, so point at it here and give
+    // the worked example under `--help`. Keep both short.
+    after_help = codex_utils_cli::SANDBOX_GPU_HELP,
+    after_long_help = codex_utils_cli::SANDBOX_GPU_LONG_HELP,
 )]
 struct MultitoolCli {
     #[clap(flatten)]
@@ -673,7 +677,7 @@ async fn dispatch_cli(
     let root_strict_config = interactive.strict_config;
     interactive
         .shared
-        .take_auto_review_config_overrides(&mut root_config_overrides);
+        .take_shared_config_overrides(&mut root_config_overrides);
     reject_root_strict_config_for_subcommand(root_strict_config, &subcommand)?;
     if let Some(subcommand) = subcommand.as_ref() {
         profile_v2_for_subcommand(&interactive, subcommand)?;
@@ -1678,7 +1682,7 @@ fn merge_interactive_cli_flags(interactive: &mut TuiCli, subcommand_cli: TuiCli)
         .apply_subcommand_overrides(shared.into_inner());
     interactive
         .shared
-        .take_auto_review_config_overrides(&mut config_overrides);
+        .take_shared_config_overrides(&mut config_overrides);
     if subcommand_auto_review {
         interactive.approval_policy = None;
     } else if let Some(approval) = approval_policy {
@@ -1738,7 +1742,7 @@ mod tests {
         } = cli;
         interactive
             .shared
-            .take_auto_review_config_overrides(&mut root_overrides);
+            .take_shared_config_overrides(&mut root_overrides);
 
         let Subcommand::Resume(ResumeCommand {
             session_id,
@@ -1773,7 +1777,7 @@ mod tests {
         } = cli;
         interactive
             .shared
-            .take_auto_review_config_overrides(&mut root_overrides);
+            .take_shared_config_overrides(&mut root_overrides);
 
         let Subcommand::Fork(ForkCommand {
             session_id,
@@ -2277,6 +2281,50 @@ mod tests {
             local_flags.join("\n"),
             @"-C, --cd <DIR>  Tell the agent to use the specified directory as its working root"
         );
+    }
+
+    /// GPU access is off by default and easy to miss in a long option list, so the
+    /// flag and a worked example have to be reachable from the help of both entry
+    /// points. `--help` is the long help, which carries the example block.
+    #[test]
+    fn help_shows_the_gpu_option_and_an_example() {
+        for (screen, args) in [
+            ("codex --help", ["codex", "--help"].as_slice()),
+            ("codex exec --help", ["codex", "exec", "--help"].as_slice()),
+        ] {
+            let help = help_from_args(&args);
+
+            assert!(help.contains("--sandbox-gpu"), "{screen}: {help}");
+            assert!(help.contains("GPU ACCESS"), "{screen}: {help}");
+            assert!(
+                help.contains("codex --sandbox-gpu nvidia"),
+                "{screen}: {help}"
+            );
+            assert!(
+                help.contains("codex exec --sandbox-gpu dri"),
+                "{screen}: {help}"
+            );
+            assert!(
+                help.contains("sandbox_gpu = [\"nvidia\"]"),
+                "{screen}: {help}"
+            );
+            assert!(help.contains("docs/sandbox_gpu.md"), "{screen}: {help}");
+        }
+    }
+
+    /// The compact help names the flag and points at the doc, so the option is
+    /// findable there too.
+    #[test]
+    fn short_help_names_the_gpu_option() {
+        for (screen, args) in [
+            ("codex -h", ["codex", "-h"].as_slice()),
+            ("codex exec -h", ["codex", "exec", "-h"].as_slice()),
+        ] {
+            let help = help_from_args(&args);
+
+            assert!(help.contains("--sandbox-gpu"), "{screen}: {help}");
+            assert!(help.contains("docs/sandbox_gpu.md"), "{screen}: {help}");
+        }
     }
 
     #[test]

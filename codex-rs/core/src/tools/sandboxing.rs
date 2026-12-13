@@ -591,6 +591,9 @@ impl<'a> SandboxAttempt<'a> {
             windows_sandbox_level: self.windows_sandbox_level,
             permission_profile: exec_server_permissions.clone(),
             arg0: None,
+            // A remote executor builds its own sandbox from its own host's config, so
+            // this launch carries no GPU families; the executor decides for itself.
+            sandbox_gpu: Vec::new(),
         };
         let mut exec_request =
             crate::sandboxing::ExecRequest::from_sandbox_exec_request(request, options, &[])

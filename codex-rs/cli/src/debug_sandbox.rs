@@ -142,9 +142,20 @@ pub async fn start_command_under_linux_sandbox(
         config_profile: _,
         cwd,
         include_managed_config,
+        sandbox_gpu,
         config_overrides,
         command,
     } = command;
+    // Send the named families in as a session flag, so the loader adds them to the
+    // host's own `sandbox_gpu` exactly as `codex --sandbox-gpu` does. The families
+    // then reach the helper through the loaded config, and nothing here decides
+    // which devices a command may see.
+    let mut config_overrides = config_overrides;
+    if !sandbox_gpu.is_empty() {
+        config_overrides
+            .raw_overrides
+            .push(codex_utils_cli::sandbox_gpu_config_override(&sandbox_gpu));
+    }
     let managed_requirements_mode = ManagedRequirementsMode::for_profile_invocation(
         &permissions_profile,
         include_managed_config,
@@ -500,6 +511,8 @@ async fn start_command_under_sandbox(
         anyhow::bail!("--transparent-tcp requires a managed network proxy");
     }
     let manager = manager.with_linux_sandbox_transparent_tcp(transparent_tcp);
+    // The host's GPU opt-in, with this invocation's `--sandbox-gpu` added to it.
+    let manager = manager.with_sandbox_gpu(&config.sandbox_gpu);
     let workspace_roots = sandbox_state.is_none().then(|| {
         config
             .permissions

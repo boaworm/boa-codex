@@ -91,6 +91,7 @@ use codex_protocol::permissions::FileSystemSpecialPath;
 use codex_protocol::permissions::NetworkSandboxPolicy;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::SandboxPolicy;
+use codex_protocol::sandbox_gpu::SandboxGpu;
 use codex_protocol_test_support::ContentItemTestExt;
 use codex_utils_path_uri::LegacyAppPathString;
 use serde::Deserialize;
@@ -14101,4 +14102,199 @@ fn sqlite_home_env_conflict_reports_an_override() -> std::io::Result<()> {
     assert!(warnings.is_empty());
 
     Ok(())
+}
+
+/// `sandbox_gpu` names the GPU families a sandboxed command may reach, and it is
+/// empty until the user asks: with no setting a confined command sees no GPU.
+/// See `docs/sandbox_gpu.md`.
+#[tokio::test]
+async fn sandbox_gpu_is_off_without_a_setting() -> anyhow::Result<()> {
+    let codex_home = TempDir::new()?;
+    let config = ConfigBuilder::without_managed_config_for_tests()
+        .codex_home(codex_home.path().to_path_buf())
+        .fallback_cwd(Some(codex_home.path().to_path_buf()))
+        .build()
+        .await?;
+
+    assert!(config.sandbox_gpu.is_empty(), "{:?}", config.sandbox_gpu);
+    assert!(
+        !config
+            .startup_warnings
+            .iter()
+            .any(|warning| warning.contains("sandbox_gpu")),
+        "{:?}",
+        config.startup_warnings
+    );
+    Ok(())
+}
+
+/// The list comes from `config.toml`, in any order, and a name written twice is
+/// one family.
+#[tokio::test]
+async fn sandbox_gpu_families_come_from_config_toml() -> anyhow::Result<()> {
+    let (supported, _) = gpu_names_for_this_platform();
+    let supported_name = supported.name();
+    let cases = [
+        (String::new(), Vec::new()),
+        ("sandbox_gpu = []".to_string(), Vec::new()),
+        (
+            format!("sandbox_gpu = [\"{supported_name}\"]"),
+            vec![supported],
+        ),
+        (
+            format!("sandbox_gpu = [\"{supported_name}\", \"{supported_name}\"]"),
+            vec![supported],
+        ),
+    ];
+
+    for (config_toml, expected) in cases {
+        let codex_home = TempDir::new()?;
+        std::fs::write(codex_home.path().join(CONFIG_TOML_FILE), &config_toml)?;
+        let config = ConfigBuilder::without_managed_config_for_tests()
+            .codex_home(codex_home.path().to_path_buf())
+            .fallback_cwd(Some(codex_home.path().to_path_buf()))
+            .build()
+            .await?;
+        assert_eq!(config.sandbox_gpu, expected, "{config_toml:?}");
+    }
+    Ok(())
+}
+
+/// The command line adds to the list for this run and never answers it: the
+/// `--sandbox-gpu` names and `-c sandbox_gpu=...` both arrive as a session flag,
+/// whose layer would otherwise replace the `sandbox_gpu` line in `config.toml`.
+/// The list comes out in one fixed order, whatever order the names were given in.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn sandbox_gpu_from_the_command_line_adds_to_config_toml() -> anyhow::Result<()> {
+    let (nvidia, dri) = (SandboxGpu::Nvidia, SandboxGpu::Dri);
+    for (config_toml, command_line, expected) in [
+        ("", vec!["dri"], vec![dri]),
+        ("sandbox_gpu = [\"nvidia\"]", vec![], vec![nvidia]),
+        ("sandbox_gpu = [\"nvidia\"]", vec!["dri"], vec![nvidia, dri]),
+        ("sandbox_gpu = [\"nvidia\"]", vec!["nvidia"], vec![nvidia]),
+        (
+            "sandbox_gpu = [\"dri\"]",
+            vec!["nvidia", "dri"],
+            vec![nvidia, dri],
+        ),
+    ] {
+        let codex_home = TempDir::new()?;
+        std::fs::write(codex_home.path().join(CONFIG_TOML_FILE), config_toml)?;
+        let cli_overrides = if command_line.is_empty() {
+            Vec::new()
+        } else {
+            vec![(
+                "sandbox_gpu".to_string(),
+                TomlValue::Array(
+                    command_line
+                        .iter()
+                        .map(|name| TomlValue::String(name.to_string()))
+                        .collect(),
+                ),
+            )]
+        };
+        let config = ConfigBuilder::without_managed_config_for_tests()
+            .codex_home(codex_home.path().to_path_buf())
+            .fallback_cwd(Some(codex_home.path().to_path_buf()))
+            .cli_overrides(cli_overrides)
+            .build()
+            .await?;
+
+        assert_eq!(
+            config.sandbox_gpu, expected,
+            "{config_toml} + {command_line:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A name the running platform cannot honour - `metal` on Linux, the Linux
+/// families on macOS - costs one startup warning and is otherwise ignored, so a
+/// shared config does not fail on a different machine.
+#[tokio::test]
+async fn sandbox_gpu_drops_a_name_this_platform_cannot_honour() -> anyhow::Result<()> {
+    let (supported, unsupported) = gpu_names_for_this_platform();
+    let codex_home = TempDir::new()?;
+    std::fs::write(
+        codex_home.path().join(CONFIG_TOML_FILE),
+        format!(
+            "sandbox_gpu = [\"{}\", \"{unsupported}\"]\n",
+            supported.name()
+        ),
+    )?;
+
+    let config = ConfigBuilder::without_managed_config_for_tests()
+        .codex_home(codex_home.path().to_path_buf())
+        .fallback_cwd(Some(codex_home.path().to_path_buf()))
+        .build()
+        .await?;
+
+    assert_eq!(
+        config.sandbox_gpu,
+        vec![supported],
+        "only the family this platform honours survives"
+    );
+    let warnings: Vec<&String> = config
+        .startup_warnings
+        .iter()
+        .filter(|warning| warning.contains("sandbox_gpu"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{:?}", config.startup_warnings);
+    assert!(
+        warnings[0].contains(unsupported) && warnings[0].contains(supported.name()),
+        "the warning must name the ignored family and the supported ones: {}",
+        warnings[0]
+    );
+    Ok(())
+}
+
+/// Legacy Landlock builds no device tree, so there is no `/dev` here to pass a
+/// device node through. Asking for both settings is refused with an error rather
+/// than quietly dropping the GPU the user asked for.
+#[tokio::test]
+async fn sandbox_gpu_together_with_legacy_landlock_is_refused() -> anyhow::Result<()> {
+    let (supported, _) = gpu_names_for_this_platform();
+    let codex_home = TempDir::new()?;
+    std::fs::write(
+        codex_home.path().join(CONFIG_TOML_FILE),
+        format!(
+            "sandbox_gpu = [\"{}\"]\n[features]\nuse_legacy_landlock = true\n",
+            supported.name()
+        ),
+    )?;
+
+    let error = ConfigBuilder::without_managed_config_for_tests()
+        .codex_home(codex_home.path().to_path_buf())
+        .fallback_cwd(Some(codex_home.path().to_path_buf()))
+        .build()
+        .await
+        .expect_err("legacy Landlock has no device tree to widen");
+
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(error.to_string().contains("bubblewrap"), "{error}");
+    Ok(())
+}
+
+/// A GPU family is one of the names Codex owns, so a typo is a config error that
+/// names the valid ones instead of becoming a device choice of its own.
+#[test]
+fn sandbox_gpu_names_are_a_closed_set() {
+    let error = toml::from_str::<ConfigToml>("sandbox_gpu = [\"3dfx\"]")
+        .expect_err("only the GPU names Codex knows are accepted");
+    let message = error.to_string();
+
+    for name in ["nvidia", "dri", "metal"] {
+        assert!(message.contains(name), "{message}");
+    }
+}
+
+/// The family this binary can honour, and one it cannot: the same config file is
+/// read on both platforms, so the tests name them instead of assuming Linux.
+fn gpu_names_for_this_platform() -> (SandboxGpu, &'static str) {
+    if cfg!(target_os = "macos") {
+        (SandboxGpu::Metal, "nvidia")
+    } else {
+        (SandboxGpu::Nvidia, "metal")
+    }
 }

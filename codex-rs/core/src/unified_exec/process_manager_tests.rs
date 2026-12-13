@@ -217,6 +217,7 @@ async fn exec_server_params_use_path_uri_and_env_policy_overlay_contract() {
         windows_sandbox_level: WindowsSandboxLevel::Disabled,
         permission_profile: permission_profile.clone(),
         arg0: None,
+        sandbox_gpu: Vec::new(),
     };
     let mut request = ExecRequest::from_sandbox_exec_request(
         launch,

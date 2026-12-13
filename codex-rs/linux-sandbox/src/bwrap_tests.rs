@@ -1877,3 +1877,872 @@ fn nothing_is_masked_under_a_socket_or_a_file() {
         Some(dir.path().join(".agents"))
     );
 }
+
+// ---------------------------------------------------------------------------
+// boa-codex: GPU access for sandboxed commands (`sandbox_gpu`, `--sandbox-gpu`).
+//
+// The tests use a fake host tree under the temp dir, because the machine running
+// the tests has no GPU and no say over what `/dev` holds.
+// ---------------------------------------------------------------------------
+
+/// Building a whole argv starts by taking the host's rendezvous root for daemon
+/// sockets, `/tmp/codex-daemon-<uid>`. A machine without `/tmp` therefore builds
+/// no argv at all, GPU or not, so the tests that need one stop here rather than
+/// report a GPU failure. The GPU checks that need no argv run everywhere.
+macro_rules! skip_without_rendezvous_root {
+    () => {
+        if codex_uds::shared_daemon_socket_directory().is_err() {
+            eprintln!(
+                "skipping: this machine has no /tmp, so bubblewrap argv cannot be built at all"
+            );
+            return;
+        }
+    };
+}
+
+/// A host `/dev` holding both GPU families plus decoys that must never reach the
+/// sandbox argv, and the driver files a restricted-read policy has to hand over.
+fn fake_gpu_host() -> TempDir {
+    let host = TempDir::new().expect("temp dir");
+    let dev = host.path().join("dev");
+    std::fs::create_dir_all(dev.join("dri/by-path")).expect("dri tree");
+    std::fs::create_dir_all(dev.join("nvidia-caps")).expect("nvidia caps dir");
+    for name in [
+        "nvidiactl",
+        "nvidia-uvm",
+        "nvidia-uvm-tools",
+        "nvidia-modeset",
+        "nvidia0",
+        "nvidia1",
+        // Decoys: not a GPU node, or a name only this family may match.
+        "nvidiafoo",
+        "sda",
+        "nvme0n1",
+        "kvm",
+        "null",
+        "shm",
+    ] {
+        std::fs::write(dev.join(name), "").expect("dev node");
+    }
+    for name in ["card0", "renderD128"] {
+        std::fs::write(dev.join("dri").join(name), "").expect("dri node");
+    }
+    for dir in [
+        "sys/bus/pci",
+        "sys/devices",
+        "sys/class/drm",
+        "sys/dev/char",
+        "sys/module/nvidia",
+        "sys/module/nvidia-uvm",
+        "sys/module/ext4",
+        "proc/driver/nvidia",
+        "proc/1",
+    ] {
+        std::fs::create_dir_all(host.path().join(dir)).expect("driver path");
+    }
+    host
+}
+
+fn gpu_options(host: &Path, families: &[SandboxGpu]) -> BwrapOptions {
+    BwrapOptions {
+        gpu_families: families.to_vec(),
+        gpu_host_root: host.to_path_buf(),
+        ..Default::default()
+    }
+}
+
+/// The `--dev-bind-try` entries a family is expected to add, in argv order.
+fn expected_dev_binds(host: &Path, nodes: &[&str]) -> Vec<String> {
+    let mut args = Vec::new();
+    for node in nodes {
+        args.extend([
+            "--dev-bind-try".to_string(),
+            path_to_string(&host.join("dev").join(node)),
+            format!("/dev/{node}"),
+        ]);
+    }
+    args
+}
+
+/// The read-only driver binds expected for these sandbox paths, in argv order.
+fn expected_ro_binds(host: &Path, paths: &[&str]) -> Vec<String> {
+    let mut args = Vec::new();
+    for path in paths {
+        args.extend([
+            "--ro-bind".to_string(),
+            path_to_string(&host.join(path.trim_start_matches('/'))),
+            (*path).to_string(),
+        ]);
+    }
+    args
+}
+
+/// Drop the GPU mounts from an argv: what is left must be the base argv exactly,
+/// so asking for a GPU cannot disturb any other mount.
+fn without_gpu_args(args: &[String], gpu_ro_binds: &[String]) -> Vec<String> {
+    let mut rest = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        if args[index] == "--dev-bind-try" {
+            index += 3;
+            continue;
+        }
+        if args[index] == "--ro-bind"
+            && gpu_ro_binds
+                .windows(3)
+                .any(|window| args[index..].starts_with(window))
+        {
+            index += 3;
+            continue;
+        }
+        rest.push(args[index].clone());
+        index += 1;
+    }
+    rest
+}
+
+fn dev_pair_positions(args: &[String]) -> Vec<usize> {
+    args.windows(2)
+        .enumerate()
+        .filter(|(_, window)| window[0] == "--dev" && window[1] == "/dev")
+        .map(|(index, _)| index)
+        .collect()
+}
+
+fn first_position(args: &[String], flag: &str) -> Option<usize> {
+    args.iter().position(|arg| arg == flag)
+}
+
+/// Nothing set, nothing changes: with no GPU family the argv is what it was
+/// before the option existed, in all three mount layouts.
+#[test]
+fn no_gpu_family_changes_nothing_in_any_layout() {
+    skip_without_rendezvous_root!();
+    let host = fake_gpu_host();
+    let workspace = TempDir::new().expect("workspace");
+    let workspace = AbsolutePathBuf::try_from(workspace.path().to_path_buf()).expect("abs");
+    let cases: Vec<(&str, FileSystemSandboxPolicy, BwrapOptions)> = vec![
+        (
+            "full read",
+            PermissionProfile::read_only().file_system_sandbox_policy(),
+            BwrapOptions::default(),
+        ),
+        (
+            "restricted read",
+            FileSystemSandboxPolicy::workspace_write(
+                &[workspace],
+                /*exclude_tmpdir_env_var*/ true,
+                /*exclude_slash_tmp*/ true,
+            ),
+            BwrapOptions::default(),
+        ),
+        (
+            "full filesystem",
+            FileSystemSandboxPolicy::unrestricted(),
+            BwrapOptions {
+                network_mode: BwrapNetworkMode::ProxyOnly,
+                ..Default::default()
+            },
+        ),
+    ];
+
+    for (name, policy, options) in cases {
+        let args = create_bwrap_command_args(
+            vec!["/bin/true".to_string()],
+            &policy,
+            Path::new("/"),
+            Path::new("/"),
+            options.clone(),
+        )
+        .expect("bwrap args");
+        assert!(
+            !args.args.iter().any(|arg| arg == "--dev-bind-try"),
+            "{name}: no GPU was asked for: {:?}",
+            args.args
+        );
+        // An explicitly empty list is the same argv, so the option cannot leak a
+        // device node when nobody asked for one.
+        let empty = create_bwrap_command_args(
+            vec!["/bin/true".to_string()],
+            &policy,
+            Path::new("/"),
+            Path::new("/"),
+            BwrapOptions {
+                gpu_families: Vec::new(),
+                gpu_host_root: host.path().to_path_buf(),
+                ..options.clone()
+            },
+        )
+        .expect("bwrap args");
+        assert_eq!(args.args, empty.args, "{name}");
+        assert!(
+            !args
+                .args
+                .iter()
+                .any(|arg| arg.starts_with("/sys/module/nvidia")),
+            "{name}: {:?}",
+            args.args
+        );
+    }
+}
+
+/// The full-filesystem argv, pinned string for string, so that any change here
+/// that is not a GPU request is visible. This is the base argv: the same list
+/// with no GPU asked for must stay identical.
+#[test]
+fn full_filesystem_argv_is_pinned_without_a_gpu() {
+    let args = create_bwrap_command_args(
+        vec!["/bin/true".to_string()],
+        &FileSystemSandboxPolicy::unrestricted(),
+        Path::new("/"),
+        Path::new("/"),
+        BwrapOptions {
+            mount_proc: true,
+            network_mode: BwrapNetworkMode::ProxyOnly,
+            ..Default::default()
+        },
+    )
+    .expect("bwrap args");
+
+    assert_eq!(
+        args.args,
+        vec![
+            "--new-session".to_string(),
+            "--die-with-parent".to_string(),
+            "--bind".to_string(),
+            "/".to_string(),
+            "/".to_string(),
+            "--dev".to_string(),
+            "/dev".to_string(),
+            "--bind-try".to_string(),
+            "/dev/shm".to_string(),
+            "/dev/shm".to_string(),
+            "--unshare-user".to_string(),
+            "--unshare-ipc".to_string(),
+            "--unshare-pid".to_string(),
+            "--unshare-net".to_string(),
+            "--proc".to_string(),
+            "/proc".to_string(),
+            "--cap-drop".to_string(),
+            "ALL".to_string(),
+            "--".to_string(),
+            "/bin/true".to_string(),
+        ]
+    );
+}
+
+/// Both names in the full-filesystem layout: the whole argv is pinned, so the
+/// listed nodes appear once each, in order, right after the minimal device tree
+/// and before the shared-memory bind, and nothing else is added.
+#[test]
+fn full_filesystem_argv_passes_the_requested_nodes_after_dev() {
+    let host = fake_gpu_host();
+    let args = create_bwrap_command_args(
+        vec!["/bin/true".to_string()],
+        &FileSystemSandboxPolicy::unrestricted(),
+        Path::new("/"),
+        Path::new("/"),
+        BwrapOptions {
+            network_mode: BwrapNetworkMode::ProxyOnly,
+            ..gpu_options(host.path(), &[SandboxGpu::Nvidia, SandboxGpu::Dri])
+        },
+    )
+    .expect("bwrap args");
+
+    let mut expected = vec![
+        "--new-session".to_string(),
+        "--die-with-parent".to_string(),
+        "--bind".to_string(),
+        "/".to_string(),
+        "/".to_string(),
+        "--dev".to_string(),
+        "/dev".to_string(),
+    ];
+    expected.extend(expected_dev_binds(
+        host.path(),
+        &[
+            "nvidiactl",
+            "nvidia-uvm",
+            "nvidia-uvm-tools",
+            "nvidia-modeset",
+            "nvidia0",
+            "nvidia1",
+            "nvidia-caps",
+            "dri",
+        ],
+    ));
+    expected.extend([
+        "--bind-try".to_string(),
+        "/dev/shm".to_string(),
+        "/dev/shm".to_string(),
+        "--unshare-user".to_string(),
+        "--unshare-ipc".to_string(),
+        "--unshare-pid".to_string(),
+        "--unshare-net".to_string(),
+        "--proc".to_string(),
+        "/proc".to_string(),
+        "--cap-drop".to_string(),
+        "ALL".to_string(),
+        "--".to_string(),
+        "/bin/true".to_string(),
+    ]);
+    assert_eq!(args.args, expected);
+    assert_gpu_sees_no_other_dev_entry(&args.args);
+}
+
+/// `nvidia` passes its nodes and only its nodes, in a fixed order, and the host's
+/// other `/dev` entries stay out.
+#[test]
+fn nvidia_gpu_passes_its_own_device_nodes_only() {
+    skip_without_rendezvous_root!();
+    let host = fake_gpu_host();
+    let nvidia_nodes = [
+        "nvidiactl",
+        "nvidia-uvm",
+        "nvidia-uvm-tools",
+        "nvidia-modeset",
+        "nvidia0",
+        "nvidia1",
+        "nvidia-caps",
+    ];
+    let args = create_filesystem_args(
+        &PermissionProfile::read_only().file_system_sandbox_policy(),
+        Path::new("/"),
+        gpu_options(host.path(), &[SandboxGpu::Nvidia]),
+    )
+    .expect("filesystem args");
+
+    let expected = expected_dev_binds(host.path(), &nvidia_nodes);
+    let start = first_position(&args.args, "--dev-bind-try").expect("a device bind");
+    assert_eq!(
+        args.args[start..start + expected.len()],
+        expected[..],
+        "nvidia nodes, in order"
+    );
+    // After the minimal device tree, which would otherwise hide them.
+    assert!(dev_pair_positions(&args.args)[0] < start);
+    assert_gpu_sees_no_other_dev_entry(&args.args);
+    // A full read already has every file, so no driver binds are added.
+    assert!(
+        !args.args.iter().any(|arg| arg == "/sys/bus/pci"),
+        "{:?}",
+        args.args
+    );
+    assert_eq!(
+        without_gpu_args(&args.args, &[]),
+        create_filesystem_args(
+            &PermissionProfile::read_only().file_system_sandbox_policy(),
+            Path::new("/"),
+            BwrapOptions::default(),
+        )
+        .expect("base args")
+        .args
+    );
+}
+
+/// `dri` passes the DRM directory, and a restricted-read policy also gets the
+/// read-only driver files it needs, and only for the family that was asked for.
+#[test]
+fn dri_gpu_passes_drm_and_read_only_driver_paths() {
+    skip_without_rendezvous_root!();
+    let host = fake_gpu_host();
+    let policy = FileSystemSandboxPolicy::workspace_write(
+        &[AbsolutePathBuf::try_from(host.path().to_path_buf()).expect("abs")],
+        /*exclude_tmpdir_env_var*/ true,
+        /*exclude_slash_tmp*/ true,
+    );
+    let args = create_filesystem_args(
+        &policy,
+        host.path(),
+        gpu_options(host.path(), &[SandboxGpu::Dri]),
+    )
+    .expect("filesystem args");
+
+    let reads = expected_ro_binds(
+        host.path(),
+        &[
+            "/sys/bus/pci",
+            "/sys/class/drm",
+            "/sys/dev/char",
+            "/sys/devices",
+        ],
+    );
+    assert!(
+        args.args
+            .windows(reads.len())
+            .any(|window| window == reads.as_slice()),
+        "expected the dri driver reads in {:?}",
+        args.args
+    );
+    let binds = expected_dev_binds(host.path(), &["dri"]);
+    assert!(
+        args.args
+            .windows(binds.len())
+            .any(|window| window == binds.as_slice()),
+        "expected /dev/dri in {:?}",
+        args.args
+    );
+    // The NVIDIA nodes belong to the other name and stay out.
+    assert!(
+        !args.args.iter().any(|arg| arg.ends_with("/nvidiactl")),
+        "{:?}",
+        args.args
+    );
+    assert!(!args.args.iter().any(|arg| arg == "/sys/module/nvidia"));
+    assert_gpu_sees_no_other_dev_entry(&args.args);
+    assert_eq!(
+        without_gpu_args(&args.args, &reads),
+        create_filesystem_args(&policy, host.path(), BwrapOptions::default())
+            .expect("base args")
+            .args
+    );
+}
+
+/// Both names together pass both families' nodes and share the `/sys` reads, and
+/// the NVIDIA module directories come with the NVIDIA family.
+#[test]
+fn both_gpu_families_pass_both_families_of_devices() {
+    skip_without_rendezvous_root!();
+    let host = fake_gpu_host();
+    let policy = PermissionProfile::read_only().file_system_sandbox_policy();
+    let args = create_filesystem_args(
+        &policy,
+        Path::new("/"),
+        gpu_options(host.path(), &[SandboxGpu::Nvidia, SandboxGpu::Dri]),
+    )
+    .expect("filesystem args");
+
+    let start = first_position(&args.args, "--dev-bind-try").expect("a device bind");
+    let nodes: Vec<String> = args.args[start..]
+        .iter()
+        .enumerate()
+        .filter_map(|(index, arg)| {
+            (arg == "--dev-bind-try").then(|| {
+                args.args[start + index + 2]
+                    .trim_start_matches("/dev/")
+                    .to_string()
+            })
+        })
+        .collect();
+    assert_eq!(
+        nodes,
+        vec![
+            "nvidiactl",
+            "nvidia-uvm",
+            "nvidia-uvm-tools",
+            "nvidia-modeset",
+            "nvidia0",
+            "nvidia1",
+            "nvidia-caps",
+            "dri"
+        ]
+    );
+    assert_gpu_sees_no_other_dev_entry(&args.args);
+}
+
+/// The restricted-read layout must keep the GPU mounts after `/dev` and before
+/// any writable bind, or a later bind would hide them.
+#[test]
+fn gpu_mounts_follow_dev_and_precede_writable_binds() {
+    skip_without_rendezvous_root!();
+    let host = fake_gpu_host();
+    let workspace = TempDir::new().expect("workspace");
+    let policy = FileSystemSandboxPolicy::workspace_write(
+        &[AbsolutePathBuf::try_from(workspace.path().to_path_buf()).expect("abs")],
+        /*exclude_tmpdir_env_var*/ true,
+        /*exclude_slash_tmp*/ true,
+    );
+    let args = create_filesystem_args(
+        &policy,
+        workspace.path(),
+        gpu_options(host.path(), &[SandboxGpu::Nvidia]),
+    )
+    .expect("filesystem args");
+
+    let dev = dev_pair_positions(&args.args)[0];
+    let first_gpu = first_position(&args.args, "--dev-bind-try").expect("a device bind");
+    let first_write = first_position(&args.args, "--bind").expect("a writable bind");
+    assert!(dev < first_gpu, "{dev} < {first_gpu}");
+    assert!(first_gpu < first_write, "{:?}", args.args);
+}
+
+/// A writable `/` rebinds the device tree, so the GPU nodes are put back after it.
+#[test]
+fn gpu_nodes_return_after_a_writable_root_bind() {
+    skip_without_rendezvous_root!();
+    let host = fake_gpu_host();
+    let policy = FileSystemSandboxPolicy::restricted(vec![FileSystemSandboxEntry {
+        path: FileSystemPath::Special {
+            value: FileSystemSpecialPath::Root,
+        },
+        access: FileSystemAccessMode::Write,
+        missing_path_behavior: None,
+    }]);
+    let args = create_filesystem_args(
+        &policy,
+        Path::new("/"),
+        gpu_options(host.path(), &[SandboxGpu::Nvidia]),
+    )
+    .expect("filesystem args");
+
+    let dev_pairs = dev_pair_positions(&args.args);
+    assert!(
+        dev_pairs.len() >= 2,
+        "the root bind remounts /dev: {:?}",
+        args.args
+    );
+    // Every device tree is followed by the requested nodes.
+    for dev in dev_pairs {
+        assert_eq!(
+            args.args[dev + 2..]
+                .iter()
+                .position(|arg| arg == "--dev-bind-try"),
+            Some(0),
+            "nodes must follow the device tree at {dev}: {:?}",
+            args.args
+        );
+    }
+    assert_gpu_sees_no_other_dev_entry(&args.args);
+}
+
+/// `/proc/driver/nvidia` comes with a fresh procfs, so it is bound only when the
+/// caller keeps the host's procfs, which is when it would otherwise be missing.
+#[test]
+fn proc_driver_bind_only_without_a_fresh_procfs() {
+    skip_without_rendezvous_root!();
+    let host = fake_gpu_host();
+    let policy = FileSystemSandboxPolicy::workspace_write(
+        &[AbsolutePathBuf::try_from(host.path().to_path_buf()).expect("abs")],
+        /*exclude_tmpdir_env_var*/ true,
+        /*exclude_slash_tmp*/ true,
+    );
+    let families = [SandboxGpu::Nvidia];
+
+    let with_proc =
+        create_filesystem_args(&policy, host.path(), gpu_options(host.path(), &families))
+            .expect("filesystem args");
+    assert!(
+        !with_proc
+            .args
+            .iter()
+            .any(|arg| arg == "/proc/driver/nvidia"),
+        "{:?}",
+        with_proc.args
+    );
+
+    let without_proc = create_filesystem_args(
+        &policy,
+        host.path(),
+        BwrapOptions {
+            mount_proc: false,
+            ..gpu_options(host.path(), &families)
+        },
+    )
+    .expect("filesystem args");
+    let expected = expected_ro_binds(host.path(), &["/proc/driver/nvidia"]);
+    assert!(
+        without_proc
+            .args
+            .windows(3)
+            .any(|window| window == expected.as_slice()),
+        "{:?}",
+        without_proc.args
+    );
+    // The module directories the NVIDIA driver reads come with the family.
+    for path in ["/sys/module/nvidia", "/sys/module/nvidia-uvm"] {
+        assert!(
+            without_proc.args.iter().any(|arg| arg == path),
+            "{path} missing from {:?}",
+            without_proc.args
+        );
+    }
+    assert!(
+        !without_proc
+            .args
+            .iter()
+            .any(|arg| arg == "/sys/module/ext4"),
+        "only nvidia modules: {:?}",
+        without_proc.args
+    );
+}
+
+/// A name the platform does not use, and a host with nothing to pass, both add
+/// no mounts: the option never invents a device.
+#[test]
+fn metal_and_an_empty_host_add_nothing() {
+    skip_without_rendezvous_root!();
+    let empty_host = TempDir::new().expect("temp dir");
+    let policy = PermissionProfile::read_only().file_system_sandbox_policy();
+    for families in [
+        vec![SandboxGpu::Metal],
+        vec![SandboxGpu::Nvidia, SandboxGpu::Dri],
+    ] {
+        let args = create_filesystem_args(
+            &policy,
+            Path::new("/"),
+            gpu_options(empty_host.path(), &families),
+        )
+        .expect("filesystem args");
+        assert!(
+            !args.args.iter().any(|arg| arg == "--dev-bind-try"),
+            "{families:?}: {:?}",
+            args.args
+        );
+    }
+}
+
+/// Decoys in the host's `/dev` never reach the argv, whatever was requested.
+#[test]
+fn gpu_host_decoys_never_appear() {
+    skip_without_rendezvous_root!();
+    let host = fake_gpu_host();
+    for families in [
+        vec![SandboxGpu::Nvidia],
+        vec![SandboxGpu::Dri],
+        vec![SandboxGpu::Nvidia, SandboxGpu::Dri],
+    ] {
+        let args = create_filesystem_args(
+            &PermissionProfile::read_only().file_system_sandbox_policy(),
+            Path::new("/"),
+            gpu_options(host.path(), &families),
+        )
+        .expect("filesystem args");
+        assert_gpu_sees_no_other_dev_entry(&args.args);
+    }
+}
+
+/// Every device the GPU option passes is one of the names it owns, so the host's
+/// other `/dev` entries (the fake host's `sda`, `nvme0n1`, `nvidiafoo`, `kvm`)
+/// stay out whatever was asked for. `/dev/shm` and the nodes `--dev /dev` makes
+/// are not GPU mounts, so they are not part of this check.
+fn assert_gpu_sees_no_other_dev_entry(args: &[String]) {
+    const PASSED: &[&str] = &[
+        "/dev/nvidiactl",
+        "/dev/nvidia-uvm",
+        "/dev/nvidia-uvm-tools",
+        "/dev/nvidia-modeset",
+        "/dev/nvidia0",
+        "/dev/nvidia1",
+        "/dev/nvidia-caps",
+        "/dev/dri",
+    ];
+    let mut passed: Vec<&str> = Vec::new();
+    for (index, arg) in args.iter().enumerate() {
+        if arg == "--dev-bind-try" {
+            let target = args.get(index + 2).expect("a device bind names a target");
+            passed.push(target.as_str());
+        }
+    }
+    assert!(!passed.is_empty(), "expected a GPU device bind in {args:?}");
+    for target in passed {
+        assert!(
+            PASSED.contains(&target),
+            "{target} is not a node any GPU family owns: {args:?}"
+        );
+    }
+}
+
+/// The decoy check again where no argv is needed: the device list is chosen from
+/// the family and the host's `/dev` before any argv exists, so this runs even on
+/// a machine that cannot build an argv at all (`skip_without_rendezvous_root!`).
+#[test]
+fn gpu_device_args_never_name_a_decoy() {
+    let host = fake_gpu_host();
+    for families in [
+        vec![SandboxGpu::Nvidia],
+        vec![SandboxGpu::Dri],
+        vec![SandboxGpu::Nvidia, SandboxGpu::Dri],
+    ] {
+        let options = gpu_options(host.path(), &families);
+        assert_gpu_sees_no_other_dev_entry(&gpu_device_args(&options));
+    }
+}
+
+/// The sandbox paths of the read-only binds in these flags, in argv order.
+fn ro_bind_targets(args: &[String]) -> Vec<&str> {
+    args.windows(3)
+        .filter(|window| window[0] == "--ro-bind")
+        .map(|window| window[2].as_str())
+        .collect()
+}
+
+/// The device list is chosen from the family plus the host's own `/dev`, before
+/// any argv exists. The names are Codex's pattern, never a path from anywhere
+/// else, and only the nodes this host actually has are named.
+#[test]
+fn nvidia_family_names_its_own_nodes_in_order() {
+    let host = fake_gpu_host();
+    let options = gpu_options(host.path(), &[SandboxGpu::Nvidia]);
+    let nodes = gpu_dev_nodes(&options);
+    assert_eq!(
+        nodes
+            .iter()
+            .map(|(_, node)| node.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "/dev/nvidiactl",
+            "/dev/nvidia-uvm",
+            "/dev/nvidia-uvm-tools",
+            "/dev/nvidia-modeset",
+            "/dev/nvidia0",
+            "/dev/nvidia1",
+            "/dev/nvidia-caps",
+        ],
+        "the fixed names first, then the per-GPU nodes in number order, then the directory"
+    );
+    // A fake host stands in for the real one in the argv source, while the
+    // sandbox path stays the real device path.
+    for (host_path, node) in &nodes {
+        let name = Path::new(host_path)
+            .file_name()
+            .expect("a device name")
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            host_path.starts_with(host.path().to_str().expect("utf-8 path")),
+            "{host_path} is not on the fake host"
+        );
+        assert_eq!(node.as_str(), format!("/dev/{name}"));
+    }
+    assert_eq!(
+        gpu_device_args(&options),
+        expected_dev_binds(
+            host.path(),
+            &[
+                "nvidiactl",
+                "nvidia-uvm",
+                "nvidia-uvm-tools",
+                "nvidia-modeset",
+                "nvidia0",
+                "nvidia1",
+                "nvidia-caps"
+            ]
+        )
+    );
+}
+
+/// `dri` stands for the DRM directory and nothing else, so the card and render
+/// nodes inside it come along with it.
+#[test]
+fn dri_family_names_the_drm_directory() {
+    let host = fake_gpu_host();
+    let options = gpu_options(host.path(), &[SandboxGpu::Dri]);
+    assert_eq!(
+        gpu_device_args(&options),
+        expected_dev_binds(host.path(), &["dri"])
+    );
+}
+
+/// Nothing asked for, nothing named: an empty family list, a name this platform
+/// does not use, and a host with no GPU all name no device.
+#[test]
+fn nothing_asked_for_or_available_names_no_device() {
+    assert!(
+        gpu_dev_nodes(&BwrapOptions::default()).is_empty(),
+        "the default asks for no GPU"
+    );
+    let host = fake_gpu_host();
+    assert!(
+        gpu_dev_nodes(&gpu_options(host.path(), &[SandboxGpu::Metal])).is_empty(),
+        "metal is macOS Seatbelt's and names no Linux node"
+    );
+    let bare_host = TempDir::new().expect("temp dir");
+    let bare = gpu_options(bare_host.path(), &[SandboxGpu::Nvidia, SandboxGpu::Dri]);
+    assert!(
+        gpu_dev_nodes(&bare).is_empty(),
+        "a host with nothing to pass gets nothing"
+    );
+    assert!(gpu_device_args(&bare).is_empty());
+    assert!(gpu_read_only_args(&bare).is_empty());
+}
+
+/// A restricted-read root also hides the files the userspace drivers read before
+/// they open a node. Only the requested family's files are bound, read-only, and
+/// each one once.
+#[test]
+fn read_only_driver_files_follow_the_family() {
+    let host = fake_gpu_host();
+
+    let nvidia = gpu_read_only_args(&gpu_options(host.path(), &[SandboxGpu::Nvidia]));
+    assert_eq!(
+        ro_bind_targets(&nvidia),
+        vec![
+            "/sys/bus/pci",
+            "/sys/devices",
+            "/sys/module/nvidia",
+            "/sys/module/nvidia-uvm",
+        ],
+        "the NVIDIA driver's own files, and only nvidia* module directories"
+    );
+
+    let dri = gpu_read_only_args(&gpu_options(host.path(), &[SandboxGpu::Dri]));
+    assert_eq!(
+        ro_bind_targets(&dri),
+        vec![
+            "/sys/bus/pci",
+            "/sys/class/drm",
+            "/sys/dev/char",
+            "/sys/devices"
+        ],
+        "the DRM driver's own files"
+    );
+    assert!(
+        dri.iter().all(|arg| !arg.contains("nvidia")),
+        "no NVIDIA file for the dri family: {dri:?}"
+    );
+
+    let both = gpu_read_only_args(&gpu_options(
+        host.path(),
+        &[SandboxGpu::Nvidia, SandboxGpu::Dri],
+    ));
+    let shared = ro_bind_targets(&both)
+        .into_iter()
+        .filter(|path| *path == "/sys/bus/pci" || *path == "/sys/devices")
+        .count();
+    assert_eq!(
+        shared, 2,
+        "a path both families need is bound once: {both:?}"
+    );
+
+    // Nothing asked for, nothing bound.
+    assert!(gpu_read_only_args(&BwrapOptions::default()).is_empty());
+    assert!(gpu_read_only_args(&gpu_options(host.path(), &[SandboxGpu::Metal])).is_empty());
+}
+
+/// `/proc/driver/nvidia` comes with a fresh procfs, so it is bound only when the
+/// command keeps the host's procfs, which is the only case where it is missing.
+#[test]
+fn proc_driver_files_are_bound_only_without_a_fresh_procfs() {
+    let host = fake_gpu_host();
+    let families = [SandboxGpu::Nvidia];
+
+    let with_proc = gpu_read_only_args(&gpu_options(host.path(), &families));
+    assert!(
+        ro_bind_targets(&with_proc)
+            .iter()
+            .all(|path| !path.starts_with("/proc/")),
+        "--proc /proc brings /proc/driver/nvidia: {with_proc:?}"
+    );
+
+    let without_proc = gpu_read_only_args(&BwrapOptions {
+        mount_proc: false,
+        ..gpu_options(host.path(), &families)
+    });
+    assert_eq!(
+        ro_bind_targets(&without_proc),
+        vec![
+            "/proc/driver/nvidia",
+            "/sys/bus/pci",
+            "/sys/devices",
+            "/sys/module/nvidia",
+            "/sys/module/nvidia-uvm",
+        ]
+    );
+    // Every bind names the host path first, so it is the fake host that is read.
+    for window in without_proc.windows(3).filter(|w| w[0] == "--ro-bind") {
+        assert!(
+            window[1].starts_with(host.path().to_str().expect("utf-8 path")),
+            "{window:?}"
+        );
+    }
+}

@@ -2461,6 +2461,9 @@ fn config_request_overrides_from_config(
                     | "permissions"
                     | "personality"
                     | "sandbox_workspace_write"
+                    // `--sandbox-gpu` arrives as a session flag; the server adds it
+                    // to its own `sandbox_gpu` for the session.
+                    | "sandbox_gpu"
                     | "shell_environment_policy"
                     | "suppress_unstable_features_warning"
             )

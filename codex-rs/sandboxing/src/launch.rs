@@ -71,6 +71,7 @@ impl WrappedSandboxCommand {
                 windows_sandbox_level: WindowsSandboxLevel::Disabled,
                 permission_profile: PermissionProfile::Disabled,
                 arg0,
+                sandbox_gpu: Vec::new(),
             },
             windows_session: None,
         })

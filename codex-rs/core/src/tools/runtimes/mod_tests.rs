@@ -125,6 +125,7 @@ async fn prepare_proxy_capture(
         &None,
         SandboxType::None,
         /*use_legacy_landlock*/ false,
+        /*sandbox_gpu*/ &[],
     )
     .await
 }

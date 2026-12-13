@@ -12,3 +12,6 @@ base_url = "http://192.168.1.143:8000/v1"
 name = "remote (vLLM)"
 base_url = "https://remote.server.name/vllm/v1"
 env_key = "REMOTE_TOKEN"
+
+# GPU families a sandboxed command may reach: a fixed set of device nodes per name, off by default, and a project's config cannot set it. docs/sandbox_gpu.md.
+# sandbox_gpu = ["nvidia"]
