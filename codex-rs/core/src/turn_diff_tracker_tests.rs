@@ -515,3 +515,66 @@ fn large_rewrite_returns_promptly_and_preserves_exact_content() {
         new_content
     );
 }
+
+#[tokio::test]
+async fn added_paths_names_files_this_turn_made_and_none_it_found() {
+    let dir = tempdir().expect("tempdir");
+    fs::write(dir.path().join("there.txt"), "before\n").expect("seed file");
+
+    let mut tracker = tracker_with_root(dir.path());
+    let added = apply_verified_patch(
+        dir.path(),
+        "*** Begin Patch\n*** Add File: new.txt\n+content\n*** End Patch",
+    )
+    .await;
+    tracker.track_delta("", &added);
+    // An `Add File` over a file that was already there is an overwrite, not a creation.
+    let overwritten = apply_verified_patch(
+        dir.path(),
+        "*** Begin Patch\n*** Add File: there.txt\n+after\n*** End Patch",
+    )
+    .await;
+    tracker.track_delta("", &overwritten);
+
+    let mut paths = tracker
+        .added_paths()
+        .into_iter()
+        .map(|(environment_id, path)| (environment_id, path.to_path_buf()))
+        .collect::<Vec<_>>();
+    paths.sort();
+    assert_eq!(paths, vec![("".to_string(), dir.path().join("new.txt"))]);
+}
+
+#[tokio::test]
+async fn added_paths_leave_out_a_path_a_move_brought_over() {
+    let dir = tempdir().expect("tempdir");
+    fs::write(dir.path().join("old.txt"), "same\n").expect("seed file");
+
+    let mut tracker = tracker_with_root(dir.path());
+    let rename = apply_verified_patch(
+        dir.path(),
+        "*** Begin Patch\n*** Update File: old.txt\n*** Move to: new.txt\n@@\n same\n*** End Patch",
+    )
+    .await;
+    tracker.track_delta("", &rename);
+
+    // `new.txt` has no baseline of its own, but its content came from a file that was there.
+    assert_eq!(tracker.added_paths(), Vec::new());
+}
+
+#[tokio::test]
+async fn added_paths_say_nothing_after_an_invalidation() {
+    let dir = tempdir().expect("tempdir");
+
+    let mut tracker = tracker_with_root(dir.path());
+    let added = apply_verified_patch(
+        dir.path(),
+        "*** Begin Patch\n*** Add File: new.txt\n+content\n*** End Patch",
+    )
+    .await;
+    tracker.track_delta("", &added);
+    assert_eq!(tracker.added_paths().len(), 1);
+
+    tracker.invalidate();
+    assert_eq!(tracker.added_paths(), Vec::new());
+}

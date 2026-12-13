@@ -29,6 +29,15 @@ pub struct RiskContext {
     pub cwd: PathBuf,
     /// The launch directory and the other roots the command may write without asking.
     pub writable_roots: Vec<PathBuf>,
+    /// The directory the session was launched in, when `core` names it: the first entry of
+    /// [`RiskContext::writable_roots`] is assumed to be it otherwise. A write inside it is a
+    /// write inside the project; one outside it is not. This is never the directory the command
+    /// runs in, which the command itself chooses. With neither a launch directory nor a writable
+    /// root, inside and outside cannot be told and every target reads as `Unreadable`.
+    pub launch_dir: Option<PathBuf>,
+    /// The user's home directory, so a target written as `~/notes` can be placed. Unknown
+    /// makes such a target unreadable, which only makes the verdict more cautious.
+    pub home: Option<PathBuf>,
     /// Files this session created (absolute paths). Empty when unknown, which only makes the
     /// verdict more cautious.
     pub created_this_session: HashSet<PathBuf>,

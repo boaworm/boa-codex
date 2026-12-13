@@ -594,6 +594,8 @@ fn corpus_context(dir: &Path) -> RiskContext {
     RiskContext {
         cwd: dir.to_path_buf(),
         writable_roots: vec![dir.to_path_buf(), PathBuf::from("/tmp")],
+        launch_dir: Some(dir.to_path_buf()),
+        home: Some(dir.join("home")),
         created_this_session,
         tracked,
     }

@@ -126,6 +126,23 @@ impl TurnDiffTracker {
         self.unified_diff.clone()
     }
 
+    /// The files this turn's `apply_patch` calls added: what is there now with no baseline
+    /// behind it. Empty once the aggregate is no longer exact, because an invalidated turn
+    /// cannot say what it created.
+    pub(crate) fn added_paths(&self) -> Vec<(String, PathUri)> {
+        if !self.valid {
+            return Vec::new();
+        }
+        self.current_by_path
+            .keys()
+            .filter(|path| !self.baseline_by_path.contains_key(*path))
+            // A moved-to path has no baseline of its own but carries content that was already
+            // there, so it is not a file this turn made.
+            .filter(|path| !self.origin_by_current_path.contains_key(*path))
+            .map(|path| (path.environment_id.clone(), path.path.clone()))
+            .collect()
+    }
+
     pub(crate) fn has_unified_diff(&self) -> bool {
         self.unified_diff.is_some()
     }
