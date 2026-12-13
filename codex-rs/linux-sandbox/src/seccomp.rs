@@ -49,6 +49,7 @@ pub(crate) fn apply_sandbox_policies_to_current_thread(
     apply_landlock_fs: bool,
     managed_network: Option<&ManagedNetworkSandboxContext>,
     proxy_routing: Option<ProxyRouting>,
+    gpu_unix_ipc: bool,
 ) -> Result<()> {
     let network_seccomp_mode = network_seccomp_mode(
         network_sandbox_policy,
@@ -79,6 +80,7 @@ pub(crate) fn apply_sandbox_policies_to_current_thread(
             mode,
             managed_network,
             grants_unix_socket(file_system_sandbox_policy, cwd),
+            gpu_unix_ipc,
         )?;
     }
 
@@ -209,6 +211,7 @@ fn install_network_seccomp_filter_on_current_thread(
         mode,
         managed_network,
         /*unix_socket_granted*/ false,
+        /*gpu_unix_ipc*/ false,
     )
 }
 
@@ -219,10 +222,18 @@ fn install_network_seccomp_filter_on_current_thread(
 ///
 /// `unix_socket_granted`: see [`grants_unix_socket`]. It lets unix sockets connect; the
 /// socket families allowed for IP and the rest of the filter are unchanged.
+///
+/// `gpu_unix_ipc`: the user named `nvidia` in `sandbox_gpu`. The CUDA driver binds an
+/// abstract unix socket (`@cuda-uvmfd-<netns>-<pid>`) for its unified-memory handle and
+/// fails every CUDA call (error 304) when `bind` is refused, so this also lets unix sockets
+/// bind, listen and accept. `socket` still creates only AF_UNIX sockets in this mode, and the
+/// restricted mode runs in its own network namespace, so an abstract socket is reachable only
+/// from inside the sandbox; a path socket only lands where the command may already write.
 fn install_network_seccomp_filter_with_unix_socket_grant(
     mode: NetworkSeccompMode,
     managed_network: Option<&ManagedNetworkSandboxContext>,
     unix_socket_granted: bool,
+    gpu_unix_ipc: bool,
 ) -> std::result::Result<(), SandboxErr> {
     fn deny_syscall(rules: &mut BTreeMap<i64, Vec<SeccompRule>>, nr: i64) {
         add_syscall_rules(rules, nr, vec![]); // empty rule vec = unconditional match
@@ -280,14 +291,17 @@ fn install_network_seccomp_filter_with_unix_socket_grant(
 
     match mode {
         NetworkSeccompMode::Restricted => {
-            deny_syscall(&mut rules, libc::SYS_accept);
-            deny_syscall(&mut rules, libc::SYS_accept4);
-            deny_syscall(&mut rules, libc::SYS_bind);
-            deny_syscall(&mut rules, libc::SYS_listen);
+            if !gpu_unix_ipc {
+                deny_syscall(&mut rules, libc::SYS_accept);
+                deny_syscall(&mut rules, libc::SYS_accept4);
+                deny_syscall(&mut rules, libc::SYS_bind);
+                deny_syscall(&mut rules, libc::SYS_listen);
+            }
             // boa-codex: with a granted unix socket, a client must be able to connect and
             // use the connection. `socket` below still only creates AF_UNIX sockets, so
-            // these calls cannot reach the network; listening stays denied.
-            if !unix_socket_granted {
+            // these calls cannot reach the network; listening stays denied unless the
+            // user asked for `nvidia` (see `gpu_unix_ipc` above).
+            if !unix_socket_granted && !gpu_unix_ipc {
                 deny_syscall(&mut rules, libc::SYS_connect);
                 deny_syscall(&mut rules, libc::SYS_getpeername);
                 deny_syscall(&mut rules, libc::SYS_getsockname);

@@ -191,6 +191,8 @@ pub fn run_main() -> ! {
     }
     ensure_inner_stage_mode_is_valid(apply_seccomp_then_exec, use_legacy_landlock);
     ensure_gpu_mode_is_valid(use_legacy_landlock, &gpu);
+    // CUDA needs a unix socket of its own; see `gpu_unix_ipc` in seccomp.rs.
+    let gpu_unix_ipc = gpu.contains(&SandboxGpu::Nvidia);
     let EffectivePermissions {
         permission_profile,
         file_system_sandbox_policy,
@@ -227,6 +229,7 @@ pub fn run_main() -> ! {
             /*apply_landlock_fs*/ false,
             managed_network.as_ref(),
             allow_network_for_proxy.then_some(routing),
+            gpu_unix_ipc,
         ) {
             panic!("error applying Linux sandbox restrictions: {e:?}");
         }
@@ -338,6 +341,7 @@ pub fn run_main() -> ! {
             /*apply_landlock_fs*/ false,
             managed_network.as_ref(),
             /*proxy_routing*/ None,
+            gpu_unix_ipc,
         ) {
             panic!("error applying Linux sandbox restrictions: {e:?}");
         }
@@ -375,7 +379,7 @@ pub fn run_main() -> ! {
                     .is_empty())
                 && crate::wslg::is_duplicate_root(Path::new(WSLG_DISTRO_ROOT))
                     .unwrap_or_else(|err| exit_with_bwrap_build_error(err.into())),
-            gpu_families: gpu,
+            gpu_families: gpu.clone(),
             ..Default::default()
         };
         if options.mask_wslg_distro
@@ -396,6 +400,7 @@ pub fn run_main() -> ! {
             permission_profile: &permission_profile,
             managed_network,
             proxy_route_spec,
+            gpu: &gpu,
             command,
         });
         if transparent_tcp && inherit_pid_namespace {
@@ -420,6 +425,7 @@ pub fn run_main() -> ! {
         /*apply_landlock_fs*/ true,
         managed_network.as_ref(),
         /*proxy_routing*/ None,
+        /*gpu_unix_ipc*/ false,
     ) {
         panic!("error applying legacy Linux sandbox restrictions: {e:?}");
     }
@@ -1370,6 +1376,7 @@ struct InnerSeccompCommandArgs<'a> {
     permission_profile: &'a PermissionProfile,
     managed_network: Option<ManagedNetworkSandboxContext>,
     proxy_route_spec: Option<String>,
+    gpu: &'a [SandboxGpu],
     command: Vec<String>,
 }
 
@@ -1381,6 +1388,7 @@ fn build_inner_seccomp_command(args: InnerSeccompCommandArgs<'_>) -> Vec<String>
         permission_profile,
         managed_network,
         proxy_route_spec,
+        gpu,
         command,
     } = args;
     let current_exe = match std::env::current_exe() {
@@ -1416,6 +1424,11 @@ fn build_inner_seccomp_command(args: InnerSeccompCommandArgs<'_>) -> Vec<String>
             .unwrap_or_else(|| panic!("managed proxy mode requires a proxy route spec"));
         inner.push("--proxy-route-spec".to_string());
         inner.push(proxy_route_spec);
+    }
+    // The inner stage installs seccomp, which needs to know about `nvidia`.
+    for family in gpu {
+        inner.push("--gpu".to_string());
+        inner.push(family.name().to_string());
     }
     inner.push("--".to_string());
     inner.extend(command);

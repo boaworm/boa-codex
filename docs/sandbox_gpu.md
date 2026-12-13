@@ -29,7 +29,17 @@ already reads `/` has them anyway), and only when this family is named:
 - `/proc/driver/nvidia`, but only when the sandbox keeps the host's `/proc`. A sandbox that
   gets a fresh procfs is handed that directory by procfs itself.
 
-This is the name for CUDA, NVENC and NVDEC, and for `nvidia-smi`.
+Unix sockets may bind, listen and accept. The CUDA driver binds an abstract unix socket
+(`@cuda-uvmfd-<netns>-<pid>`) for its unified-memory handle, and when the sandbox refuses
+that `bind` every CUDA call fails with error 304 ("OS call failed or operation not supported
+on this OS"), even though `nvidia-smi` works. Without network access the sandbox still
+creates only unix sockets (no IP), and it runs in its own network namespace, so an abstract
+socket can be reached only from inside the sandbox; a socket file can only be created where
+the command may already write. Without `nvidia`, binding stays refused.
+
+This is the name for CUDA, NVENC and NVDEC, and for `nvidia-smi`. Checked on a GB10 (GH200
+class) machine: `nvidia-smi -L`, a CUDA kernel and an `h264_nvenc` encode work with
+`--sandbox-gpu nvidia` and fail without it.
 
 ### `dri` (Linux)
 
@@ -107,6 +117,10 @@ machine's, not a slice of it: `nvidia` or `dri` hands the command the same GPU t
 user's job is on, and the isolation of GPU memory between those two jobs is the driver's,
 not the sandbox's. What you gain is the device; what you give up is the promise that a
 confined command cannot reach anything outside the folders you named.
+
+`nvidia` also lets unix sockets listen inside the sandbox (see the `nvidia` section): a
+command can then serve something on a socket file in a folder it may write, which a program
+outside could connect to.
 
 Two more things that follow from the rules above:
 

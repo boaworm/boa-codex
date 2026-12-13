@@ -2246,11 +2246,15 @@ fn nvidia_gpu_passes_its_own_device_nodes_only() {
 fn dri_gpu_passes_drm_and_read_only_driver_paths() {
     skip_without_rendezvous_root!();
     let host = fake_gpu_host();
-    let policy = FileSystemSandboxPolicy::workspace_write(
-        &[AbsolutePathBuf::try_from(host.path().to_path_buf()).expect("abs")],
-        /*exclude_tmpdir_env_var*/ true,
-        /*exclude_slash_tmp*/ true,
-    );
+    // Restricted read: an empty root plus the host tree, so the driver files have to be
+    // handed over explicitly. A full-read policy (`--ro-bind / /`) needs none of them.
+    let policy = FileSystemSandboxPolicy::restricted(vec![FileSystemSandboxEntry {
+        path: AbsolutePathBuf::try_from(host.path().to_path_buf())
+            .expect("abs")
+            .into(),
+        access: FileSystemAccessMode::Write,
+        missing_path_behavior: None,
+    }]);
     let args = create_filesystem_args(
         &policy,
         host.path(),
@@ -2371,13 +2375,13 @@ fn gpu_mounts_follow_dev_and_precede_writable_binds() {
 fn gpu_nodes_return_after_a_writable_root_bind() {
     skip_without_rendezvous_root!();
     let host = fake_gpu_host();
-    let policy = FileSystemSandboxPolicy::restricted(vec![FileSystemSandboxEntry {
-        path: FileSystemPath::Special {
-            value: FileSystemSpecialPath::Root,
-        },
-        access: FileSystemAccessMode::Write,
-        missing_path_behavior: None,
-    }]);
+    // As in the existing root-bind test: a workspace-write policy whose cwd is `/` binds `/`
+    // writable inside the read-only root, which recreates the device tree.
+    let policy = FileSystemSandboxPolicy::workspace_write(
+        &[],
+        /*exclude_tmpdir_env_var*/ true,
+        /*exclude_slash_tmp*/ true,
+    );
     let args = create_filesystem_args(
         &policy,
         Path::new("/"),
@@ -2411,11 +2415,15 @@ fn gpu_nodes_return_after_a_writable_root_bind() {
 fn proc_driver_bind_only_without_a_fresh_procfs() {
     skip_without_rendezvous_root!();
     let host = fake_gpu_host();
-    let policy = FileSystemSandboxPolicy::workspace_write(
-        &[AbsolutePathBuf::try_from(host.path().to_path_buf()).expect("abs")],
-        /*exclude_tmpdir_env_var*/ true,
-        /*exclude_slash_tmp*/ true,
-    );
+    // Restricted read: an empty root plus the host tree, so the driver files have to be
+    // handed over explicitly. A full-read policy (`--ro-bind / /`) needs none of them.
+    let policy = FileSystemSandboxPolicy::restricted(vec![FileSystemSandboxEntry {
+        path: AbsolutePathBuf::try_from(host.path().to_path_buf())
+            .expect("abs")
+            .into(),
+        access: FileSystemAccessMode::Write,
+        missing_path_behavior: None,
+    }]);
     let families = [SandboxGpu::Nvidia];
 
     let with_proc =

@@ -542,6 +542,7 @@ fn managed_proxy_inner_command_includes_route_spec() {
             permission_profile: &permission_profile,
             managed_network: Some(managed_network.clone()),
             proxy_route_spec: Some("{\"routes\":[]}".to_string()),
+            gpu: &[],
             command: vec!["/bin/true".to_string()],
         });
 
@@ -595,6 +596,7 @@ fn inner_command_includes_permission_profile_flag() {
         permission_profile: &permission_profile,
         managed_network: None,
         proxy_route_spec: None,
+        gpu: &[],
         command: vec!["/bin/true".to_string()],
     });
 
@@ -614,6 +616,7 @@ fn non_managed_inner_command_omits_route_spec() {
         permission_profile: &permission_profile,
         managed_network: None,
         proxy_route_spec: None,
+        gpu: &[],
         command: vec!["/bin/true".to_string()],
     });
 
@@ -633,6 +636,7 @@ fn managed_proxy_inner_command_requires_route_spec() {
             permission_profile: &permission_profile,
             managed_network: Some(ManagedNetworkSandboxContext::default()),
             proxy_route_spec: None,
+            gpu: &[],
             command: vec!["/bin/true".to_string()],
         })
     });

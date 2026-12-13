@@ -275,7 +275,10 @@ fn a_granted_unix_socket_can_be_used(mode: NetworkSeccompMode, still_denied_fami
     let listener = std::os::unix::net::UnixListener::bind(&path).expect("bind socket");
     std::thread::spawn(move || {
         super::install_network_seccomp_filter_with_unix_socket_grant(
-            mode, /*managed_network*/ None, /*unix_socket_granted*/ true,
+            mode,
+            /*managed_network*/ None,
+            /*unix_socket_granted*/ true,
+            /*gpu_unix_ipc*/ false,
         )
         .expect("install seccomp filter on the disposable thread");
         let mut stream = std::os::unix::net::UnixStream::connect(&path).expect("connect");
@@ -346,4 +349,58 @@ fn only_a_write_grant_on_a_socket_counts_as_a_unix_socket_grant() {
         &policy(dir.path(), FileSystemAccessMode::Write),
         cwd
     ));
+}
+
+/// Bind an abstract unix socket the way the CUDA driver does (`@cuda-uvmfd-...`).
+fn bind_abstract_unix_socket(name: &str) -> std::result::Result<(), i32> {
+    use std::os::linux::net::SocketAddrExt;
+    let addr = std::os::unix::net::SocketAddr::from_abstract_name(name.as_bytes())
+        .expect("abstract address");
+    match std::os::unix::net::UnixListener::bind_addr(&addr) {
+        Ok(_listener) => Ok(()),
+        Err(err) => Err(err.raw_os_error().expect("bind failure has an errno")),
+    }
+}
+
+/// boa-codex: `sandbox_gpu = ["nvidia"]` lets unix sockets bind and listen, because the CUDA
+/// driver fails every call when it cannot bind its abstract socket. IP stays refused.
+#[test]
+fn nvidia_lets_unix_sockets_listen_and_nothing_else() {
+    let name = format!("codex-gpu-test-{}", std::process::id());
+    std::thread::spawn(move || {
+        super::install_network_seccomp_filter_with_unix_socket_grant(
+            NetworkSeccompMode::Restricted,
+            /*managed_network*/ None,
+            /*unix_socket_granted*/ false,
+            /*gpu_unix_ipc*/ true,
+        )
+        .expect("install seccomp filter on the disposable thread");
+        assert_eq!(bind_abstract_unix_socket(&name), Ok(()));
+        assert_eq!(
+            syscall_result(libc::SYS_socket, i64::from(libc::AF_INET)),
+            Err(libc::EPERM)
+        );
+        assert_eq!(
+            syscall_result(libc::SYS_socket, i64::from(libc::AF_INET6)),
+            Err(libc::EPERM)
+        );
+    })
+    .join()
+    .expect("seccomp thread");
+}
+
+/// Without `nvidia`, binding a unix socket stays refused in the restricted mode.
+#[test]
+fn without_nvidia_unix_sockets_cannot_bind() {
+    let name = format!("codex-gpu-test-off-{}", std::process::id());
+    std::thread::spawn(move || {
+        install_network_seccomp_filter_on_current_thread(
+            NetworkSeccompMode::Restricted,
+            /*managed_network*/ None,
+        )
+        .expect("install seccomp filter on the disposable thread");
+        assert_eq!(bind_abstract_unix_socket(&name), Err(libc::EPERM));
+    })
+    .join()
+    .expect("seccomp thread");
 }
