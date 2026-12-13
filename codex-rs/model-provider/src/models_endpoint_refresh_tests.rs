@@ -29,16 +29,30 @@ enum Caller {
 }
 
 #[tokio::test]
+// The rotating credential here is a stored OpenAI account (ChatGPT) login refreshed at its
+// issuer's `/oauth/token`: this build never loads the stored login (ignore_stored_account_auth,
+// cleanup 16) and deleted the ChatGPT token refresh (cleanup 17), so no refresh is in flight for
+// a deadline to interrupt. The runtime-backed variants additionally need the registration
+// endpoint that cleanup 17 removed.
+#[ignore = "boa-codex: OpenAI account authentication is not available in this build; neither the \
+            stored ChatGPT login (cleanup 16) nor its token refresh (cleanup 17) exists here"]
 async fn catalog_timeout_preserves_refreshed_tokens_with_and_without_runtime_auth() {
     check_timeout_preserves_refreshed_tokens(Caller::Catalog).await;
 }
 
 #[tokio::test]
+// See `catalog_timeout_preserves_refreshed_tokens_with_and_without_runtime_auth`.
+#[ignore = "boa-codex: OpenAI account authentication is not available in this build; neither the \
+            stored ChatGPT login (cleanup 16) nor its token refresh (cleanup 17) exists here"]
 async fn catalog_startup_timeout_preserves_refreshed_tokens() {
     check_timeout_preserves_refreshed_tokens(Caller::Startup).await;
 }
 
 #[tokio::test]
+// See `catalog_timeout_preserves_refreshed_tokens_with_and_without_runtime_auth`, and note this
+// case only runs the DualHeader variant, so it also needs the removed registration endpoint.
+#[ignore = "boa-codex: OpenAI account authentication is not available in this build; neither the \
+            stored ChatGPT login (cleanup 16) nor its token refresh (cleanup 17) exists here"]
 async fn cancelled_runtime_client_selection_persists_the_rotated_token() {
     check_timeout_preserves_refreshed_tokens(Caller::CapturedCredential).await;
     check_timeout_preserves_refreshed_tokens(Caller::SourceGeneration).await;

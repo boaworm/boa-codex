@@ -274,6 +274,13 @@ fn header_auth_adds_predefined_headers() {
 }
 
 #[tokio::test]
+// Every credential here is a stored OpenAI account (ChatGPT) login: this build never loads one
+// (`ignore_stored_account_auth`, cleanup 16) and deleted its token refresh (cleanup 17), so
+// neither the refresh nor the account switch can be staged. The credential source that survives
+// here is covered by `failed_refresh_retries_only_with_newer_credentials`.
+#[ignore = "boa-codex: OpenAI account authentication is not available in this build; a stored \
+            ChatGPT login is never loaded (ignore_stored_account_auth, cleanup 16) and its token \
+            refresh was removed (cleanup 17)"]
 async fn auth_manager_provider_follows_refreshes_but_not_account_switches() {
     let codex_home = test_codex_home();
     login_with_chatgpt_auth_tokens(
@@ -522,6 +529,10 @@ async fn agent_identity_auth_provider_preserves_account_routing_headers() {
 }
 
 #[tokio::test]
+// The agent-identity bootstrap under test starts from a ChatGPT session, which only ever comes
+// from a stored account login; see IGNORED_CHATGPT_AUTH_MESSAGE in login/src/auth/manager.rs.
+#[ignore = "boa-codex: agent-identity bootstrap from an OpenAI account session needs a stored \
+            ChatGPT login, which this build never loads (ignore_stored_account_auth, cleanup 16)"]
 async fn chatgpt_bootstrap_unavailable_uses_session_bearer_fallback() {
     let server = MockServer::start().await;
     let registration_count = Arc::new(AtomicUsize::new(0));
@@ -562,6 +573,9 @@ async fn chatgpt_bootstrap_unavailable_uses_session_bearer_fallback() {
 }
 
 #[tokio::test]
+// Same ChatGPT session requirement as `chatgpt_bootstrap_unavailable_uses_session_bearer_fallback`.
+#[ignore = "boa-codex: agent-identity bootstrap from an OpenAI account session needs a stored \
+            ChatGPT login, which this build never loads (ignore_stored_account_auth, cleanup 16)"]
 async fn chatgpt_session_fallback_skips_later_agent_identity_bootstrap() {
     let server = MockServer::start().await;
     let registration_count = Arc::new(AtomicUsize::new(0));
@@ -596,6 +610,9 @@ async fn chatgpt_session_fallback_skips_later_agent_identity_bootstrap() {
 }
 
 #[tokio::test]
+// Same ChatGPT session requirement as `chatgpt_bootstrap_unavailable_uses_session_bearer_fallback`.
+#[ignore = "boa-codex: agent-identity bootstrap from an OpenAI account session needs a stored \
+            ChatGPT login, which this build never loads (ignore_stored_account_auth, cleanup 16)"]
 async fn chatgpt_sessions_share_bootstrap_failure_cooldown() {
     let server = MockServer::start().await;
     let registration_count = Arc::new(AtomicUsize::new(0));

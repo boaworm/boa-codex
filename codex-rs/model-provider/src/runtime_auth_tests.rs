@@ -52,6 +52,11 @@ async fn context(
 }
 
 #[tokio::test]
+// Every case registers a runtime at the mock `/agent/register` first; `register()` refuses
+// before any request in this build, so no runtime-backed selection is ever made.
+#[ignore = "boa-codex: this build has no agent-registration service, so no runtime is ever \
+            registered (runtime-agent-instance/src/registration.rs, cleanup 17); the refusal \
+            itself is covered by first_party_runtime_requests_stop_without_a_registration_endpoint"]
 async fn explicit_keys_and_commands_use_their_own_shared_runtime() {
     for mode in [RuntimeAuthMode::DualHeader, RuntimeAuthMode::AssertionOnly] {
         let server = MockServer::start().await;
@@ -138,6 +143,9 @@ async fn explicit_keys_and_commands_use_their_own_shared_runtime() {
 }
 
 #[tokio::test]
+// Needs a registered runtime; see `explicit_keys_and_commands_use_their_own_shared_runtime`.
+#[ignore = "boa-codex: this build has no agent-registration service, so no runtime is ever \
+            registered (runtime-agent-instance/src/registration.rs, cleanup 17)"]
 async fn explicit_provider_key_keeps_the_requested_project_scope() {
     for mode in [RuntimeAuthMode::DualHeader, RuntimeAuthMode::AssertionOnly] {
         let server = MockServer::start().await;
@@ -212,6 +220,11 @@ async fn runtime_denial_recovery_is_scoped_to_openai() {
 }
 
 #[tokio::test]
+// This one needs both removed pieces: a stored ChatGPT login plus its OAuth refresh (cleanup 16
+// and 17) and a runtime registration at `/register` (cleanup 17).
+#[ignore = "boa-codex: no agent-registration service in this build \
+            (runtime-agent-instance/src/registration.rs, cleanup 17), and the stored ChatGPT \
+            login this test seeds is never loaded (cleanup 16)"]
 async fn permanent_runtime_refresh_failure_preserves_sign_in_error() {
     for mode in [RuntimeAuthMode::DualHeader, RuntimeAuthMode::AssertionOnly] {
         // Exercise proactive refresh and registration's existing 401 recovery.

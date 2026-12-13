@@ -35,6 +35,13 @@ const CHILD_SERVER: &str = "CODEX_RUNTIME_CATALOG_TEST_SERVER";
 const TEST_NAME: &str = "production_catalog_uses_runtime_auth_and_preserves_provider_isolation";
 
 #[tokio::test]
+// This end-to-end check needs two services boa-codex removed: the hosted agent-registration
+// endpoint that turns the fixture's credential into `runtime-a` (cleanup 17), and the default
+// Codex backend whose `/backend-api/codex/models` catalog the child fetches — a provider without
+// a `base_url` has no server here, and a catalog needs an explicit `model_catalog_url`.
+#[ignore = "boa-codex: no agent-registration service in this build \
+            (runtime-agent-instance/src/registration.rs, cleanup 17), and no default server or \
+            hosted model catalog to reach (model-provider-info/src/lib.rs to_api_provider)"]
 async fn production_catalog_uses_runtime_auth_and_preserves_provider_isolation() {
     if let Ok(server) = std::env::var(CHILD_SERVER) {
         check_catalog(&server).await;

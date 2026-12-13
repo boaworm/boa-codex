@@ -1,4 +1,13 @@
 //! Exercise shared bootstrap against HTTP and the existing external credential-provider boundary.
+//!
+//! boa-codex: every test here drives the registration state machine through a mock registration
+//! server, and this build has no agent-registration service: `RuntimeRegistrationClient::register`
+//! (registration.rs) answers `RegistrationError::Disabled` without sending anything, because the
+//! hosted registration endpoint was removed in cleanup 17. No test can therefore reach a registered
+//! runtime, and the ones that wait for the mock server to see a request wait forever. The endpoint
+//! rules and the refusal are covered by `registration_tests`, and the first-party stop in
+//! `model-provider`'s `first_party_runtime_requests_stop_without_a_registration_endpoint`; the
+//! same reason is recorded in `memories/write/src/startup_tests.rs`.
 
 use super::*;
 use crate::RuntimeRole;
@@ -115,6 +124,8 @@ fn oauth(session: Option<&str>, token: &str) -> CodexAuth {
 }
 
 #[tokio::test]
+#[ignore = "boa-codex: this build has no agent-registration service, so registration.rs always \
+            answers Disabled and no runtime is ever registered (cleanup 17)"]
 async fn concurrent_requests_share_registration_and_replacement_preserves_in_flight_auth() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -172,6 +183,8 @@ async fn concurrent_requests_share_registration_and_replacement_preserves_in_fli
 }
 
 #[tokio::test]
+#[ignore = "boa-codex: this build has no agent-registration service, so registration.rs always \
+            answers Disabled and no runtime is ever registered (cleanup 17)"]
 async fn projects_share_one_runtime_and_organization_changes_replace_it() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -204,6 +217,8 @@ async fn projects_share_one_runtime_and_organization_changes_replace_it() {
 }
 
 #[tokio::test]
+#[ignore = "boa-codex: this build has no agent-registration service, so registration.rs always \
+            answers Disabled and no runtime is ever registered (cleanup 17)"]
 async fn failed_registration_does_not_poison_another_project_or_reuse_its_idempotency_key() {
     for status in [403, 503] {
         let server = MockServer::start().await;
@@ -253,6 +268,8 @@ async fn failed_registration_does_not_poison_another_project_or_reuse_its_idempo
 }
 
 #[tokio::test]
+#[ignore = "boa-codex: this build has no agent-registration service, so registration.rs always \
+            answers Disabled and no runtime is ever registered (cleanup 17)"]
 async fn policy_recovery_preserves_pending_registration() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -341,6 +358,8 @@ async fn policy_recovery_preserves_pending_registration() {
 }
 
 #[tokio::test]
+#[ignore = "boa-codex: this build has no agent-registration service, so registration.rs always \
+            answers Disabled and no runtime is ever registered (cleanup 17)"]
 async fn bootstrap_refresh_reuses_known_sources_but_replaces_sessionless_initialization() {
     for session in [Some("login-a"), None] {
         let server = MockServer::start().await;
@@ -382,6 +401,8 @@ async fn bootstrap_refresh_reuses_known_sources_but_replaces_sessionless_initial
 }
 
 #[tokio::test]
+#[ignore = "boa-codex: this build has no agent-registration service, so registration.rs always \
+            answers Disabled and no runtime is ever registered (cleanup 17)"]
 async fn recovery_is_bounded_and_revocation_cannot_trigger_reregistration() {
     for status in [401, 403] {
         let server = MockServer::start().await;
@@ -409,6 +430,10 @@ async fn recovery_is_bounded_and_revocation_cannot_trigger_reregistration() {
 }
 
 #[tokio::test]
+// The mock's response callback is what signals `received`; with no registration request the wait
+// at `received.notified().await` never completes, which is why this test hung instead of failing.
+#[ignore = "boa-codex: this build has no agent-registration service, so registration.rs always \
+            answers Disabled and the request this test waits for is never sent (cleanup 17)"]
 async fn a_late_registration_cannot_publish_the_previous_actor() {
     let server = MockServer::start().await;
     let received = Arc::new(Notify::new());
@@ -442,6 +467,8 @@ async fn a_late_registration_cannot_publish_the_previous_actor() {
 }
 
 #[tokio::test]
+#[ignore = "boa-codex: this build has no agent-registration service, so registration.rs always \
+            answers Disabled and no runtime is ever registered (cleanup 17)"]
 async fn request_auth_replaces_stale_headers_and_signs_each_attempt() {
     for mode in [RuntimeAuthMode::DualHeader, RuntimeAuthMode::AssertionOnly] {
         for initial in [
@@ -530,6 +557,8 @@ async fn request_auth_replaces_stale_headers_and_signs_each_attempt() {
 }
 
 #[tokio::test]
+#[ignore = "boa-codex: this build has no agent-registration service, so registration.rs always \
+            answers Disabled and no runtime is ever registered (cleanup 17)"]
 async fn new_request_uses_refreshed_credentials_without_replacing_the_runtime() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -566,6 +595,8 @@ async fn new_request_uses_refreshed_credentials_without_replacing_the_runtime() 
 }
 
 #[tokio::test]
+#[ignore = "boa-codex: this build has no agent-registration service, so registration.rs always \
+            answers Disabled and no runtime is ever registered (cleanup 17)"]
 async fn registration_failure_reports_retryability() {
     for status in [403, 404, 429, 503] {
         let server = MockServer::start().await;
@@ -584,6 +615,8 @@ async fn registration_failure_reports_retryability() {
 }
 
 #[tokio::test]
+#[ignore = "boa-codex: this build has no agent-registration service, so registration.rs always \
+            answers Disabled and no runtime is ever registered (cleanup 17)"]
 async fn captured_request_auth_allows_refresh_but_rejects_source_replacement() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -634,6 +667,8 @@ async fn captured_request_auth_allows_refresh_but_rejects_source_replacement() {
 }
 
 #[tokio::test]
+#[ignore = "boa-codex: this build has no agent-registration service, so registration.rs always \
+            answers Disabled and no runtime is ever registered (cleanup 17)"]
 async fn file_upload_runtime_auth_signs_control_requests_but_not_blob_uploads() {
     use wiremock::matchers::path;
     for mode in [RuntimeAuthMode::DualHeader, RuntimeAuthMode::AssertionOnly] {
@@ -721,6 +756,8 @@ async fn file_upload_runtime_auth_signs_control_requests_but_not_blob_uploads() 
 }
 
 #[tokio::test]
+#[ignore = "boa-codex: this build has no agent-registration service, so registration.rs always \
+            answers Disabled and no runtime is ever registered (cleanup 17)"]
 async fn source_outage_preserves_registered_pending_and_denied_runtimes() {
     for status in [200, 403, 503] {
         let server = MockServer::start().await;
@@ -798,6 +835,8 @@ async fn source_outage_preserves_registered_pending_and_denied_runtimes() {
 }
 
 #[tokio::test]
+#[ignore = "boa-codex: this build has no agent-registration service, so registration.rs always \
+            answers Disabled and no runtime is ever registered (cleanup 17)"]
 async fn explicit_keys_reuse_their_owner_without_borrowing_a_command_source() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))

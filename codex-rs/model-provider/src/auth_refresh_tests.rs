@@ -28,11 +28,23 @@ use wiremock::matchers::method;
 use wiremock::matchers::path;
 
 #[tokio::test]
+// Both cases drive the ChatGPT OAuth refresh of a stored account login (auth.json with
+// `oauth_provenance`), which this build never loads (ignore_stored_account_auth, cleanup 16) and
+// whose token refresh was deleted (cleanup 17). The same dedup of one shared refresh is covered
+// by `concurrent_external_rejections_share_one_refresh`, which uses a credential source this
+// build does support.
+#[ignore = "boa-codex: OpenAI account authentication is not available in this build; the ChatGPT \
+            token refresh these tests drive was removed (cleanup 17) and the stored login they \
+            seed is never loaded (cleanup 16)"]
 async fn concurrent_and_late_rejections_share_one_refresh() {
     check_concurrent_refresh(RefreshTrigger::Unauthorized).await;
 }
 
 #[tokio::test]
+// See `concurrent_and_late_rejections_share_one_refresh`.
+#[ignore = "boa-codex: OpenAI account authentication is not available in this build; the ChatGPT \
+            token refresh these tests drive was removed (cleanup 17) and the stored login they \
+            seed is never loaded (cleanup 16)"]
 async fn concurrent_proactive_requests_share_one_refresh() {
     check_concurrent_refresh(RefreshTrigger::Proactive).await;
 }

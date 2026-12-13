@@ -193,6 +193,11 @@ async fn gateway_credentials_accompany_primary_auth_in_models_and_responses() {
 }
 
 #[tokio::test]
+// The provider's auth is only complete once a runtime is registered at `/register`, and this
+// build refuses the registration before any request, so no gateway-plus-runtime headers exist
+// to compare.
+#[ignore = "boa-codex: this build has no agent-registration service, so no runtime is ever \
+            registered (runtime-agent-instance/src/registration.rs, cleanup 17)"]
 async fn gateway_preserves_runtime_auth_and_rejects_header_collisions() {
     use codex_features::RuntimeAuthMode;
     use codex_runtime_agent_instance::AgentHostAuthorization;

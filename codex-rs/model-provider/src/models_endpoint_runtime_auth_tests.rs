@@ -15,6 +15,12 @@ use wiremock::matchers::method;
 use wiremock::matchers::path;
 
 #[tokio::test]
+// All four tests in this group need a runtime that was registered against their mock `/register`
+// server. `RuntimeRegistrationClient::register` refuses before any request in this build, so no
+// runtime-backed catalog or inference request is ever made; the refusal itself is asserted by
+// `first_party_runtime_requests_stop_without_a_registration_endpoint`.
+#[ignore = "boa-codex: this build has no agent-registration service, so no runtime is ever \
+            registered (runtime-agent-instance/src/registration.rs, cleanup 17)"]
 async fn provider_auth_rejects_selectors_that_do_not_match_the_registered_actor() {
     for mode in [RuntimeAuthMode::DualHeader, RuntimeAuthMode::AssertionOnly] {
         for selector in ["chatgpt-account-id", "openai-organization"] {
@@ -89,6 +95,10 @@ async fn provider_auth_rejects_selectors_that_do_not_match_the_registered_actor(
 }
 
 #[tokio::test]
+// Needs a registered runtime; see
+// `provider_auth_rejects_selectors_that_do_not_match_the_registered_actor`.
+#[ignore = "boa-codex: this build has no agent-registration service, so no runtime is ever \
+            registered (runtime-agent-instance/src/registration.rs, cleanup 17)"]
 async fn model_requests_keep_the_selected_project_while_reusing_one_runtime() {
     for mode in [RuntimeAuthMode::DualHeader, RuntimeAuthMode::AssertionOnly] {
         let server = MockServer::start().await;
@@ -345,6 +355,10 @@ async fn unsupported_openai_destinations_do_not_fall_back_to_bearer_auth() {
 }
 
 #[tokio::test]
+// Needs a registered runtime; see
+// `provider_auth_rejects_selectors_that_do_not_match_the_registered_actor`.
+#[ignore = "boa-codex: this build has no agent-registration service, so no runtime is ever \
+            registered (runtime-agent-instance/src/registration.rs, cleanup 17)"]
 async fn catalog_timeout_keeps_registration_alive_for_the_next_request() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -397,6 +411,10 @@ async fn catalog_timeout_keeps_registration_alive_for_the_next_request() {
 }
 
 #[tokio::test]
+// Needs a registered runtime; see
+// `provider_auth_rejects_selectors_that_do_not_match_the_registered_actor`.
+#[ignore = "boa-codex: this build has no agent-registration service, so no runtime is ever \
+            registered (runtime-agent-instance/src/registration.rs, cleanup 17)"]
 async fn runtime_catalog_follows_redirects_without_forwarding_credentials_to_another_origin() {
     for mode in [RuntimeAuthMode::DualHeader, RuntimeAuthMode::AssertionOnly] {
         for policy in [
