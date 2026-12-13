@@ -58,6 +58,7 @@ pub mod parse_command;
 mod permission_profile_intersection;
 mod permission_profile_snapshot;
 pub mod permission_display;
+pub mod sandbox_gpu;
 pub mod permissions;
 pub mod plan_tool;
 pub mod protocol;
