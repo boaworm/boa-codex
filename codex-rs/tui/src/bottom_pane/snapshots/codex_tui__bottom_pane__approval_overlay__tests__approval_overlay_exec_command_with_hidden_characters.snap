@@ -1,5 +1,6 @@
 ---
 source: tui/src/bottom_pane/approval_overlay.rs
+assertion_line: 3325
 expression: rendered
 ---
 
@@ -8,7 +9,6 @@ expression: rendered
   Reason: read the \u{200b}notes\r first
 
   $ cat \u{202e}gpj/notes \u{200b}\r&& echo \x1b[31mred
-
 
 › 1. Yes, proceed (y)
   2. No, continue without running it (d)

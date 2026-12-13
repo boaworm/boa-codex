@@ -1,5 +1,6 @@
 ---
 source: tui/src/bottom_pane/approval_overlay.rs
+assertion_line: 3353
 expression: rendered
 ---
 
@@ -8,7 +9,6 @@ expression: rendered
   Reason: not approved for the session yet: ./git fetch
 
   $ ./git fetch origin
-
 
 › 1. Yes, proceed (y)
   2. No, continue without running it (d)

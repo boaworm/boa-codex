@@ -1,12 +1,12 @@
 ---
 source: tui/src/bottom_pane/approval_overlay.rs
+assertion_line: 4019
 expression: rendered
 ---
 
   Would you like to run the following command?
 
   $ cat README.md
-
 
 › 1. Yes, proceed (y)
   2. No, continue without running it (d)

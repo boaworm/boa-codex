@@ -1,5 +1,6 @@
 ---
 source: tui/src/bottom_pane/approval_overlay.rs
+assertion_line: 2321
 expression: "render_overlay_lines(&view, 80)"
 ---
 
@@ -8,7 +9,6 @@ expression: "render_overlay_lines(&view, 80)"
   Thread: Robie [explorer]
 
   $ echo hi
-
 
 › 1. Yes, proceed (y)
   2. No, continue without running it (d)

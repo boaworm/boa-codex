@@ -1,14 +1,14 @@
 ---
 source: tui/src/bottom_pane/approval_overlay.rs
+assertion_line: 4005
 expression: rendered
 ---
 
   Would you like to run the following command?
 
-  classifier: [CHECK] reads https://ex\u{202e}ample.com/notes.txt
-
   $ curl 'https://ex\u{202e}ample.com/notes.txt'
 
+  classifier: [CHECK] reads https://ex\u{202e}ample.com/notes.txt
 
 › 1. Yes, proceed (y)
   2. No, continue without running it (d)

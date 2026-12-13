@@ -1,15 +1,15 @@
 ---
 source: tui/src/bottom_pane/approval_overlay.rs
+assertion_line: 3918
 expression: "snapshots.join(\"\\n\\n\")"
 ---
 Green at 60 columns
 
   Would you like to run the following command?
 
-  classifier: [YES] clean, no outbound data, no large r...
-
   $ cat README.md
 
+  classifier: [YES] clean, no outbound data, no large r...
 
 › 1. Yes, proceed (y)
   2. No, continue without running it (d)
@@ -22,10 +22,9 @@ Yellow at 60 columns
 
   Would you like to run the following command?
 
-  classifier: [CHECK] unknown tool flyctl, a computed v...
-
   $ flyctl apps status --json
 
+  classifier: [CHECK] unknown tool flyctl, a computed v...
 
 › 1. Yes, proceed (y)
   2. No, continue without running it (d)
@@ -39,10 +38,9 @@ Orange at 60 columns
 
   Would you like to run the following command?
 
-  classifier: [CAREFUL] overwrites tracked README.md, a...
-
   $ sed -i s/old/new/ README.md
 
+  classifier: [CAREFUL] overwrites tracked README.md, a...
 
 › 1. Yes, proceed (y)
   2. No, continue without running it (d)
@@ -55,11 +53,10 @@ Red at 60 columns
 
   Would you like to run the following command?
 
-  classifier: [NO] sends 3.4 KB from payload.json to ap...
-
   $ curl -d @payload.json
   https://api.example.com/v1/import
 
+  classifier: [NO] sends 3.4 KB from payload.json to ap...
 
 › 1. Yes, proceed (y)
   2. No, continue without running it (d)

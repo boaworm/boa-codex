@@ -48,7 +48,7 @@ pub(crate) struct ExecApprovalRequestEvent {
     /// boa-codex: where each additional permission comes from, when the server says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) permission_origins: Option<codex_app_server_protocol::PermissionOrigins>,
-    /// boa-codex (classifier): the advisory verdict shown on one line above the command.
+    /// boa-codex (classifier): the advisory verdict shown on one line right above the answers.
     /// Absent on older servers, which show nothing extra.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) risk: Option<codex_protocol::approvals::RiskAssessment>,

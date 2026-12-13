@@ -1,5 +1,6 @@
 ---
 source: tui/src/bottom_pane/approval_overlay.rs
+assertion_line: 3295
 expression: "normalize_snapshot_paths(render_overlay_lines(&view, 120))"
 ---
 
@@ -13,7 +14,6 @@ expression: "normalize_snapshot_paths(render_overlay_lines(&view, 120))"
       /tmp/readme.txt
     write:
       /tmp/out.txt
-
 
 › 1. Yes, grant these permissions for this turn (y)
   2. Yes, grant for this turn with strict auto review (r)

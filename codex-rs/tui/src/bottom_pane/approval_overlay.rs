@@ -102,7 +102,7 @@ pub(crate) struct ExecApprovalRequest {
     pub permission_origins: Option<PermissionOrigins>,
     /// The directory the command runs in; what a remembered answer is tied to.
     pub cwd: Option<String>,
-    /// boa-codex (classifier): the advisory verdict shown on one line above the command.
+    /// boa-codex (classifier): the advisory verdict shown on one line right above the answers.
     /// `None` when the server sent no assessment, and then the prompt looks as it did before.
     pub risk: Option<RiskAssessment>,
 }
@@ -386,6 +386,9 @@ impl ApprovalOverlay {
             header,
             header_view_all_hint: approval_keymap
                 .primary_hint("open_fullscreen", &approval_keymap.open_fullscreen),
+            // boa-codex: no extra gap under the header, so the classifier line sits right
+            // above the answers; the list keeps its own row for the "more above" mark.
+            header_gap: 0,
             ..SelectionViewParams::picker()
         };
 
@@ -1007,16 +1010,17 @@ fn build_header(request: &ApprovalRequest) -> Box<dyn Renderable> {
                 }
             }
             let command_block = Box::new(crate::terminal_hyperlinks::HyperlinkText::new(header));
-            // boa-codex (classifier): the verdict, one row of its own above everything else the
-            // prompt shows about this command. It is its own renderable rather than one more
-            // line of the header so it is cut at the end in a narrow terminal instead of
-            // wrapped, and it never pushes the answers off the screen. No assessment, no line:
-            // a prompt from an older core looks exactly as it did.
+            // boa-codex (classifier): the verdict, one row of its own right above the answers,
+            // below everything else the prompt shows about this command, so it is read at the
+            // moment of choosing. It is its own renderable rather than one more line of the
+            // header so it is cut at the end in a narrow terminal instead of wrapped, and it
+            // never pushes the answers off the screen. No assessment, no line: a prompt from
+            // an older core looks exactly as it did.
             let header: Box<dyn Renderable> = match &request.risk {
                 Some(risk) => ColumnRenderable::with(vec![
-                    Box::new(ClassifierLine::new(risk)) as Box<dyn Renderable>,
+                    command_block as Box<dyn Renderable>,
                     Line::from("").into(),
-                    command_block,
+                    Box::new(ClassifierLine::new(risk)) as Box<dyn Renderable>,
                 ])
                 .into(),
                 None => command_block,
@@ -3779,8 +3783,8 @@ mod tests {
         assert_eq!(decision, Some(CommandExecutionApprovalDecision::Accept));
     }
 
-    // boa-codex (classifier): the assessment, when the server sends one, is one line above the
-    // command; when it does not, the prompt is the prompt it always was.
+    // boa-codex (classifier): the assessment, when the server sends one, is one line between the
+    // command and the answers; when it does not, the prompt is the prompt it always was.
     fn exec_request_with_risk(command: &[&str], risk: Option<RiskAssessment>) -> ApprovalRequest {
         let mut request = make_exec_request();
         if let ApprovalRequest::Exec(request) = &mut request {
@@ -3899,8 +3903,10 @@ mod tests {
                 "wider than the terminal: {line:?}"
             );
             assert!(
-                shown.contains("classifier:") && shown.find("classifier:") < shown.find("$ "),
-                "the line has to come above the command:\n{shown}"
+                shown.contains("classifier:")
+                    && shown.find("$ ") < shown.find("classifier:")
+                    && shown.find("classifier:") < shown.find("1. "),
+                "the line has to come below the command, right above the answers:\n{shown}"
             );
             // The longer summary goes to clients, never onto this line.
             assert!(
