@@ -4359,3 +4359,67 @@ async fn cached_score_publication_rejects_delayed_results_without_changing_cover
     assert_eq!(progress.inspect(/*call_id*/ None), expected);
     Ok(())
 }
+
+/// Every test here waits for the classifier to answer, so every fixture lifts the cwd
+/// confinement. This walks the real `on_thread_start` with the fixture's configuration and
+/// asserts it reaches the scoring branch. No mock server and no socket are involved, so the
+/// dependency fails here rather than as 44 deadlines where those tests cannot run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn thread_start_with_the_fixture_configuration_scores() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    std::fs::write(
+        home.path().join("config.toml"),
+        guardian_config_toml("[features.guardianv2]\nenabled = true\n"),
+    )?;
+    let mut config = core_test_support::load_default_config_for_test(&home).await;
+    config.approvals_reviewer = ApprovalsReviewer::AutoReview;
+    // Nothing in this test may dial anywhere but this machine; port 9 is discard.
+    config.model_provider.base_url = Some("http://127.0.0.1:9/v1".to_string());
+    assert!(
+        !config.cwd_confinement_is_active(),
+        "the fixture must lift the cwd confinement, or the session force-disables Guardian v2 \
+         and caps the approvals reviewer requirement"
+    );
+    assert!(config.features.enabled(Feature::GuardianV2));
+    assert!(
+        !config
+            .config_layer_stack
+            .requirements()
+            .disables_all_guardian_scoring(),
+        "a confined session caps the approvals reviewer requirement, which disables all \
+         Guardian scoring"
+    );
+
+    let mut registry = ExtensionRegistryBuilder::new();
+    super::install(&mut registry, std::sync::Weak::new());
+    let registry = registry.build();
+    let session_store = ExtensionData::new("session-1");
+    let thread_store = ExtensionData::new("thread-1");
+    thread_store.insert(config.clone());
+    thread_store.insert(codex_model_provider::ProviderAuthContext {
+        credentials: AuthManager::from_auth_for_testing(CodexAuth::from_api_key("test-api-key")),
+        runtime_auth: None,
+    });
+    registry.thread_lifecycle_contributors()[0]
+        .on_thread_start(ThreadStartInput {
+            config: &config,
+            session_source: &SessionSource::Exec,
+            persistent_thread_state_available: false,
+            environments: &[],
+            mcp_resource_client: None,
+            extension_metrics: None,
+            session_store: &session_store,
+            thread_store: &thread_store,
+        })
+        .await;
+
+    // Both of these are inserted only on the branch that scores and warms the pool.
+    assert!(thread_store.get::<LunaSampler>().is_some());
+    assert!(
+        thread_store
+            .get::<codex_extension_api::GuardianV2Enabled>()
+            .is_some(),
+        "a confined session must not be able to start a thread that reviews nothing"
+    );
+    Ok(())
+}

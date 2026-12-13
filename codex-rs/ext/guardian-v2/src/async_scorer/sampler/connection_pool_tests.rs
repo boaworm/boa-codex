@@ -12,6 +12,9 @@ use anyhow::Result;
 use codex_guardian_context::TranscriptCursor;
 use codex_history::ResponseItemEnvelope;
 use codex_login::AuthManager;
+use codex_login::ExternalAuth;
+use codex_login::ExternalAuthFuture;
+use codex_login::ExternalAuthRefreshContext;
 use codex_login::WorkspaceRouting;
 use codex_login::WorkspaceRoutingRequest;
 use codex_login::auth::WorkspaceRoutingResolver;
@@ -499,14 +502,36 @@ impl WorkspaceRoutingResolver for RoutingPolicy {
     }
 }
 
+/// A credential this run was given, which the test can change between two requests.
+struct RotatingAuth(Mutex<&'static str>);
+
+impl ExternalAuth for RotatingAuth {
+    fn resolve(&self) -> ExternalAuthFuture<'_, CodexAuth> {
+        Box::pin(async { Ok(CodexAuth::from_api_key(*self.0.lock().expect("auth"))) })
+    }
+
+    fn refresh(&self, _: ExternalAuthRefreshContext) -> ExternalAuthFuture<'_, CodexAuth> {
+        self.resolve()
+    }
+}
+
 #[tokio::test]
 async fn sampling_uses_new_credentials_after_logout_and_login() -> Result<()> {
     skip_if_no_network!(Ok(()));
     let home = tempfile::tempdir()?;
+    // boa-codex (task 16) never loads a credential the OpenAI login stored, in any mode
+    // (`ignore_stored_account_auth` in `login/src/auth/manager.rs`), so a key written by
+    // `login_with_api_key` stays invisible to the sampler and the second request would carry no
+    // credential at all. What this covers is that the sampler re-reads the credential for every
+    // request, so the sign-in here is one this run was given: an external source.
+    let credential = Arc::new(RotatingAuth(Mutex::new("initial-key")));
     let auth = AuthManager::from_auth_for_testing_with_home(
         CodexAuth::from_api_key("initial-key"),
         home.path().to_path_buf(),
     );
+    auth.set_external_auth(credential.clone())
+        .await
+        .expect("sign in with the initial credential");
     let server = responses::start_mock_server().await;
     let requests = responses::mount_sse_sequence(
         &server,
@@ -536,13 +561,10 @@ async fn sampling_uses_new_credentials_after_logout_and_login() -> Result<()> {
     );
 
     auth.logout().await?;
-    codex_login::auth::login_with_api_key(
-        home.path(),
-        "replacement-key",
-        codex_login::AuthCredentialsStoreMode::File,
-        codex_login::AuthKeyringBackendKind::default(),
-    )?;
-    auth.reload().await;
+    *credential.0.lock().unwrap() = "replacement-key";
+    auth.set_external_auth(credential)
+        .await
+        .expect("sign in again with the replacement credential");
 
     assert_eq!(
         sampler
