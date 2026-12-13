@@ -1,0 +1,26 @@
+{
+ "method": "item/commandExecution/requestApproval",
+ "id": 1,
+ "params": {
+  "kind": "command",
+  "threadId": "00000000-0000-0000-0000-000000000000",
+  "turnId": "00000000-0000-0000-0000-000000000000",
+  "itemId": "00000000-0000-0000-0000-000000000000",
+  "startedAtMs": 0,
+  "environmentId": "local",
+  "reason": "Asked because this command is only remembered word for word, and this exact one was not approved for the session. Needs network access: host",
+  "command": "/bin/bash -c 'source /work/task/tmp/env.sh && cd $T/repo && git add -A codex-rs/shell-command/src/risk/policy.rs && git commit -q -m \"classifier 05: policy.rs turns the findings into a verdict and reasons\n\ncombine() takes the highest level any finding earns, so one alarming write\noutweighs any number of clean reads; Unreadable findings and an analysis that\nnever ran hold the line at YELLOW. [YES] reasons say what makes the command\nsafe (read-only fetch from <host>, output to stdout / reads only, writes\nnothing), the others name the findings that decided the level, worst first, at\nmost three and never a credential. The summary is the network one when there is\none, else a short list of the writes.\" && git log --oneline -2'",
+  "cwd": "/work/task",
+  "commandActions": [
+   {
+    "type": "unknown",
+    "command": "source /work/task/tmp/env.sh && cd $T/repo && git add -A codex-rs/shell-command/src/risk/policy.rs && git commit -q -m \"classifier 05: policy.rs turns the findings into a verdict and reasons\n\ncombine() takes the highest level any finding earns, so one alarming write\noutweighs any number of clean reads; Unreadable findings and an analysis that\nnever ran hold the line at YELLOW. [YES] reasons say what makes the command\nsafe (read-only fetch from <host>, output to stdout / reads only, writes\nnothing), the others name the findings that decided the level, worst first, at\nmost three and never a credential. The summary is the network one when there is\none, else a short list of the writes.\" && git log --oneline -2"
+   }
+  ],
+  "availableDecisions": [
+   "accept",
+   "acceptForSession",
+   "cancel"
+  ]
+ }
+}

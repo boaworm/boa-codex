@@ -8,8 +8,11 @@
 use codex_protocol::models::AdditionalPermissionProfile;
 use codex_protocol::models::FileSystemPermissions;
 use codex_protocol::models::NetworkPermissions;
-use codex_shell_command::bash::extract_bash_command;
-use codex_shell_command::bash::parse_shell_lc_plain_commands;
+use codex_shell_command::bash::UNKNOWN_WORD;
+use codex_shell_command::bash::parse_shell_script_calls;
+use codex_shell_command::bash::shell_script_of_command;
+use codex_shell_command::shell_detect::ShellType;
+use codex_shell_command::shell_detect::detect_shell_type;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use std::collections::HashMap;
 use std::path::Path;
@@ -217,12 +220,73 @@ const GIT_ONLINE: &[&str] = &["fetch", "ls-remote", "clone"];
 /// `git lfs` subcommands that change the remote.
 const GIT_LFS_EVERY_TIME: &[&str] = &["push", "prune"];
 
-/// Programs that run another program, which is the one that counts.
+/// Programs that run another program, which is the one that counts. `timeout` runs what it
+/// is given after a duration, and is named `gtimeout` where the GNU coreutils are not the
+/// system ones.
 const WRAPPERS: &[&str] = &[
-    "env", "sudo", "command", "time", "nohup", "exec", "nice", "builtin",
+    "env", "sudo", "command", "time", "timeout", "gtimeout", "nohup", "exec", "nice", "builtin",
     // Shell keywords in front of a command, when a script is split roughly.
     "if", "then", "elif", "else", "while", "until", "do", "!",
 ];
+
+/// Per wrapper: the options that are followed by a value of their own, so the word after
+/// one names a thing rather than a program: `sudo -u u curl x` runs `curl`, and the `u` is
+/// the user it runs as. An option that takes no value is not here, and the word after it
+/// is the program: `sudo -s curl x`, `env -i curl x`. A wrapper that is not listed has no
+/// such options.
+const WRAPPER_VALUE_OPTIONS: &[(&str, &[&str])] = &[
+    (
+        "sudo",
+        &[
+            "-u",
+            "-g",
+            "-h",
+            "-p",
+            "-C",
+            "-D",
+            "-R",
+            "-T",
+            "-r",
+            "--user",
+            "--group",
+            "--host",
+            "--prompt",
+            "--close-from",
+            "--chdir",
+            "--chroot",
+            "--command-timeout",
+            "--role",
+        ],
+    ),
+    (
+        "env",
+        &[
+            "-u",
+            "-s",
+            "-S",
+            "-v",
+            "-P",
+            "-a",
+            "--unset",
+            "--split-string",
+            "--set",
+            "--var",
+            "--path",
+            "--chdir",
+        ],
+    ),
+    ("timeout", &["-k", "-s", "--kill-after", "--signal"]),
+    ("gtimeout", &["-k", "-s", "--kill-after", "--signal"]),
+    ("nice", &["-n", "--adjustment"]),
+];
+
+/// True for an option of `wrapper` that is followed by a value of its own.
+fn option_takes_a_value(wrapper: &str, option: &str) -> bool {
+    WRAPPER_VALUE_OPTIONS
+        .iter()
+        .find(|(program, _)| *program == wrapper)
+        .is_some_and(|(_, options)| options.contains(&option))
+}
 
 /// The gate for `command`: the strictest one among the programs it runs.
 pub(crate) fn classify(command: &[String]) -> Option<NetworkGate> {
@@ -251,44 +315,92 @@ fn program_of(words: &[String]) -> Option<&str> {
     Some(program_name(effective(words)?.first()?))
 }
 
-/// The words that say what runs: leading `NAME=value` words and the options of wrapper
-/// programs left off.
+/// The words that say what runs: leading `NAME=value` words and the arguments of wrapper
+/// programs left off — their options, the value of an option that takes one (`sudo -u u
+/// curl x` runs `curl`), and a number, which names no program (`timeout 5 wget x`,
+/// `nice -n 5 wget x`).
 fn effective(mut words: &[String]) -> Option<&[String]> {
     loop {
         let (first, rest) = words.split_first()?;
         if is_assignment(first) {
             words = rest;
-        } else if WRAPPERS.contains(&program_name(first)) {
-            words = rest;
-            while let Some((word, rest)) = words.split_first() {
-                if word.starts_with('-') || is_assignment(word) {
-                    words = rest;
-                } else {
-                    break;
-                }
-            }
-        } else {
+            continue;
+        }
+        let wrapper = program_name(first);
+        if !WRAPPERS.contains(&wrapper) {
             break;
+        }
+        words = rest;
+        while let Some((word, following)) = words.split_first() {
+            if word.starts_with('-') && !word.contains('=') && option_takes_a_value(wrapper, word) {
+                // The option is followed by its value, which belongs to the wrapper and is
+                // no program either.
+                words = following.split_first().map_or(following, |(_, rest)| rest);
+            } else if word.starts_with('-') || is_assignment(word) || names_no_program(word) {
+                words = following;
+            } else {
+                break;
+            }
         }
     }
     Some(words)
 }
 
+/// True for a word that cannot name a program: a number, which is what `timeout 5 wget x`
+/// and `nice -n 5 wget x` are given before the program they run, and the word that stands
+/// for one that is only known when the command runs (`env "$VAR=1" wget x`). Skipping such
+/// a word can only name a program later in the line, never earlier, which is the safe way
+/// to be wrong: it costs a prompt at most.
+fn names_no_program(word: &str) -> bool {
+    word == UNKNOWN_WORD || word.starts_with(|c: char| c.is_ascii_digit())
+}
+
+/// The commands to judge: every command the script runs, read from its parse tree.
 fn simple_commands(command: &[String]) -> Vec<Vec<String>> {
-    if let Some(commands) = parse_shell_lc_plain_commands(command) {
-        return commands;
-    }
-    match extract_bash_command(command) {
-        Some((_, script)) => rough_split(script),
-        None => rough_split(&command.join(" ")),
+    match shell_script_of_command(command) {
+        Some(script) => script_commands(script),
+        // Nothing here is a shell script: the words are the command.
+        None => split_words(&command.join(" ")),
     }
 }
 
-/// Splits a script that could not be parsed into words per command. It can
-/// over-match (a quoted `git push` in an `echo`), which only costs a prompt.
+/// What a script runs: the commands in its parse tree, or, when the grammar cannot read it
+/// at all, the words cut out of its text. Unparseable scripts stay cautious — cutting words
+/// out of text over-matches (a quoted `git push` in an `echo`), and the cost of
+/// over-matching is one prompt.
+fn script_commands(script: &str) -> Vec<Vec<String>> {
+    match parse_shell_script_calls(script) {
+        Some(calls) => {
+            // A script that runs inside the script and does not parse is still run: the
+            // body of a heredoc handed to `sh`, or a `bash -c` that does not parse.
+            let mut commands = calls.commands;
+            commands.extend(
+                calls
+                    .unreadable_scripts
+                    .iter()
+                    .flat_map(|inner| rough_split(inner)),
+            );
+            commands
+        }
+        None => rough_split(script),
+    }
+}
+
+/// Cuts a script that could not be parsed into words per command, after taking out the
+/// heredoc bodies the shell never runs: every word of a file being written used to look
+/// like a program, because `host` at the start of a piece is one of the names on the list.
 fn rough_split(script: &str) -> Vec<Vec<String>> {
-    script
-        .split([';', '&', '|', '(', ')', '{', '}', '`', '\n', '<', '>'])
+    let (runs, bodies_read_by_a_shell) = without_heredoc_bodies(script);
+    std::iter::once(runs)
+        .chain(bodies_read_by_a_shell)
+        .flat_map(|text| split_words(&text))
+        .collect()
+}
+
+/// The words of shell text, cut at the characters that end a command. Only for text the
+/// grammar could not read; see [`script_commands`].
+fn split_words(text: &str) -> Vec<Vec<String>> {
+    text.split([';', '&', '|', '(', ')', '{', '}', '`', '\n', '<', '>'])
         .map(|part| {
             part.split_whitespace()
                 .map(|word| word.trim_matches(['\'', '"', '$']).to_string())
@@ -297,6 +409,126 @@ fn rough_split(script: &str) -> Vec<Vec<String>> {
         })
         .filter(|words| !words.is_empty())
         .collect()
+}
+
+/// The script with its heredoc bodies taken out, and the bodies that a shell reads, which
+/// are scripts of their own (`cat <<EOF | sh`). Nothing is taken out when a heredoc is
+/// never closed: the text after an unterminated `<<DELIM` cannot be told from a body, and
+/// dropping commands is the one mistake not to make.
+fn without_heredoc_bodies(script: &str) -> (String, Vec<String>) {
+    let mut runs: Vec<&str> = Vec::new();
+    let mut bodies: Vec<String> = Vec::new();
+    // The heredocs the lines so far have opened and not closed, and the body being read.
+    let mut open: Vec<String> = Vec::new();
+    let mut body: Vec<&str> = Vec::new();
+    let mut body_runs = false;
+    for line in script.lines() {
+        if !open.is_empty() {
+            if line.trim() == open[0] {
+                open.remove(0);
+                if body_runs {
+                    bodies.push(body.join("\n"));
+                }
+                body.clear();
+            } else {
+                body.push(line);
+            }
+            continue;
+        }
+        let delimiters = heredoc_delimiters(line);
+        if !delimiters.is_empty() {
+            open = delimiters;
+            body_runs = script_line_runs_a_shell(line);
+        }
+        // The line that opens a heredoc still runs: `cat > file <<'EOF'` is a command.
+        runs.push(line);
+    }
+    if !open.is_empty() {
+        return (script.to_string(), Vec::new());
+    }
+    (runs.join("\n"), bodies)
+}
+
+/// The delimiters of the heredocs one line opens: `<<'EOF'`, `<<-EOF`, `<< "EOF"`. Quoted
+/// text and comments are not shell, so a `<<` inside them opens nothing, and `<<<` and
+/// `1<<2` are not heredocs either. Only for text the grammar could not read.
+fn heredoc_delimiters(line: &str) -> Vec<String> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut delimiters = Vec::new();
+    let mut index = 0;
+    let mut quote: Option<char> = None;
+    while index < chars.len() {
+        let current = chars[index];
+        if let Some(marker) = quote {
+            if marker == '"' && current == '\\' {
+                index += 2;
+                continue;
+            }
+            if current == marker {
+                quote = None;
+            }
+            index += 1;
+            continue;
+        }
+        // An unquoted `#` at the start of a word begins a comment, and what follows it is
+        // not shell.
+        if current == '#' && (index == 0 || chars[index - 1].is_whitespace()) {
+            break;
+        }
+        if current == '\'' || current == '"' {
+            quote = Some(current);
+            index += 1;
+            continue;
+        }
+        if current == '<' && chars.get(index + 1) == Some(&'<') {
+            index += 2;
+            // `<<<` is a herestring: one word of text, no body.
+            if chars.get(index) == Some(&'<') {
+                index += 1;
+                continue;
+            }
+            while matches!(chars.get(index), Some('-') | Some(' ')) {
+                index += 1;
+            }
+            let marker = chars
+                .get(index)
+                .copied()
+                .filter(|c| *c == '\'' || *c == '"');
+            index += usize::from(marker.is_some());
+            let start = index;
+            while chars
+                .get(index)
+                .is_some_and(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '.')
+            {
+                index += 1;
+            }
+            let delimiter: String = chars[start..index].iter().collect();
+            if chars.get(index) == marker.as_ref() {
+                index += 1;
+            }
+            // A delimiter is a word the shell can close on its own line: names start with a
+            // letter or `_`, so `$((1 << 2))` and `x=1<<2` open nothing.
+            if delimiter.is_empty() || delimiter.starts_with(|c: char| c.is_ascii_digit()) {
+                continue;
+            }
+            delimiters.push(delimiter);
+        } else {
+            index += 1;
+        }
+    }
+    delimiters
+}
+
+/// True when one word of a line names a shell, which is what reads the heredoc of the line
+/// (`sh <<EOF`, `cat <<EOF | sh`). The words are the rough ones, because this is only
+/// reached for text the grammar could not read.
+fn script_line_runs_a_shell(line: &str) -> bool {
+    split_words(line).iter().flatten().any(|word| {
+        matches!(
+            detect_shell_type(Path::new(word)),
+            Some(ShellType::Bash) | Some(ShellType::Sh) | Some(ShellType::Zsh)
+        )
+    })
 }
 
 fn is_assignment(word: &str) -> bool {
@@ -373,7 +605,8 @@ fn git_gate(args: &[String], depth: usize, written: &str) -> Option<NetworkGate>
         && depth < 4
     {
         if let Some(script) = value.strip_prefix('!') {
-            return rough_split(script)
+            // What the alias runs is a script: read it the way every other script is read.
+            return script_commands(script)
                 .iter()
                 .find_map(|words| gate_for(words, depth + 1));
         }
@@ -406,7 +639,7 @@ fn git_gate(args: &[String], depth: usize, written: &str) -> Option<NetworkGate>
                     .cloned()
                     .collect::<Vec<_>>()
                     .join(" ");
-                let inner = rough_split(&script)
+                let inner = script_commands(&script)
                     .iter()
                     .filter_map(|words| gate_for(words, depth + 1))
                     .max_by_key(|gate| gate.every_time);

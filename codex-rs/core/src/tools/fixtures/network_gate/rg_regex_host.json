@@ -1,0 +1,26 @@
+{
+ "method": "item/commandExecution/requestApproval",
+ "id": 0,
+ "params": {
+  "kind": "command",
+  "threadId": "00000000-0000-0000-0000-000000000000",
+  "turnId": "00000000-0000-0000-0000-000000000000",
+  "itemId": "00000000-0000-0000-0000-000000000000",
+  "startedAtMs": 0,
+  "environmentId": "local",
+  "reason": "Asked because not approved with network access for the session yet: rg, rg. Needs network access: host",
+  "command": "/bin/bash -c \"rg -ln \\\"url::Url|use url::\\\" --glob '*.rs' | head -20 && echo \\\"=== helpers ===\\\" && rg -n \\\"pub fn .*(host|url)\\\" --glob '*.rs' codex-rs/utils codex-rs/network* 2>/dev/null | head -30\"",
+  "cwd": "/work/task/repo",
+  "commandActions": [
+   {
+    "type": "unknown",
+    "command": "rg -ln \"url::Url|use url::\" --glob '*.rs' | head -20 && echo \"=== helpers ===\" && rg -n \"pub fn .*(host|url)\" --glob '*.rs' codex-rs/utils codex-rs/network* 2>/dev/null | head -30"
+   }
+  ],
+  "availableDecisions": [
+   "accept",
+   "acceptForSession",
+   "cancel"
+  ]
+ }
+}
