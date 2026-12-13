@@ -8,6 +8,7 @@ pub mod policy_transforms;
 mod sandbox_integrity;
 #[cfg(target_os = "macos")]
 pub mod seatbelt;
+mod seatbelt_gpu;
 mod spawn;
 mod terminal_queries;
 mod violation;
