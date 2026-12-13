@@ -1,0 +1,12 @@
+---
+source: tui/src/chatwidget/tests/background_terminals.rs
+expression: "rendered_footer(&mut chat, 52)"
+---
+"                                                    "
+"  1 background terminal running · /ps to view · /sto"
+"                                                    "
+"                                                    "
+"› Ask Codex to do anything                          "
+"                                                    "
+"  1 background terminal · /ps                       "
+"  ? for shortcuts                                   "

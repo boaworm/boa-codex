@@ -1,0 +1,12 @@
+---
+source: tui/src/chatwidget/tests/background_terminals.rs
+expression: "rendered_footer(&mut chat, width)"
+---
+"                    "
+"  3 background termi"
+"                    "
+"                    "
+"› Ask Codex to do a "
+"                    "
+"  3 background term…"
+"  ? for shortcuts   "

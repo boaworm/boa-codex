@@ -189,6 +189,8 @@ impl ChatWidget {
             task_complete_pending: false,
             unified_exec_processes: Vec::new(),
             pending_terminal_restore: None,
+            pending_background_terminal_check: None,
+            background_terminals_next_check: None,
             mcp_startup_status: None,
             mcp_startup_last_diagnostics: HashMap::new(),
             ide_context: IdeContextState::default(),

@@ -416,6 +416,14 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
 - **No phone-home:** update checks / self-update, the curated plugin sync (which cloned
   a GitHub repo on every start) and the startup announcement fetch are removed.
 - **No background daemon:** the TUI always runs the app-server embedded.
+- **Running background terminals stay visible.** A command that outlives its tool call
+  (`Running make …`) is counted in the footer status line between turns as well as
+  during them: `1 background terminal · /ps`, `3 background terminals · /ps`. Nothing
+  shows while none run. The count comes from the thread's live terminal list, which
+  asks each child, so an exited, killed or `/stop`-ed session leaves the count without
+  waiting for the next turn or for the model to poll it; `/ps` lists the running
+  commands with their latest output. `/statusline` controls the item
+  (`background-terminals`, on by default).
 - **TUI** does not use the terminal's alternate screen or capture the mouse.
   The terminal title shows the endpoint host after the model. The model-and-host part is
   at most 48 characters: an IP address is never cut, a host label of more than 16

@@ -41,6 +41,22 @@ async fn test_session_and_turn() -> (Arc<Session>, Arc<TurnContext>) {
     (Arc::new(session), Arc::new(turn))
 }
 
+/// True if the operating system still has this process.
+fn process_is_alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        // SAFETY: signal 0 carries no handler; it only asks whether the pid exists.
+        unsafe {
+            libc::kill(pid as libc::pid_t, /*sig*/ 0) == 0
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        true
+    }
+}
+
 async fn exec_command(
     session: &Arc<Session>,
     turn: &Arc<TurnContext>,
@@ -348,13 +364,23 @@ async fn unified_exec_persists_across_requests() -> anyhow::Result<()> {
     )
     .await?;
     let process_id = open_shell.process_id.expect("expected process_id");
+    let listed = session.list_background_terminals().await;
+    let os_pid = listed
+        .first()
+        .and_then(|terminal| terminal.os_pid)
+        .expect("a local session lists the pid of its child");
+    assert!(
+        process_is_alive(os_pid),
+        "the listed pid {os_pid} is a live process"
+    );
     assert_eq!(
-        session.list_background_terminals().await,
+        listed,
         vec![BackgroundTerminalInfo {
             item_id: "call".to_string(),
             process_id: process_id.to_string(),
             command: "bash -i".to_string(),
             cwd: cwd.into(),
+            os_pid: Some(os_pid),
         }]
     );
 
@@ -1146,5 +1172,56 @@ async fn stdin_approval_observes_strict_review_enabled_while_queued() -> anyhow:
             if reason.contains("NUL byte")
     ));
     assert!(session.terminate_background_terminal(process_id).await);
+    Ok(())
+}
+
+/// The background-terminal count follows the process, not the event stream.
+///
+/// This is the reported case one level below the TUI: a command that is still running
+/// when its tool call returns, after which nobody polls the session and no turn is
+/// open. The thread's live list reads the child, so the terminal is counted while the
+/// pid is alive and stops being counted as soon as the pid is not.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn background_terminal_list_follows_the_real_process() -> anyhow::Result<()> {
+    skip_if_sandbox!(Ok(()));
+
+    let (session, turn) = test_session_and_turn().await;
+
+    // Short yield window, longer command: the tool call returns while it still runs.
+    let started = exec_command(
+        &session, &turn, "sleep 1", /*yield_time_ms*/ 100, /*workdir*/ None,
+    )
+    .await?;
+    let process_id = started
+        .process_id
+        .expect("sleep 1 outlives its yield window");
+
+    let listed = session.list_background_terminals().await;
+    assert_eq!(listed.len(), 1, "the running command is counted once");
+    assert_eq!(listed[0].process_id, process_id.to_string());
+    let os_pid = listed[0]
+        .os_pid
+        .expect("a local background terminal reports its pid");
+    assert!(
+        process_is_alive(os_pid),
+        "the counted terminal's pid {os_pid} is a live process"
+    );
+
+    // Nothing polls the session and no event is consumed here. The list asks the
+    // child, so when the child is gone the terminal leaves the count on its own.
+    let deadline = Instant::now() + Duration::from_secs(/*secs*/ 10);
+    while !session.list_background_terminals().await.is_empty() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(/*millis*/ 25)).await;
+    }
+
+    assert!(
+        session.list_background_terminals().await.is_empty(),
+        "an exited process leaves the count without an event or a poll"
+    );
+    assert!(
+        !process_is_alive(os_pid),
+        "the process the count dropped has really exited"
+    );
     Ok(())
 }

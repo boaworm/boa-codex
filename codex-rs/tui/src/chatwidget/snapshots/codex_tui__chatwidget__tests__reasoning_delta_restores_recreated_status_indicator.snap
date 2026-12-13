@@ -1,6 +1,5 @@
 ---
 source: tui/src/chatwidget/tests/status_and_layout.rs
-assertion_line: 4833
 expression: normalized_backend_snapshot(terminal.backend())
 ---
 "                                                                                "
@@ -9,5 +8,5 @@ expression: normalized_backend_snapshot(terminal.backend())
 "                                                                                "
 "› Ask Codex to do anything                                                      "
 "                                                                                "
-"  GPT-5.6-Sol · 127.0.0.1 · /tmp/project                                        "
+"  GPT-5.6-Sol · 127.0.0.1 · /tmp/project · 1 background terminal · /ps          "
 "  ? for shortcuts                                                               "

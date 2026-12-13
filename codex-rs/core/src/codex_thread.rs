@@ -252,6 +252,11 @@ pub struct BackgroundTerminalInfo {
     pub process_id: String,
     pub command: String,
     pub cwd: PathUri,
+    /// Operating-system id of the local child, when there is one.
+    ///
+    /// Clients use it to look at the process the terminal is (for example to check
+    /// that it is still the same one). Remote exec-server sessions have no local pid.
+    pub os_pid: Option<u32>,
 }
 
 /// Captures client attachment paths before an ordered request enters the session.

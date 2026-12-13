@@ -1861,6 +1861,7 @@ impl UnifiedExecProcessManager {
                 process_id: entry.process_id.to_string(),
                 command: entry.hook_command.clone(),
                 cwd: entry.cwd.clone(),
+                os_pid: entry.process.pid(),
             })
             .collect()
     }

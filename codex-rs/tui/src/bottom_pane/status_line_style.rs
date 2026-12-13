@@ -60,6 +60,7 @@ impl StatusLineAccent {
             | StatusLineItem::PullRequestNumber
             | StatusLineItem::BranchChanges => Self::Branch,
             StatusLineItem::Status => Self::State,
+            StatusLineItem::BackgroundTerminals => Self::State,
             StatusLineItem::ContextRemaining
             | StatusLineItem::ContextUsed
             | StatusLineItem::ContextWindowSize

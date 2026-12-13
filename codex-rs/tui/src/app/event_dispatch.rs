@@ -1895,6 +1895,26 @@ impl App {
             AppEvent::BackgroundTerminalsLoaded { request_id, terminals } => {
                 self.chat_widget.restore_background_terminals(request_id, terminals);
             }
+            AppEvent::ReconcileBackgroundTerminals { thread_id, request_id } => {
+                if self.chat_widget.thread_id() == Some(thread_id) {
+                    let mut server = app_server.request_view();
+                    let tx = self.app_event_tx.clone();
+                    tokio::spawn(async move {
+                        let terminals = server
+                            .list_background_terminals(thread_id)
+                            .await
+                            .map_err(|err| err.to_string());
+                        tx.send(AppEvent::BackgroundTerminalsReconciled {
+                            request_id,
+                            terminals,
+                        });
+                    });
+                }
+            }
+            AppEvent::BackgroundTerminalsReconciled { request_id, terminals } => {
+                self.chat_widget
+                    .reconcile_background_terminals(request_id, terminals);
+            }
             AppEvent::RefreshThreadUsage {
                 thread_id,
                 request_id,

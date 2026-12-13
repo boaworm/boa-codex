@@ -1,0 +1,12 @@
+---
+source: tui/src/chatwidget/tests/background_terminals.rs
+expression: "rendered_footer(&mut chat, 52)"
+---
+"                                                    "
+"• Working (0s • esc to interrupt) · 3 background te…"
+"                                                    "
+"                                                    "
+"› Ask Codex to do anything                          "
+"                                                    "
+"  3 background terminals · /ps                      "
+"  ? for shortcuts                                   "

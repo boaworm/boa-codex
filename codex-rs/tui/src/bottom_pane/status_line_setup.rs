@@ -19,6 +19,7 @@
 //! - Context usage (remaining %, used %, window size)
 //! - Usage limits (primary, secondary)
 //! - Session info (thread title, thread ID, tokens used)
+//! - Running background terminals (omitted while none run)
 //! - Application version
 
 use ratatui::buffer::Buffer;
@@ -91,6 +92,13 @@ pub(crate) enum StatusLineItem {
     /// Compact runtime run-state text.
     #[strum(to_string = "run-state", serialize = "status")]
     Status,
+
+    /// Running background terminals, with the `/ps` hint.
+    ///
+    /// Omitted while nothing runs, so the status line looks unchanged when there
+    /// is no background work. The item is on by default because a command that
+    /// outlives its turn is otherwise invisible between turns.
+    BackgroundTerminals,
 
     /// Active permission profile or sandbox summary.
     Permissions,
@@ -194,6 +202,9 @@ impl StatusLineItem {
                 "Committed branch changes against the default branch (omitted when unavailable)"
             }
             StatusLineItem::Status => "Compact session run-state text (Ready, Working, Thinking)",
+            StatusLineItem::BackgroundTerminals => {
+                "Running background terminals (omitted while none run)"
+            }
             StatusLineItem::Permissions => "Active permission profile or sandbox mode",
             StatusLineItem::ApprovalMode => "Active command approval mode",
             StatusLineItem::ContextRemaining => {
@@ -251,6 +262,7 @@ impl StatusLineItem {
             StatusLineItem::PullRequestNumber => StatusSurfacePreviewItem::PullRequestNumber,
             StatusLineItem::BranchChanges => StatusSurfacePreviewItem::BranchChanges,
             StatusLineItem::Status => StatusSurfacePreviewItem::Status,
+            StatusLineItem::BackgroundTerminals => StatusSurfacePreviewItem::BackgroundTerminals,
             StatusLineItem::Permissions => StatusSurfacePreviewItem::Permissions,
             StatusLineItem::ApprovalMode => StatusSurfacePreviewItem::ApprovalMode,
             StatusLineItem::ContextRemaining => StatusSurfacePreviewItem::ContextRemaining,

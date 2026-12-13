@@ -1662,6 +1662,19 @@ See the Codex keymap documentation for supported actions and examples."
                         AppRunControl::Continue
                     }
                     () = async {
+                        // Idle re-check of running background terminals; pending forever
+                        // while nothing is tracked, so this costs nothing in a quiet session.
+                        match app.chat_widget.background_terminals_next_check() {
+                            Some(deadline) => {
+                                tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await;
+                            }
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        app.chat_widget.check_background_terminals_now();
+                        AppRunControl::Continue
+                    }
+                    () = async {
                         match app.commit_animation.as_mut() {
                             Some(interval) => {
                                 interval.tick().await;

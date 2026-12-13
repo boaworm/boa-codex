@@ -2602,7 +2602,7 @@ impl ThreadRequestProcessor {
                 process_id: terminal.process_id,
                 command: terminal.command,
                 cwd: terminal.cwd.into(),
-                os_pid: None,
+                os_pid: terminal.os_pid,
                 cpu_percent: None,
                 rss_kb: None,
             })

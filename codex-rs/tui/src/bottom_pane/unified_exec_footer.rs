@@ -2,7 +2,9 @@
 //!
 //! This module provides one canonical summary string so the bottom pane can
 //! either render a dedicated footer row or reuse the same text inline in the
-//! status row without duplicating copy/grammar logic.
+//! status row without duplicating copy/grammar logic. The status line uses the
+//! short form, so every surface that reports running background terminals
+//! counts and phrases the same way from one place.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -33,6 +35,11 @@ impl UnifiedExecFooter {
         true
     }
 
+    /// Number of running background terminals this footer reports.
+    pub(crate) fn count(&self) -> usize {
+        self.processes.len()
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.processes.is_empty()
     }
@@ -43,15 +50,7 @@ impl UnifiedExecFooter {
     /// callers can choose layout-specific framing (inline separator vs. row
     /// indentation). Returning `None` means there is nothing to surface.
     pub(crate) fn summary_text(&self) -> Option<String> {
-        if self.processes.is_empty() {
-            return None;
-        }
-
-        let count = self.processes.len();
-        let plural = if count == 1 { "" } else { "s" };
-        Some(format!(
-            "{count} background terminal{plural} running · /ps to view · /stop to close"
-        ))
+        background_terminal_summary(self.count())
     }
 
     fn render_lines(&self, width: u16) -> Vec<Line<'static>> {
@@ -81,11 +80,78 @@ impl Renderable for UnifiedExecFooter {
     }
 }
 
+/// `N background terminal(s)` for `count` running sessions, or `None` when none run.
+///
+/// This is the single source of truth for the count and its grammar: the footer row,
+/// the status row's inline message and the status line all start here, so they can
+/// never disagree about how many background terminals are running.
+pub(crate) fn background_terminals_noun(count: usize) -> Option<String> {
+    match count {
+        0 => None,
+        1 => Some("1 background terminal".to_string()),
+        count => Some(format!("{count} background terminals")),
+    }
+}
+
+/// Full summary with the controls spelled out, used by the footer and status rows.
+pub(crate) fn background_terminal_summary(count: usize) -> Option<String> {
+    Some(format!(
+        "{} running · /ps to view · /stop to close",
+        background_terminals_noun(count)?
+    ))
+}
+
+/// Compact form for one status-line segment, which shares its row with other items.
+pub(crate) fn background_terminal_status_line(count: usize) -> Option<String> {
+    Some(format!("{} · /ps", background_terminals_noun(count)?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use insta::assert_snapshot;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn count_and_grammar_come_from_one_place() {
+        assert_eq!(background_terminals_noun(0), None);
+        assert_eq!(
+            background_terminals_noun(1).as_deref(),
+            Some("1 background terminal")
+        );
+        assert_eq!(
+            background_terminals_noun(3).as_deref(),
+            Some("3 background terminals")
+        );
+        assert_eq!(
+            background_terminal_status_line(1).as_deref(),
+            Some("1 background terminal · /ps")
+        );
+        assert_eq!(background_terminal_status_line(0), None);
+        assert_eq!(
+            background_terminal_status_line(3).as_deref(),
+            Some("3 background terminals · /ps")
+        );
+        assert_eq!(
+            background_terminal_summary(3).as_deref(),
+            Some("3 background terminals running · /ps to view · /stop to close")
+        );
+        assert_eq!(background_terminal_summary(0), None);
+    }
+
+    #[test]
+    fn footer_text_is_the_shared_summary_for_its_count() {
+        let mut footer = UnifiedExecFooter::new();
+        assert_eq!(footer.count(), 0);
+        assert_eq!(footer.summary_text(), None);
+
+        footer.set_processes(vec!["make".to_string(), "sleep 5".to_string()]);
+        assert_eq!(footer.count(), 2);
+        assert_eq!(
+            footer.summary_text(),
+            background_terminal_summary(footer.count())
+        );
+    }
 
     #[test]
     fn desired_height_empty() {

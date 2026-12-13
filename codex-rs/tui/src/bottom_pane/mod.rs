@@ -222,6 +222,7 @@ pub(crate) use textarea::TextAreaState;
 mod unified_exec_footer;
 pub(crate) use hooks_browser_view::HooksBrowserView;
 pub(crate) use selection_tabs::SelectionTab;
+pub(crate) use unified_exec_footer::background_terminal_status_line;
 
 /// How long the "press again to quit" hint stays visible.
 ///

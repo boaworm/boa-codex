@@ -177,6 +177,10 @@ impl ChatWidget {
             self.request_status_line_branch_refresh();
             self.request_status_line_git_summary_refresh();
             self.refresh_thread_usage_after_turn();
+            // The turn that started a background terminal can end while it runs: it stays
+            // counted. One that exited during the turn stops being counted here rather
+            // than when the model next polls it.
+            self.check_background_terminals_now();
         }
         // Mark task stopped and request redraw now that all content is in history.
         self.clear_context_compaction();

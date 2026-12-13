@@ -1,10 +1,19 @@
 //! Command execution lifecycle handlers for `ChatWidget`.
 //!
 //! This module owns command start/output/completion rendering, including active
-//! exec-cell grouping and unified exec wait state.
+//! exec-cell grouping, unified exec wait state, and the set of background terminals
+//! the footer, the status row and the status line count.
 
 use super::*;
 use crate::exec_cell::CommandOutput;
+
+/// How often tracked background terminals are re-checked against the thread's live list.
+///
+/// A process can exit, be killed, or vanish without an event reaching the TUI. The
+/// thread's list is the ground truth (core filters on the real child state), so while
+/// anything is tracked it is re-read on this cadence. Nothing is polled when the set
+/// is empty.
+pub(crate) const BACKGROUND_TERMINAL_RECHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 impl ChatWidget {
     pub(super) fn flush_unified_exec_wait_streak(&mut self) {
@@ -197,6 +206,7 @@ impl ChatWidget {
 
     pub(super) fn clear_background_terminals(&mut self) {
         self.pending_terminal_restore = None;
+        self.pending_background_terminal_check = None;
         self.unified_exec_processes.clear();
         self.sync_unified_exec_footer();
     }
@@ -260,6 +270,104 @@ impl ChatWidget {
             .map(|process| process.command_display.clone())
             .collect();
         self.bottom_pane.set_unified_exec_processes(processes);
+        // The status line shows the same count between turns, where no status row exists.
+        self.refresh_status_line();
+        self.arm_background_terminal_check();
+    }
+
+    /// Number of running background terminals.
+    ///
+    /// Single source of truth for the count: the footer row, the status row's inline
+    /// message and the status line item all derive their text from this and from the
+    /// shared phrasing in `bottom_pane::background_terminals_noun`.
+    pub(crate) fn background_terminal_count(&self) -> usize {
+        self.unified_exec_processes.len()
+    }
+
+    /// Deadline for the next live re-check, or `None` while nothing is tracked.
+    ///
+    /// The app event loop sleeps until this and then calls
+    /// [`ChatWidget::check_background_terminals_now`].
+    pub(crate) fn background_terminals_next_check(&self) -> Option<Instant> {
+        self.background_terminals_next_check
+    }
+
+    fn arm_background_terminal_check(&mut self) {
+        self.background_terminals_next_check = (self.background_terminal_count() > 0)
+            .then(|| Instant::now() + BACKGROUND_TERMINAL_RECHECK_INTERVAL);
+    }
+
+    /// Re-read which of the tracked terminals are still running.
+    ///
+    /// Called when the deadline in [`ChatWidget::background_terminals_next_check`]
+    /// expires and when a turn ends. The reply is matched by request id, and exits
+    /// seen meanwhile keep precedence over it.
+    pub(crate) fn check_background_terminals_now(&mut self) {
+        self.background_terminals_next_check = None;
+        if self.background_terminal_count() == 0 {
+            return;
+        }
+        let Some(thread_id) = self.thread_id else {
+            return;
+        };
+        let request_id = uuid::Uuid::new_v4();
+        let known = self
+            .unified_exec_processes
+            .iter()
+            .map(|process| process.key.clone())
+            .collect();
+        self.pending_background_terminal_check = Some((request_id, known));
+        self.app_event_tx
+            .send(AppEvent::ReconcileBackgroundTerminals {
+                thread_id,
+                request_id,
+            });
+    }
+
+    /// Apply a live background-terminal list to the tracked set.
+    ///
+    /// A terminal the thread no longer reports has exited, was killed or was cleaned
+    /// up, so it stops being counted even if no completion event arrived. Only the
+    /// keys that were tracked when the list was requested can be dropped: a session
+    /// that started after the request is still counted. A failed request changes
+    /// nothing, so an unreadable thread cannot clear the indicator.
+    pub(crate) fn reconcile_background_terminals(
+        &mut self,
+        request_id: uuid::Uuid,
+        terminals: Result<Vec<codex_app_server_protocol::ThreadBackgroundTerminal>, String>,
+    ) {
+        self.arm_background_terminal_check();
+        let Some((_, known)) = self
+            .pending_background_terminal_check
+            .take_if(|(id, _)| *id == request_id)
+        else {
+            return;
+        };
+        let Ok(terminals) = terminals else {
+            return;
+        };
+        self.unified_exec_processes.retain(|process| {
+            !known.contains(&process.key)
+                || terminals
+                    .iter()
+                    .any(|terminal| terminal.process_id == process.key)
+        });
+        for terminal in terminals {
+            if self
+                .unified_exec_processes
+                .iter()
+                .any(|process| process.key == terminal.process_id)
+            {
+                continue;
+            }
+            self.unified_exec_processes.push(UnifiedExecProcessSummary {
+                key: terminal.process_id,
+                call_id: terminal.item_id,
+                command_display: terminal.command,
+                recent_chunks: Vec::new(),
+            });
+        }
+        self.sync_unified_exec_footer();
     }
 
     /// Record recent stdout/stderr lines for the unified exec footer.

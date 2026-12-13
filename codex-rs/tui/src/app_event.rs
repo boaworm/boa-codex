@@ -895,6 +895,19 @@ pub(crate) enum AppEvent {
         terminals: Vec<codex_app_server_protocol::ThreadBackgroundTerminal>,
     },
 
+    /// Re-read which of the thread's background terminals still run, so the footer and
+    /// status line can drop a session that exited or was killed without an event.
+    ReconcileBackgroundTerminals {
+        thread_id: ThreadId,
+        request_id: Uuid,
+    },
+    /// Live list for one [`Self::ReconcileBackgroundTerminals`]; `Err` means the list
+    /// could not be read, which must leave the counted set untouched.
+    BackgroundTerminalsReconciled {
+        request_id: Uuid,
+        terminals: Result<Vec<codex_app_server_protocol::ThreadBackgroundTerminal>, String>,
+    },
+
     /// Fetch backend-estimated usage for the currently visible enterprise thread.
     RefreshThreadUsage {
         thread_id: ThreadId,

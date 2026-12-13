@@ -442,7 +442,16 @@ const ASK_FOR_APPROVAL_LABEL: &str = "Ask for approval";
 const APPROVE_FOR_ME_LABEL: &str = "Approve for me";
 const AUTO_REVIEW_DESCRIPTION: &str = "Only ask for actions detected as potentially unsafe";
 const DEFAULT_OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
-const DEFAULT_STATUS_LINE_ITEMS: [&str; 3] = ["model-with-reasoning", "current-dir", "thread-name"];
+/// Status-line items used when the user has not configured any.
+///
+/// `background-terminals` is last and is omitted while nothing runs, so the line
+/// reads exactly as it did before whenever there is no background work.
+const DEFAULT_STATUS_LINE_ITEMS: [&str; 4] = [
+    "model-with-reasoning",
+    "current-dir",
+    "thread-name",
+    "background-terminals",
+];
 
 /// Common initialization parameters shared by all `ChatWidget` constructors.
 pub(crate) struct ChatWidgetInit {
@@ -594,6 +603,12 @@ pub(crate) struct ChatWidget {
     unified_exec_processes: Vec<UnifiedExecProcessSummary>,
     /// Exits observed during the pending list request take precedence over its response.
     pending_terminal_restore: Option<(uuid::Uuid, HashSet<String>)>,
+    /// Background terminals the live list request could have seen, with its id. A reply
+    /// may only drop these, so a session started after the request stays counted.
+    pending_background_terminal_check: Option<(uuid::Uuid, Vec<String>)>,
+    /// When to ask the app-server again whether the tracked terminals still run. `None`
+    /// while nothing is tracked, so an idle TUI never polls.
+    background_terminals_next_check: Option<Instant>,
     /// Latest status per (server name, environment ID) in the active startup round. Its presence keeps
     /// the composer busy, and its terminal outcomes determine the round's summary.
     mcp_startup_status: Option<HashMap<(String, Option<String>), McpStartupStatus>>,
