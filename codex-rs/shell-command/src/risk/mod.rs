@@ -12,6 +12,7 @@
 
 #[cfg(test)]
 mod corpus_tests;
+mod loops;
 pub mod network;
 pub mod policy;
 pub mod writes;
@@ -47,6 +48,13 @@ pub struct RiskContext {
 
 /// The advisory verdict for `command` (an argv, usually `["bash", "-lc", script]`).
 pub fn assess_command(command: &[String], ctx: &RiskContext) -> RiskAssessment {
+    // A `for` loop over plain words is read as the commands it runs (see [`loops`]).
+    let unrolled = crate::bash::extract_bash_command(command)
+        .and_then(|(shell, script)| {
+            loops::unroll_literal_for_loops(script).map(|script| (shell.to_string(), script))
+        })
+        .map(|(shell, script)| vec![shell, command[1].clone(), script]);
+    let command = unrolled.as_deref().unwrap_or(command);
     let network = network::network_findings(command, ctx);
     let writes = writes::write_findings(command, ctx);
     policy::combine(&network, &writes)

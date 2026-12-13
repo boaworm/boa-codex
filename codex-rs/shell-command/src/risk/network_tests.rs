@@ -305,9 +305,7 @@ fn table() -> Vec<Case> {
         ),
         carries_credential(
             "curl -s \"https://api.example.com/v1?api_key=$KEY\"",
-            vec![unreadable(
-                "`curl` is given a URL only known when it runs",
-            )],
+            vec![unreadable("`curl` reads api.example.com (computed path)")],
             "`curl` is given a URL only known when the command runs (credentials in the command line: a credential in the URL in $KEY)",
             &[],
         ),
@@ -528,10 +526,9 @@ fn table() -> Vec<Case> {
         ),
         case(
             "for f in a b; do curl -s -o \"$f\" \"https://example.com/$f\"; done",
-            // Where the answer lands is `writes` to say; here only the address is missing.
-            vec![unreadable(
-                "`curl` is given a URL only known when it runs",
-            )],
+            // Where the answer lands is `writes` to say; here only the path is missing. (Read
+            // through `assess_command`, the loop is unrolled first and both URLs are known.)
+            vec![unreadable("`curl` reads example.com (computed path)")],
             Some("`curl` is given a URL only known when the command runs"),
         ),
         // Wrappers the approval code reads through.

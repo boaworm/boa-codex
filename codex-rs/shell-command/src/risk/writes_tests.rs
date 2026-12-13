@@ -1007,6 +1007,7 @@ fn a_plain_argv_is_read_as_written() {
             how: "cp".to_string(),
             unpacks: None,
             removes: false,
+            spelled: None,
         }]
     );
     // A word of an argv is literal even when it looks like something the shell would expand.
@@ -1271,6 +1272,7 @@ fn a_command_running_outside_the_launch_directory_writes_outside_it() {
             how: ">".to_string(),
             unpacks: None,
             removes: false,
+            spelled: None,
         }]
     );
 

@@ -271,7 +271,10 @@ fn write_reason(write: &WriteTarget) -> String {
             },
             write,
         ),
-        WriteKind::Unreadable => "cannot read where it writes".to_string(),
+        WriteKind::Unreadable => match &write.spelled {
+            Some(spelled) => format!("writes {spelled} (computed name)"),
+            None => "cannot read where it writes".to_string(),
+        },
     }
 }
 
@@ -637,6 +640,7 @@ mod tests {
             how: how.to_string(),
             unpacks: None,
             removes: false,
+            spelled: None,
         }
     }
 
@@ -767,6 +771,7 @@ mod tests {
             how: ">".to_string(),
             unpacks: None,
             removes: false,
+            spelled: None,
         }];
         let assessment = combine(&local(), &writes);
         assert_eq!(assessment.level, RiskLevel::Yellow);

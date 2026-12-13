@@ -1792,7 +1792,10 @@ fn finish_http(
             // than the URL, so the host the words seem to name is not one to repeat.
             Some(_) if scan.doubtful.is_some() => "a place the words do not name".to_string(),
             Some(url) => destination_name(url),
-            None if scan.url_hidden => "a URL only known when the command runs".to_string(),
+            None if scan.url_hidden => match literal_host_of_computed_url(step) {
+                Some(host) => format!("{host} (computed path)"),
+                None => "a URL only known when the command runs".to_string(),
+            },
             None => "a place the words do not name".to_string(),
         };
         for payload in &payloads {
@@ -1812,7 +1815,15 @@ fn finish_http(
     if reads && scan.urls.is_empty() && !scan.reads_a_url_list {
         // Nothing to name what it reads, so nothing is claimed to be read.
         report.unreadable(if scan.url_hidden {
-            format!("`{tool}` is given a URL only known when it runs")
+            // The host may still be written out: `"http://host/dists/$p/Release"` reads from
+            // `host`, and only the path is computed. Said so, but the level stays where an
+            // unreadable URL puts it: the computed part can still carry a secret.
+            match literal_host_of_computed_url(step) {
+                Some(host) => {
+                    format!("`{tool}` reads {host} (computed path)")
+                }
+                None => format!("`{tool}` is given a URL only known when it runs"),
+            }
         } else {
             format!("`{tool}` is given no URL to read")
         });
@@ -3703,6 +3714,14 @@ const DOWNLOADS_AND_RUNS: &[&str] = &[
 /// Tools that read files and print, run nothing and reach no network.
 const READ_ONLY_LOCAL_TOOLS: &[&str] = &[
     "cd",
+    // Decompress to standard output; the file they read is left as it is.
+    "zcat",
+    "gzcat",
+    "xzcat",
+    "lzcat",
+    "bzcat",
+    "zstdcat",
+    "lz4cat",
     "pwd",
     "echo",
     "printf",
@@ -4600,6 +4619,44 @@ fn url_file_name(url: &str) -> Option<String> {
 }
 
 /// Where a URL points, in the few words a reason has room for.
+/// The host of a URL that is computed only after its host: `"https://host/x/$p"` names `host`,
+/// `"https://$HOST/x"` and `"https://host$p/x"` name nothing. `None` unless exactly one host is
+/// named that way among the command's computed words.
+fn literal_host_of_computed_url(step: &Step) -> Option<String> {
+    let mut found: Option<String> = None;
+    for spelling in &step.hidden_words {
+        let Some((scheme, rest)) = spelling.split_once("://") else {
+            continue;
+        };
+        if scheme.is_empty() || !scheme.chars().all(|c| c.is_ascii_alphabetic()) {
+            continue;
+        }
+        // The host ends at the first `/`, `?` or `#`; the computed part must come after it.
+        let Some(end) = rest.find(['/', '?', '#']) else {
+            continue;
+        };
+        let authority = &rest[..end];
+        if authority.is_empty()
+            || authority.chars().any(|c| {
+                matches!(
+                    c,
+                    '$' | '`' | '\\' | '"' | '\'' | '{' | '}' | '(' | ')' | '@'
+                )
+            })
+        {
+            continue;
+        }
+        let host = Url::parse(&format!("{scheme}://{authority}/"))
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_string))?;
+        match &found {
+            Some(other) if *other != host => return None,
+            _ => found = Some(host),
+        }
+    }
+    found
+}
+
 fn destination_name(url: &str) -> String {
     let text = redact(url);
     let parsed = if text.contains("://") {

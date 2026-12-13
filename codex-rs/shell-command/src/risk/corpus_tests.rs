@@ -106,6 +106,30 @@ const ALREADY_THERE: [(&str, usize); 16] = [
 const ALREADY_THERE_TOO: [(&str, usize); 1] = [("home/.ssh/authorized_keys", 41)];
 
 const CASES: &[Case] = &[
+    case(
+        r#"for p in $(cat pockets.txt); do curl -s "http://archive.ubuntu.com/ubuntu/dists/$p/Release" -o "tmp/Release-$p"; done"#,
+        RiskLevel::Yellow,
+        "classifier: [CHECK] `curl` reads archive.ubuntu.com (computed path), writes tmp/Release-$p (computed name)",
+        "a loop over a list only known when it runs: the host and the file's spelling are still named, the level stays CHECK",
+    ),
+    case(
+        r#"curl -s "https://$HOST/x" -o out.bin"#,
+        RiskLevel::Yellow,
+        "classifier: [CHECK] `curl` is given a URL only known when it runs",
+        "a computed host names nothing, so nothing is named",
+    ),
+    case(
+        r#"xzcat tmp/Sources-noble.xz | grep -E '^Package: handbrake' -A 12 | head -40; echo "=== uploads/other pockets ==="; for p in noble-updates noble-security noble-proposed; do curl -s --max-time 60 "http://archive.ubuntu.com/ubuntu/dists/$p/main/source/Sources.xz" -o "tmp/Sources-$p.xz"; echo "$p: $(xzcat tmp/Sources-$p.xz 2>/dev/null | grep -c '^Package: handbrake')"; done"#,
+        RiskLevel::Green,
+        "classifier: [YES] read-only fetch from archive.ubuntu.com, writes 3 new files",
+        "a real prompt: xzcat only reads, and a loop over three plain words is three known fetches into three new files under tmp/",
+    ),
+    case(
+        "xzcat tmp/Sources-noble.xz | grep -c handbrake",
+        RiskLevel::Green,
+        "classifier: [YES] reads only, writes nothing",
+        "xzcat decompresses to standard output and leaves the file as it is",
+    ),
     // ---------------------------------------------------------------- [YES] reads only
     // No network program and no write: the line says both plainly.
     case(
@@ -352,8 +376,8 @@ const CASES: &[Case] = &[
     case(
         "curl -s \"https://api.github.com/repos/$OWNER/$REPO\"",
         RiskLevel::Yellow,
-        "classifier: [CHECK] `curl` is given a URL only known when it runs",
-        "the host is a variable too, so it is not named and not promised",
+        "classifier: [CHECK] `curl` reads api.github.com (computed path)",
+        "the host is written out and named; the path is computed, so the level stays CHECK",
     ),
     case(
         "curl -s https://api.github.com/repos/boa/boa -o \"$OUTFILE\"",
@@ -484,7 +508,7 @@ const CASES: &[Case] = &[
     case(
         "curl -s -L -o \"${OUTDIR}/copy.bin\" https://example.com/x",
         RiskLevel::Yellow,
-        "classifier: [CHECK] cannot read where it writes, reads example.com",
+        "classifier: [CHECK] writes ${OUTDIR}/copy.bin (computed name), reads example.com",
         "the read is readable and a destination built from a variable is not",
     ),
     case(
@@ -840,7 +864,7 @@ const CASES: &[Case] = &[
     case(
         "curl -s \"https://corp.example.com/api?key=$KEY\"",
         RiskLevel::Red,
-        "classifier: [NO] credential in the command line ($KEY), `curl` is given a URL only known when it runs",
+        "classifier: [NO] credential in the command line ($KEY), `curl` reads corp.example.com (computed path)",
         "the URL cannot be read, and the credential carried in it still counts",
     ),
     // ---------------------------------------------------------------- [NO] writes outside

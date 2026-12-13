@@ -81,6 +81,14 @@ const WRAPPER_VALUES: [&str; 8] = ["-u", "-g", "-C", "-p", "-D", "-t", "-k", "-s
 /// not read.
 const READ_ONLY_PROGRAMS: &[&str] = &[
     "(",
+    // Decompress to standard output; the file they read is left as it is.
+    "zcat",
+    "gzcat",
+    "xzcat",
+    "lzcat",
+    "bzcat",
+    "zstdcat",
+    "lz4cat",
     ":",
     "[",
     "alias",
@@ -200,6 +208,11 @@ pub struct WriteTarget {
     /// True when the program leaves no file behind at this target: `rm`, and the compressors,
     /// which replace `notes.md` with `notes.md.gz`.
     pub removes: bool,
+    /// For a target whose name is only known when the command runs: the name as the script
+    /// spells it (`tmp/Release-$p`), when exactly one computed word of the command reads as a
+    /// path. Shown as written, never resolved: `$p` may hold `../x`, so not even the directory
+    /// is promised.
+    pub spelled: Option<String>,
 }
 
 /// The archive one command unpacks, and the directory its members land in, both as the words
@@ -221,6 +234,7 @@ fn unreadable(how: &str) -> WriteTarget {
         how: how.to_string(),
         unpacks: None,
         removes: false,
+        spelled: None,
     }
 }
 
@@ -243,6 +257,9 @@ struct Scan<'a> {
     /// network analyzer reads is not read here either: what one module stops short of, the other
     /// says out loud instead of leaving to silence.
     depth: usize,
+    /// The one computed word of the current command that reads as a path, as the script spells
+    /// it; `None` when there is none, or more than one and which is meant cannot be told.
+    computed_path: Option<String>,
 }
 
 impl<'a> Scan<'a> {
@@ -253,6 +270,7 @@ impl<'a> Scan<'a> {
             dir_is_known: true,
             targets: Vec::new(),
             depth: 0,
+            computed_path: None,
         }
     }
 
@@ -298,6 +316,7 @@ impl<'a> Scan<'a> {
         let program = command_name(node, script);
         let owned = command_arguments(node, script);
         let args: Vec<Option<&str>> = owned.iter().map(|word| word.as_deref()).collect();
+        self.computed_path = computed_path_spelling(node, script);
         if program.as_deref().map(program_name) == Some("cd") {
             self.change_directory(node, &args);
             return;
@@ -1172,7 +1191,11 @@ impl<'a> Scan<'a> {
     /// One write, to `target` as the words wrote it, or an unreadable write.
     fn target(&mut self, how: &str, target: Option<&str>) {
         let Some(path) = self.resolve(target) else {
-            self.push(unreadable(how));
+            let mut write = unreadable(how);
+            if target.is_none() {
+                write.spelled = self.computed_path.clone();
+            }
+            self.push(write);
             return;
         };
         self.write_at(how, path, None, false);
@@ -1236,6 +1259,7 @@ impl<'a> Scan<'a> {
             how: how.to_string(),
             unpacks,
             removes,
+            spelled: None,
         });
     }
 
@@ -2733,6 +2757,45 @@ fn literal_word(node: Node<'_>, script: &str) -> Option<String> {
 /// The words after a command's name, each as written or `None` when it is computed.
 /// Redirections are read where the walk meets them, and a `NAME=value` in front of a command
 /// writes no file.
+/// The spelling of the one computed argument of `node` that reads as a file path: it holds a
+/// `/` or a `.`, is not an option, a URL or an assignment. `None` for none, or for more than one.
+fn computed_path_spelling(node: Node<'_>, script: &str) -> Option<String> {
+    let mut cursor = node.walk();
+    let mut found: Option<String> = None;
+    for child in node.named_children(&mut cursor) {
+        if matches!(
+            child.kind(),
+            "command_name"
+                | "variable_assignment"
+                | "file_redirect"
+                | "heredoc_redirect"
+                | "herestring_redirect"
+        ) || literal_word(child, script).is_some()
+        {
+            continue;
+        }
+        let text = child.utf8_text(script.as_bytes()).ok()?.trim();
+        let text = text
+            .strip_prefix(['"', '\''])
+            .and_then(|rest| rest.strip_suffix(['"', '\'']))
+            .unwrap_or(text);
+        if text.starts_with('-')
+            || text.contains("://")
+            || text.contains('=')
+            || !(text.contains('/') || text.contains('.'))
+            || text.contains(['\n', '`'])
+            || text.chars().count() > 60
+        {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        found = Some(text.to_string());
+    }
+    found
+}
+
 fn command_arguments(node: Node<'_>, script: &str) -> Vec<Option<String>> {
     let mut cursor = node.walk();
     node.named_children(&mut cursor)
