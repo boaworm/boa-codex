@@ -178,6 +178,29 @@ impl Default for TranscriptView {
     }
 }
 
+/// TEMP task 008 instrumentation, to be dropped after the lead run.
+///
+/// `app::tests::handle_start_side_seeds_navigation_before_thread_started` fails on the lead's
+/// machine because the parked side pane paints "↓ Back to bottom · esc" where the test wants
+/// "New activity · ↓ Back to bottom · esc": `unseen_activity` was never set, or something cleared
+/// it. The test binds a port, so it cannot run in the task sandbox at all. This prints every write
+/// to the flag, tagged with the view's address, for a `--nocapture` run of that one test.
+#[cfg(test)]
+pub(crate) fn note_unseen_activity(site: &str, view: &TranscriptView) {
+    eprintln!(
+        "[unseen] {site}: view={:p} value={} tail_visible={} following={} last_tail={} \
+         detailed={} area={}x{}",
+        view,
+        view.unseen_activity,
+        view.tail_visible,
+        view.is_following(),
+        view.last_tail.is_some(),
+        view.detailed,
+        view.area.width,
+        view.area.height,
+    );
+}
+
 impl TranscriptView {
     pub(crate) fn can_scroll_without_refresh(
         &self,
@@ -358,6 +381,8 @@ impl TranscriptView {
         self.tail_visible = self.current_tail_is_visible(current_cells);
         if self.tail_visible {
             self.unseen_activity = false;
+            #[cfg(test)]
+            note_unseen_activity("render:tail_visible", self);
         }
         self.render_selection(buf);
         self.render_select_cursor(buf);
@@ -540,6 +565,8 @@ impl TranscriptView {
         }
         self.render(area, buffer, cells);
         self.unseen_activity = unseen_activity;
+        #[cfg(test)]
+        note_unseen_activity("render_parked:restore", self);
     }
 
     pub(crate) fn sync_live_tail(
@@ -590,6 +617,8 @@ impl TranscriptView {
         {
             if !self.is_following() && revision_changed && live.is_some() {
                 self.unseen_activity = true;
+                #[cfg(test)]
+                note_unseen_activity("sync_live_activity_tail:new_revision", self);
             }
             self.invalidate_live_search();
         }
@@ -676,6 +705,8 @@ impl TranscriptView {
         self.copy_mode = None;
         self.release_live_reading();
         self.unseen_activity = false;
+        #[cfg(test)]
+        note_unseen_activity("jump_to_latest", self);
         self.disclosure.focused = None;
     }
 
