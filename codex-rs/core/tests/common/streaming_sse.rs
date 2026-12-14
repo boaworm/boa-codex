@@ -1,5 +1,7 @@
+use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::time::Duration;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
@@ -10,6 +12,8 @@ use tokio::sync::Mutex as TokioMutex;
 use tokio::sync::Notify;
 use tokio::sync::oneshot;
 
+use crate::responses::ResponsesRequest;
+
 /// Streaming SSE chunk payload gated by a per-chunk signal.
 #[derive(Debug)]
 pub struct StreamingSseChunk {
@@ -17,10 +21,29 @@ pub struct StreamingSseChunk {
     pub body: String,
 }
 
+/// One request a [`StreamingSseServer`] received: the route it arrived on, the headers it carried
+/// and the body it carried.
+#[derive(Debug, Clone)]
+pub struct RecordedRequest {
+    path: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl RecordedRequest {
+    /// The same request as one recorded by a mock server, so a test can assert on what its session
+    /// sent to a gated server with the helpers written for [`ResponsesRequest`].
+    fn as_responses_request(&self) -> ResponsesRequest {
+        crate::responses::responses_request(&self.path, &self.headers, self.body.clone())
+    }
+}
+
 /// Minimal streaming SSE server for tests that need gated per-chunk delivery.
 pub struct StreamingSseServer {
     uri: String,
-    requests: Arc<TokioMutex<Vec<Vec<u8>>>>,
+    state: Arc<TokioMutex<StreamingSseState>>,
+    requests: Arc<TokioMutex<Vec<RecordedRequest>>>,
+    by_model: Arc<TokioMutex<HashMap<String, Vec<RecordedRequest>>>>,
     request_notify: Arc<Notify>,
     shutdown: oneshot::Sender<()>,
     task: tokio::task::JoinHandle<()>,
@@ -32,7 +55,81 @@ impl StreamingSseServer {
     }
 
     pub async fn requests(&self) -> Vec<Vec<u8>> {
-        self.requests.lock().await.clone()
+        self.requests
+            .lock()
+            .await
+            .iter()
+            .map(|request| request.body.clone())
+            .collect()
+    }
+
+    /// The bodies of the requests that named `model`, in arrival order. Only a server started by
+    /// [`start_streaming_sse_server_for_models`] records a model against a request; every request
+    /// still appears in [`Self::requests`].
+    pub async fn requests_for(&self, model: &str) -> Vec<Vec<u8>> {
+        self.recorded_for(model)
+            .await
+            .into_iter()
+            .map(|request| request.body)
+            .collect()
+    }
+
+    /// The requests that named `model`, with the headers they arrived with, in arrival order.
+    pub async fn recorded_for(&self, model: &str) -> Vec<RecordedRequest> {
+        self.by_model
+            .lock()
+            .await
+            .get(model)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// [`Self::recorded_for`] as [`ResponsesRequest`]s, for a fixture whose session cannot use a
+    /// mock server as its endpoint - because it needs gated streams - and so cannot record its own
+    /// requests there.
+    pub async fn responses_requests_for(&self, model: &str) -> Vec<ResponsesRequest> {
+        self.recorded_for(model)
+            .await
+            .iter()
+            .map(RecordedRequest::as_responses_request)
+            .collect()
+    }
+
+    /// Adds one model and its streams to a server started by
+    /// [`start_streaming_sse_server_for_models`].
+    ///
+    /// A fixture whose responses are built from its own session - a tool call that names the
+    /// session's environment - cannot build them before the session exists, and the session's
+    /// endpoint has to be this server because a provider request is never replayed to a redirect.
+    /// Start the server with the routes that do not depend on the session and add this one before
+    /// the session asks for it. A request for a model with no queue is answered with a `500` naming
+    /// the model, so a route added too late fails visibly instead of hanging.
+    ///
+    /// Returns the receivers that fire when each stream finishes sending its final chunk.
+    pub async fn add_route(
+        &self,
+        model: &str,
+        streams: Vec<Vec<StreamingSseChunk>>,
+    ) -> Vec<oneshot::Receiver<i64>> {
+        let (queue, senders, receivers) = route_queues_for(streams);
+        let mut state = self.state.lock().await;
+        state.routes.insert(model.to_owned(), queue);
+        state.route_completions.insert(model.to_owned(), senders);
+        receivers
+    }
+
+    /// Waits until `count` requests naming `model` have arrived.
+    ///
+    /// This polls instead of waiting on the shared notification because one notification is raised
+    /// per request for every model: with two waiters on different models, one waiter can consume
+    /// the notification the other is waiting for, and the test then hangs instead of failing.
+    pub async fn wait_for_request_count_for(&self, model: &str, count: usize) {
+        loop {
+            if self.requests_for(model).await.len() >= count {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(/*mills*/ 5)).await;
+        }
     }
 
     pub async fn wait_for_request_count(&self, count: usize) {
@@ -60,6 +157,49 @@ impl StreamingSseServer {
 pub async fn start_streaming_sse_server(
     responses: Vec<Vec<StreamingSseChunk>>,
 ) -> (StreamingSseServer, Vec<oneshot::Receiver<i64>>) {
+    let (server, completions, _) = start_server(responses, Vec::new()).await;
+    (server, completions)
+}
+
+/// Starts one server that serves several models, each with its own gated stream, selected by the
+/// `"model"` field of the request body.
+///
+/// A session has one endpoint, and Codex never replays an inference request to a redirect, so a
+/// fixture cannot point two models at two servers with a `307`: the request is answered with the
+/// `307` and the turn errors. Route both models through this server instead and gate each model's
+/// stream on its own signal. A request whose model has no queue is answered with a `500` naming the
+/// model, so a missing queue fails visibly.
+///
+/// Returns the server and, parallel to `routes`, the receivers that fire when that model's stream
+/// finishes sending its final chunk.
+pub async fn start_streaming_sse_server_for_models(
+    routes: Vec<(&str, Vec<Vec<StreamingSseChunk>>)>,
+) -> (StreamingSseServer, Vec<Vec<oneshot::Receiver<i64>>>) {
+    let models: Vec<String> = routes
+        .iter()
+        .map(|(model, _)| (*model).to_owned())
+        .collect();
+    let (server, _, completions) = start_server(Vec::new(), routes).await;
+    let mut by_model: Vec<Vec<oneshot::Receiver<i64>>> =
+        (0..models.len()).map(|_| Vec::new()).collect();
+    for (model, receivers) in completions {
+        let index = models
+            .iter()
+            .position(|routed| routed == &model)
+            .expect("route was supplied");
+        by_model[index] = receivers;
+    }
+    (server, by_model)
+}
+
+async fn start_server(
+    responses: Vec<Vec<StreamingSseChunk>>,
+    routes: Vec<(&str, Vec<Vec<StreamingSseChunk>>)>,
+) -> (
+    StreamingSseServer,
+    Vec<oneshot::Receiver<i64>>,
+    Vec<(String, Vec<oneshot::Receiver<i64>>)>,
+) {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind streaming SSE server");
@@ -74,13 +214,30 @@ pub async fn start_streaming_sse_server(
         completion_receivers.push(rx);
     }
 
+    let mut route_queues: HashMap<String, VecDeque<Vec<StreamingSseChunk>>> = HashMap::new();
+    let mut route_senders: HashMap<String, VecDeque<oneshot::Sender<i64>>> = HashMap::new();
+    let mut route_completions: Vec<(String, Vec<oneshot::Receiver<i64>>)> = Vec::new();
+    for (model, streams) in routes {
+        let (queue, senders, receivers) = route_queues_for(streams);
+        route_queues.insert(model.to_owned(), queue);
+        route_senders.insert(model.to_owned(), senders);
+        route_completions.push((model.to_owned(), receivers));
+    }
+
     let state = Arc::new(TokioMutex::new(StreamingSseState {
         responses: VecDeque::from(responses),
         completions: VecDeque::from(completion_senders),
+        routes: route_queues,
+        route_completions: route_senders,
     }));
+    let state_for_server = Arc::clone(&state);
     let requests = Arc::new(TokioMutex::new(Vec::new()));
+    let by_model = Arc::new(TokioMutex::new(
+        HashMap::<String, Vec<RecordedRequest>>::new(),
+    ));
     let request_notify = Arc::new(Notify::new());
     let requests_for_task = Arc::clone(&requests);
+    let by_model_for_task = Arc::clone(&by_model);
     let request_notify_for_task = Arc::clone(&request_notify);
     let (shutdown_tx, mut shutdown_rx) = oneshot::channel();
 
@@ -92,6 +249,7 @@ pub async fn start_streaming_sse_server(
                     let (mut stream, _) = accept_res.expect("accept streaming SSE connection");
                     let state = Arc::clone(&state);
                     let requests = Arc::clone(&requests_for_task);
+                    let by_model = Arc::clone(&by_model_for_task);
                     let request_notify = Arc::clone(&request_notify_for_task);
                     tokio::spawn(async move {
                         let (request, body_prefix) = read_http_request(&mut stream).await;
@@ -133,10 +291,32 @@ pub async fn start_streaming_sse_server(
                                     return;
                                 }
                             };
-                            requests.lock().await.push(body);
+                            let model = request_model(&body);
+                            let recorded = RecordedRequest {
+                                path: path.to_owned(),
+                                headers: request_headers(&request),
+                                body,
+                            };
+                            {
+                                let mut arrivals = requests.lock().await;
+                                arrivals.push(recorded.clone());
+                                if let Some(model) = model.as_deref() {
+                                    by_model
+                                        .lock()
+                                        .await
+                                        .entry(model.to_owned())
+                                        .or_default()
+                                        .push(recorded);
+                                }
+                            }
                             request_notify.notify_one();
-                            let Some((chunks, completion)) = take_next_stream(&state).await else {
-                                let _ = write_http_response(&mut stream, /*status*/ 500, "no responses queued", "text/plain").await;
+                            let Some((chunks, completion)) = take_next_stream(&state, model.as_deref()).await else {
+                                let detail = match model.as_deref() {
+                                    Some(model) => format!("model {model:?}"),
+                                    None => "a request without a model".to_string(),
+                                };
+                                let message = format!("no responses queued for {detail}");
+                                let _ = write_http_response(&mut stream, /*status*/ 500, &message, "text/plain").await;
                                 return;
                             };
 
@@ -170,27 +350,78 @@ pub async fn start_streaming_sse_server(
     (
         StreamingSseServer {
             uri,
+            state: state_for_server,
             requests,
+            by_model,
             request_notify,
             shutdown: shutdown_tx,
             task,
         },
         completion_receivers,
+        route_completions,
     )
 }
 
 struct StreamingSseState {
     responses: VecDeque<Vec<StreamingSseChunk>>,
     completions: VecDeque<oneshot::Sender<i64>>,
+    /// One queue per model, for a server started by [`start_streaming_sse_server_for_models`].
+    /// While it is non-empty it is exclusive: a request whose model has no queue is refused rather
+    /// than served from another model's stream.
+    routes: HashMap<String, VecDeque<Vec<StreamingSseChunk>>>,
+    route_completions: HashMap<String, VecDeque<oneshot::Sender<i64>>>,
 }
 
 async fn take_next_stream(
     state: &TokioMutex<StreamingSseState>,
+    model: Option<&str>,
 ) -> Option<(Vec<StreamingSseChunk>, oneshot::Sender<i64>)> {
     let mut guard = state.lock().await;
+    if !guard.routes.is_empty() {
+        let model = model?;
+        let chunks = guard.routes.get_mut(model)?.pop_front()?;
+        let completion = guard.route_completions.get_mut(model)?.pop_front()?;
+        return Some((chunks, completion));
+    }
     let chunks = guard.responses.pop_front()?;
     let completion = guard.completions.pop_front()?;
     Some((chunks, completion))
+}
+
+/// The queue and the completion signals for one model's streams, in order.
+fn route_queues_for(
+    streams: Vec<Vec<StreamingSseChunk>>,
+) -> (
+    VecDeque<Vec<StreamingSseChunk>>,
+    VecDeque<oneshot::Sender<i64>>,
+    Vec<oneshot::Receiver<i64>>,
+) {
+    let mut senders = VecDeque::with_capacity(streams.len());
+    let mut receivers = Vec::with_capacity(streams.len());
+    for _ in 0..streams.len() {
+        let (tx, rx) = oneshot::channel();
+        senders.push_back(tx);
+        receivers.push(rx);
+    }
+    (VecDeque::from(streams), senders, receivers)
+}
+
+/// The `"model"` a request body asks for, or `None` when the body is not JSON with a model.
+fn request_model(body: &[u8]) -> Option<String> {
+    let body: serde_json::Value = serde_json::from_slice(body).ok()?;
+    body.get("model")?.as_str().map(str::to_owned)
+}
+
+/// The headers a request arrived with, as name/value pairs, skipping the request line.
+fn request_headers(request: &str) -> Vec<(String, String)> {
+    request
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            Some((name.trim().to_owned(), value.trim().to_owned()))
+        })
+        .collect()
 }
 
 async fn read_http_request(stream: &mut tokio::net::TcpStream) -> (String, Vec<u8>) {
@@ -694,22 +925,160 @@ data: {"type":"response.completed","response":{"id":"resp-1"}}
                 }],
             ]),
             completions: VecDeque::from(vec![first_tx, second_tx]),
+            routes: HashMap::new(),
+            route_completions: HashMap::new(),
         });
 
-        let (first_chunks, first_completion) =
-            take_next_stream(&state).await.expect("first stream");
+        let (first_chunks, first_completion) = take_next_stream(&state, /*model*/ None)
+            .await
+            .expect("first stream");
         assert_eq!(first_chunks[0].body, "first");
         let _ = first_completion.send(11);
         assert_eq!(first_rx.await.expect("first completion"), 11);
 
-        let (second_chunks, second_completion) =
-            take_next_stream(&state).await.expect("second stream");
+        let (second_chunks, second_completion) = take_next_stream(&state, /*model*/ None)
+            .await
+            .expect("second stream");
         assert_eq!(second_chunks[0].body, "second");
         let _ = second_completion.send(22);
         assert_eq!(second_rx.await.expect("second completion"), 22);
 
-        let third = take_next_stream(&state).await;
+        let third = take_next_stream(&state, /*model*/ None).await;
         assert!(third.is_none());
+    }
+
+    #[tokio::test]
+    async fn take_next_stream_routes_by_model_and_refuses_an_unrouted_model() {
+        let (parent_tx, parent_rx) = oneshot::channel();
+        let (classifier_tx, classifier_rx) = oneshot::channel();
+        let mut routes: HashMap<String, VecDeque<Vec<StreamingSseChunk>>> = HashMap::new();
+        let mut route_completions: HashMap<String, VecDeque<oneshot::Sender<i64>>> = HashMap::new();
+        routes.insert(
+            "parent".to_string(),
+            VecDeque::from(vec![vec![StreamingSseChunk {
+                gate: None,
+                body: "parent stream".to_string(),
+            }]]),
+        );
+        routes.insert(
+            "classifier".to_string(),
+            VecDeque::from(vec![vec![StreamingSseChunk {
+                gate: None,
+                body: "classifier stream".to_string(),
+            }]]),
+        );
+        route_completions.insert("parent".to_string(), VecDeque::from(vec![parent_tx]));
+        route_completions.insert(
+            "classifier".to_string(),
+            VecDeque::from(vec![classifier_tx]),
+        );
+        let state = TokioMutex::new(StreamingSseState {
+            responses: VecDeque::new(),
+            completions: VecDeque::new(),
+            routes,
+            route_completions,
+        });
+
+        // Each model drains its own queue, in any arrival order.
+        let (classifier, classifier_completion) = take_next_stream(&state, Some("classifier"))
+            .await
+            .expect("classifier stream");
+        assert_eq!(classifier[0].body, "classifier stream");
+        let (parent, parent_completion) = take_next_stream(&state, Some("parent"))
+            .await
+            .expect("parent stream");
+        assert_eq!(parent[0].body, "parent stream");
+        let _ = classifier_completion.send(1);
+        let _ = parent_completion.send(2);
+        assert_eq!(classifier_rx.await.expect("classifier completion"), 1);
+        assert_eq!(parent_rx.await.expect("parent completion"), 2);
+
+        // A routed server never falls back: an unknown or absent model is refused, not answered
+        // from another model's stream.
+        assert!(take_next_stream(&state, Some("other")).await.is_none());
+        assert!(take_next_stream(&state, /*model*/ None).await.is_none());
+        assert!(take_next_stream(&state, Some("parent")).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn routed_server_serves_each_model_and_records_it_separately() {
+        let (server, completions) = start_streaming_sse_server_for_models(vec![
+            (
+                "parent-model",
+                vec![vec![StreamingSseChunk {
+                    gate: None,
+                    body: "event: parent-body\n\n".to_string(),
+                }]],
+            ),
+            (
+                "classifier-model",
+                vec![vec![StreamingSseChunk {
+                    gate: None,
+                    body: "event: classifier-body\n\n".to_string(),
+                }]],
+            ),
+        ])
+        .await;
+        let mut completions = completions;
+        assert_eq!(completions.len(), 2, "one list per route, in order");
+        assert_eq!(completions[0].len(), 1, "parent has one stream");
+        assert_eq!(completions[1].len(), 1, "classifier has one stream");
+        let parent_completion = completions[0].remove(0);
+        let classifier_completion = completions[1].remove(0);
+
+        // The classifier asks first: the routes are independent, so arrival order is free.
+        let mut classifier = connect(server.uri()).await;
+        send_request(
+            &mut classifier,
+            &post_with_body(r#"{"model":"classifier-model"}"#),
+        )
+        .await;
+        let response = read_to_end(&mut classifier).await;
+        let (headers, body) = split_response(&response);
+        assert_eq!(status_code(headers), 200);
+        assert_eq!(body, "event: classifier-body\n\n");
+        assert!(
+            classifier_completion
+                .await
+                .expect("classifier stream finished")
+                > 0
+        );
+
+        let mut parent = connect(server.uri()).await;
+        send_request(&mut parent, &post_with_body(r#"{"model":"parent-model"}"#)).await;
+        let response = read_to_end(&mut parent).await;
+        let (headers, body) = split_response(&response);
+        assert_eq!(status_code(headers), 200);
+        assert_eq!(body, "event: parent-body\n\n");
+        assert!(parent_completion.await.expect("parent stream finished") > 0);
+
+        // A model with no queue is refused by name, never answered from another route.
+        let mut unknown = connect(server.uri()).await;
+        send_request(
+            &mut unknown,
+            &post_with_body(r#"{"model":"unknown-model"}"#),
+        )
+        .await;
+        let refusal = read_to_end(&mut unknown).await;
+        assert!(refusal.contains("500"), "{refusal}");
+        assert!(refusal.contains("unknown-model"), "{refusal}");
+
+        server
+            .wait_for_request_count_for("parent-model", /*count*/ 1)
+            .await;
+        server
+            .wait_for_request_count_for("classifier-model", /*count*/ 1)
+            .await;
+        assert_eq!(server.requests_for("unknown-model").await.len(), 0);
+        assert_eq!(server.requests().await.len(), 3);
+        server.shutdown().await;
+    }
+
+    fn post_with_body(body: &str) -> String {
+        format!(
+            "POST /v1/responses HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
     }
 
     #[tokio::test]
