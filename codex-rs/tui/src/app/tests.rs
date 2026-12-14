@@ -4153,6 +4153,20 @@ async fn handle_start_side_seeds_navigation_before_thread_started() -> Result<()
     app.select_agent_thread(&mut tui, &mut app_server, parent_thread_id)
         .await?;
     drain_app_events(&mut app, &mut tui, &mut app_server, &mut app_event_rx).await?;
+    // Only output received while the pane was parked counts as unseen activity: a switch back to
+    // the same stream rebases the tail instead of claiming new output, which keeps the pill plain
+    // (`restore_after_replay`), so a parked pane that heard nothing shows "esc latest". This
+    // mirrors the background reply queued for the parent above.
+    app.enqueue_thread_notification(
+        side_thread_id,
+        agent_message_delta_notification(
+            side_thread_id,
+            "parked",
+            "reply",
+            "Answered while parked.",
+        ),
+    )
+    .await?;
     app.select_agent_thread(&mut tui, &mut app_server, side_thread_id)
         .await?;
     drain_app_events(&mut app, &mut tui, &mut app_server, &mut app_event_rx).await?;
