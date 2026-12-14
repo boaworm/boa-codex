@@ -1,6 +1,7 @@
 //! Config errors and startup/project warnings through the public API.
 
 use anyhow::Result;
+use anyhow::ensure;
 use app_test_support::TestAppServer;
 use codex_app_server_protocol::ConfigWarningNotification;
 use codex_app_server_protocol::ThreadStartParams;
@@ -65,9 +66,34 @@ async fn ignored_config_fields_emit_startup_and_project_warnings() -> Result<()>
             ..Default::default()
         })
         .await?;
-    let warning: ConfigWarningNotification =
-        timeout(read_timeout, server.read_notification("configWarning")).await??;
-    assert!(warning.summary.contains("`project_setting` is ignored."));
+    // A host contributes warnings of its own - a `~/.gitconfig` it may not read, a sandbox it
+    // could not build - and they arrive whenever they are ready, so the project's warning is
+    // found by the file it names rather than by its place in the stream.
+    let project_config = project.path().join(".codex/config.toml");
+    let project_config = project_config.display().to_string();
+    let mut others = Vec::new();
+    let warning = loop {
+        let next: ConfigWarningNotification =
+            timeout(read_timeout, server.read_notification("configWarning")).await??;
+        if next.summary.contains(project_config.as_str()) {
+            break next;
+        }
+        others.push(next.summary);
+        ensure!(
+            others.len() < 20,
+            "no config warning names {project_config}; saw {others:?}"
+        );
+    };
+    // boa-codex: a project layer only keeps what the project-local allowlist names, and what it
+    // drops is reported once per folder by `project_ignored_config_keys_warning`
+    // (`config/src/loader/mod.rs`) - not by the `... is ignored.` wording the user and
+    // requirements layers get.
+    assert!(
+        warning
+            .summary
+            .contains("Ignored unsupported project-local config keys")
+    );
+    assert!(warning.summary.contains("project_setting"));
     assert!(!warning.summary.contains("private_value"));
     Ok(())
 }
