@@ -464,7 +464,12 @@ async fn model_mcp_tool_call_uses_session_client_extensions() -> Result<()> {
         result.structured_content,
         Some(json!({
             "echoed": "capabilities",
-            "threadId": thread.id,
+            // boa-codex: on a model-initiated call, Codex session identity goes only to the
+            // host's own MCP servers (the Apps registration and the TUI's task tools). A
+            // configured server here is third-party code, so it gets no thread, session, window
+            // or item identifier (`core/src/mcp_tool_call.rs`, `with_mcp_tool_call_ids_meta`).
+            // The client-initiated `mcpServer/toolCall` path above still forwards the thread id.
+            "threadId": "",
             "clientCapabilities": {
                 "extensions": {
                     "openai/form": {},

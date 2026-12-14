@@ -61,7 +61,12 @@ async fn initialize_uses_client_info_name_as_originator() -> Result<()> {
         platform_os,
     } = to_response::<InitializeResponse>(response)?;
 
-    assert!(user_agent.starts_with("codex_vscode/"));
+    // boa-codex: what the client sends about itself is the fixed build name, whatever the caller
+    // calls itself - no operating system, architecture, terminal program or per-client suffix
+    // (`DEFAULT_ORIGINATOR` and `get_codex_user_agent` in `login/src/auth/default_client.rs`).
+    // The clientInfo name is still the thread's originator, which `suite::v2::thread_start` and
+    // `suite::v2::thread_list` assert.
+    assert!(user_agent.starts_with("boa-codex/"), "{user_agent}");
     assert_eq!(response_codex_home, expected_codex_home);
     assert_eq!(platform_family, std::env::consts::FAMILY);
     assert_eq!(platform_os, std::env::consts::OS);
@@ -142,7 +147,10 @@ async fn initialize_respects_originator_override_env_var() -> Result<()> {
         platform_os,
     } = to_response::<InitializeResponse>(response)?;
 
-    assert!(user_agent.starts_with("codex_originator_via_env_var/"));
+    // boa-codex: `CODEX_INTERNAL_ORIGINATOR_OVERRIDE` cannot change the identity an endpoint
+    // sees. `get_codex_user_agent()` returns the fixed build name even with the override in the
+    // environment; only `originator()` still reads the variable.
+    assert!(user_agent.starts_with("boa-codex/"), "{user_agent}");
     assert_eq!(response_codex_home, expected_codex_home);
     assert_eq!(platform_family, std::env::consts::FAMILY);
     assert_eq!(platform_os, std::env::consts::OS);

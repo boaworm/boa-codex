@@ -655,11 +655,19 @@ async fn oauth_login_registers_dynamically_when_cimd_is_advertised() -> Result<(
         )
         .route(
             "/register",
-            post(move || {
+            post(move |body: Bytes| {
                 let registrations = Arc::clone(&registration_count);
                 async move {
                     registrations.fetch_add(1, Ordering::SeqCst);
-                    Json(json!({"client_id": "unexpected-dcr-client"}))
+                    // A registration answer repeats the callback the client asked for, and the
+                    // OAuth client refuses one without it (the same shape the rmcp-client
+                    // registration fixture uses, `oauth_client_registration_tests.rs`).
+                    let registration: serde_json::Value = serde_json::from_slice(&body)
+                        .expect("dynamic registration should contain JSON");
+                    Json(json!({
+                        "client_id": "unexpected-dcr-client",
+                        "redirect_uris": registration["redirect_uris"],
+                    }))
                 }
             }),
         )
