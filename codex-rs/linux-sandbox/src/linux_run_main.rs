@@ -623,6 +623,7 @@ fn build_bwrap_argv(
         args: argv,
         preserved_files: bwrap_args.preserved_files,
         synthetic_mount_targets: bwrap_args.synthetic_mount_targets,
+        reread_mount_sources: bwrap_args.reread_mount_sources,
     })
 }
 
@@ -717,13 +718,16 @@ fn start_bwrap_supervisors(
     mut bwrap_args: crate::bwrap::BwrapArgs,
     proxy_bridges: Vec<HostProxyBridge>,
 ) -> crate::bwrap::BwrapArgs {
-    if bwrap_args.synthetic_mount_targets.is_empty() && proxy_bridges.is_empty() {
+    if bwrap_args.synthetic_mount_targets.is_empty()
+        && bwrap_args.reread_mount_sources.is_empty()
+        && proxy_bridges.is_empty()
+    {
         return bwrap_args;
     }
 
     let setup_signal_mask = ForwardedSignalMask::block();
     // Register before either fork so markers name the PID the caller will reap.
-    let registrations = register_synthetic_mount_targets(&bwrap_args.synthetic_mount_targets);
+    let registrations = register_bwrap_mount_targets(&mut bwrap_args);
 
     if !proxy_bridges.is_empty() {
         let child_pid = fork_supervised_child();
@@ -932,58 +936,82 @@ fn register_synthetic_mount_targets(
     if targets.is_empty() {
         return Vec::new();
     }
+    with_synthetic_mount_registry_lock(|| register_synthetic_mount_targets_under_lock(targets))
+}
+
+/// Register what this sandbox mounts, reading the protected metadata mount sources again first.
+///
+/// Both happen under one registry lock: another sandbox removes an empty `.agents` (or `.git`)
+/// mount target it created only while it holds that lock, so nothing can slip in a removal
+/// between our last look at a bind source and the hold that keeps the path until this sandbox is
+/// done with it.
+fn register_bwrap_mount_targets(
+    bwrap_args: &mut crate::bwrap::BwrapArgs,
+) -> Vec<SyntheticMountTargetRegistration> {
+    if bwrap_args.reread_mount_sources.is_empty() {
+        return register_synthetic_mount_targets(&bwrap_args.synthetic_mount_targets);
+    }
     with_synthetic_mount_registry_lock(|| {
-        targets
-            .iter()
-            .map(|target| {
-                let marker_dir = synthetic_mount_marker_dir(target.path());
-                fs::create_dir_all(&marker_dir).unwrap_or_else(|err| {
-                    panic!(
-                        "failed to create synthetic bubblewrap mount marker directory {}: {err}",
-                        marker_dir.display()
-                    )
-                });
-                let target = if target.preserves_pre_existing_path()
-                    && synthetic_mount_marker_dir_has_active_synthetic_owner(&marker_dir)
-                {
-                    match target.kind() {
-                        crate::bwrap::SyntheticMountTargetKind::EmptyFile => {
-                            crate::bwrap::SyntheticMountTarget::missing(target.path())
-                        }
-                        crate::bwrap::SyntheticMountTargetKind::EmptyDirectory => {
-                            crate::bwrap::SyntheticMountTarget::missing_empty_directory(
-                                target.path(),
-                            )
-                        }
-                        crate::bwrap::SyntheticMountTargetKind::FileWithContents(_) => {
-                            target.clone()
-                        }
-                    }
-                } else {
-                    target.clone()
-                };
-                if let crate::bwrap::SyntheticMountTargetKind::FileWithContents(contents) =
-                    target.kind()
-                {
-                    create_synthetic_file_with_contents(target.path(), contents);
-                }
-                let marker_file = marker_dir.join(std::process::id().to_string());
-                fs::write(&marker_file, synthetic_mount_marker_contents(&target)).unwrap_or_else(
-                    |err| {
-                        panic!(
-                            "failed to register synthetic bubblewrap mount target {}: {err}",
-                            target.path().display()
-                        )
-                    },
-                );
-                SyntheticMountTargetRegistration {
-                    target,
-                    marker_file,
-                    marker_dir,
-                }
-            })
-            .collect()
+        // A mount target list that is still empty is not the empty case here: the refresh fills
+        // it, and whatever it finds has to be held under the same lock.
+        crate::bwrap::refresh_reread_mount_sources(bwrap_args).unwrap_or_else(|err| {
+            panic!("failed to prepare bubblewrap mount targets: {err}");
+        });
+        register_synthetic_mount_targets_under_lock(&bwrap_args.synthetic_mount_targets)
     })
+}
+
+fn register_synthetic_mount_targets_under_lock(
+    targets: &[crate::bwrap::SyntheticMountTarget],
+) -> Vec<SyntheticMountTargetRegistration> {
+    targets
+        .iter()
+        .map(|target| {
+            let marker_dir = synthetic_mount_marker_dir(target.path());
+            fs::create_dir_all(&marker_dir).unwrap_or_else(|err| {
+                panic!(
+                    "failed to create synthetic bubblewrap mount marker directory {}: {err}",
+                    marker_dir.display()
+                )
+            });
+            let target = if target.preserves_pre_existing_path()
+                && synthetic_mount_marker_dir_has_active_synthetic_owner(&marker_dir)
+            {
+                match target.kind() {
+                    crate::bwrap::SyntheticMountTargetKind::EmptyFile => {
+                        crate::bwrap::SyntheticMountTarget::missing(target.path())
+                    }
+                    crate::bwrap::SyntheticMountTargetKind::EmptyDirectory => {
+                        crate::bwrap::SyntheticMountTarget::missing_empty_directory(target.path())
+                    }
+                    crate::bwrap::SyntheticMountTargetKind::FileWithContents(_) => target.clone(),
+                    // A path we only mount over is held either way, whoever created it.
+                    crate::bwrap::SyntheticMountTargetKind::ReadOnlyBind => target.clone(),
+                }
+            } else {
+                target.clone()
+            };
+            if let crate::bwrap::SyntheticMountTargetKind::FileWithContents(contents) =
+                target.kind()
+            {
+                create_synthetic_file_with_contents(target.path(), contents);
+            }
+            let marker_file = marker_dir.join(std::process::id().to_string());
+            fs::write(&marker_file, synthetic_mount_marker_contents(&target)).unwrap_or_else(
+                |err| {
+                    panic!(
+                        "failed to register synthetic bubblewrap mount target {}: {err}",
+                        target.path().display()
+                    )
+                },
+            );
+            SyntheticMountTargetRegistration {
+                target,
+                marker_file,
+                marker_dir,
+            }
+        })
+        .collect()
 }
 
 /// Create the host side of a [`crate::bwrap::SyntheticMountTargetKind::FileWithContents`]
@@ -1154,6 +1182,9 @@ fn remove_synthetic_mount_target(target: &crate::bwrap::SyntheticMountTarget) {
                 path.display()
             ),
         },
+        // Never reached: a path this sandbox only mounted over is not removed after it, see
+        // crate::bwrap::SyntheticMountTarget::should_remove_after_bwrap.
+        crate::bwrap::SyntheticMountTargetKind::ReadOnlyBind => {}
     }
 }
 
@@ -1274,15 +1305,15 @@ fn exit_with_wait_status(status: libc::c_int) -> ! {
 /// - We capture stderr from that preflight to match known mount-failure text.
 ///   We do not stream it because this is a one-shot probe with a trivial
 ///   command, and reads are bounded to a fixed max size.
-fn run_bwrap_in_child_capture_stderr(bwrap_args: crate::bwrap::BwrapArgs) -> String {
+fn run_bwrap_in_child_capture_stderr(mut bwrap_args: crate::bwrap::BwrapArgs) -> String {
     const MAX_PREFLIGHT_STDERR_BYTES: u64 = 64 * 1024;
+    let synthetic_mount_registrations = register_bwrap_mount_targets(&mut bwrap_args);
     let crate::bwrap::BwrapArgs {
         args,
         preserved_files,
-        synthetic_mount_targets,
+        ..
     } = bwrap_args;
     let setup_signal_mask = ForwardedSignalMask::block();
-    let synthetic_mount_registrations = register_synthetic_mount_targets(&synthetic_mount_targets);
 
     let mut pipe_fds = [0; 2];
     let pipe_res = unsafe { libc::pipe2(pipe_fds.as_mut_ptr(), libc::O_CLOEXEC) };
