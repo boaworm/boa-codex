@@ -76,6 +76,11 @@ async fn installed_extension_exposes_and_invokes_history_notes_tools() -> TestRe
         .codex_home(codex_home.path().to_path_buf())
         .build()
         .await?;
+    // Local patch: `ConfigBuilder::default()` resolves the local test endpoint, whose name
+    // fails `ModelProviderInfo::is_openai()`, so the extension never installs its `HttpBackend`
+    // and exposes no tool. Name the provider like the route owner it mocks, as
+    // `tests/image_model_input.rs` does.
+    config.model_provider.name = "OpenAI".to_string();
     config.model_provider.base_url = Some(format!("{}/backend-api/codex", server.uri()));
     config.token_budget = Some(TokenBudgetConfig {
         use_history_notes_extension: true,
