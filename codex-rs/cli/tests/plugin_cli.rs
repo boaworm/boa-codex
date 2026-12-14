@@ -29,7 +29,7 @@ fn marketplace_list_row(marketplace_name: &str, root: &Path) -> String {
 
 fn codex_command(codex_home: &Path) -> Result<assert_cmd::Command> {
     let mut cmd = assert_cmd::Command::new(codex_utils_cargo_bin::cargo_bin("codex")?);
-    cmd.args(["-c", common::PROVIDER_OVERRIDE]);
+    cmd.args(common::PROVIDER_ARGS);
     cmd.env("CODEX_HOME", codex_home);
     cmd.env("HOME", codex_home);
     Ok(cmd)
@@ -663,7 +663,7 @@ async fn assert_plugin_list_succeeds_when_stdout_closes_early(args: &[&str]) -> 
         .env("CODEX_HOME", codex_home.path())
         .env("HOME", codex_home.path())
         .current_dir(codex_home.path())
-        .args(["-c", common::PROVIDER_OVERRIDE])
+        .args(common::PROVIDER_ARGS)
         .args(["plugin", "list", "--marketplace", "debug"])
         .args(args)
         .stdout(Stdio::piped())

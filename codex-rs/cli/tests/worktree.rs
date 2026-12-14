@@ -164,6 +164,17 @@ async fn worktree_start_and_fork() -> anyhow::Result<()> {
         "committed destination instructions",
     )?;
     let server = MockServer::start().await;
+    // boa-codex probes the launch endpoint with `GET <base_url>/models` before the session
+    // starts and will not start one on an endpoint that serves nothing. The served id is the
+    // model the committed checkout configures, so the choice agrees with `model` everywhere.
+    Mock::given(wiremock::matchers::method("GET"))
+        .and(wiremock::matchers::path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "object": "list",
+            "data": [{ "id": "destination-model" }]
+        })))
+        .mount(&server)
+        .await;
     fs::create_dir(source.join(".codex"))?;
     fs::write(
         source.join(".codex/config.toml"),
@@ -267,6 +278,10 @@ trust_level = "trusted"
         "--enable".into(),
         "worktrees".into(),
         "--no-alt-screen".into(),
+        // Name the endpoint instead of picking it: without this the TUI opens its
+        // "Select a model endpoint" picker and waits for a keystroke before the first turn.
+        "--local-provider".into(),
+        "local".into(),
         "-c".into(),
         "suppress_unstable_features_warning=true".into(),
     ];
