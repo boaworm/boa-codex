@@ -1169,8 +1169,8 @@ access = "deny"
             profile: None,
         }
     );
-    // The project layer is discovered but emptied, so its two browser-use keys are gone from the
-    // effective config and are attributed to no layer at all.
+    // The project layer is discovered but emptied, so a key only it declared is gone from the
+    // effective config and is attributed to no layer at all.
     assert!(
         origins
             .get("browser_use.default_origin_policy.full_cdp_access")
