@@ -2925,15 +2925,19 @@ async fn command_center_handles_resume_failure_and_success() -> Result<()> {
 #[tokio::test]
 async fn command_center_attach_conflict_opens_read_only_and_retries() -> Result<()> {
     let mut app = Box::pin(make_test_app()).await;
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .with_test_writer()
-        .try_init();
     trust_fixture_folders(&mut app);
     std::fs::write(
         app.config.codex_home.join("config.toml"),
-        "[tui]\nresume_cwd = \"current\"\n",
+        // The overrides this test carries into the resume name the automatic reviewer, and
+        // boa-codex refuses that while the cwd confinement is active ("approvals_reviewer =
+        // \"auto_review\" is ignored: while the cwd confinement is active ...",
+        // core/src/config/mod.rs). Lift the confinement the way that warning tells a user to.
+        "features.allow_outside_writes = true\n[tui]\nresume_cwd = \"current\"\n",
     )?;
+    // `tui.resume_cwd` is a client preference read when the App starts, and this App was
+    // built before the file existed. Set it here, or the resume below stops at the "which
+    // folder" question, which a test TUI has no input reader to answer.
+    app.local_settings.tui.resume_cwd = Some(codex_config::types::ResumeCwdMode::Current);
     for cwd in [test_path_buf("/"), app.config.cwd.to_path_buf()] {
         crate::legacy_core::config::set_project_trust_level(
             app.config.codex_home.as_path(),
