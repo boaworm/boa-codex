@@ -581,7 +581,14 @@ async fn thread_revert_replaces_paginated_history_before_turn() -> Result<()> {
         .last_request()
         .expect("third turn request")
         .body_json();
-    assert_eq!(body["service_tier"], "priority");
+    // boa-codex: no service tier reaches the request. `priority` is the Fast tier, and Core sends
+    // a tier only when the model's own metadata advertises it
+    // (protocol/src/openai_models.rs, `ModelInfo::service_tier_for_request`), while a model served
+    // by a local endpoint advertises none
+    // (models-manager/src/model_info.rs, `local_model_info`). `flex` is a plain API request option
+    // and does travel; `priority` cannot, so what the revert has to hand on here is the history
+    // and the personality below, not the tier.
+    assert_eq!(body["service_tier"], Value::Null);
     assert!(
         !body["instructions"]
             .as_str()

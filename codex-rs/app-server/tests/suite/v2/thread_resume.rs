@@ -911,6 +911,15 @@ sandbox = "unelevated"
             })
             .await?;
             let request = response_mock.last_request().expect("response request");
+            // boa-codex: two of the three columns are the same for every entry, because an
+            // endpoint listed in `local_endpoints` is sent neither a reasoning summary nor a
+            // priority tier. A third-party server's model is unknown, so its metadata says
+            // `supports_reasoning_summary_parameter = false` and advertises no `service_tiers`
+            // (models-manager/src/model_info.rs, `local_model_info`), and Core then drops both
+            // from the request (core/src/client.rs, `build_reasoning` and
+            // `ModelInfo::service_tier_for_request`). `flex` is the one tier that would travel,
+            // being a plain API request option; the personality travels too, which is what the
+            // third column still shows a restart handing on.
             assert_eq!(
                 (
                     request.body_json()["service_tier"].as_str(),
@@ -918,9 +927,9 @@ sandbox = "unelevated"
                     request.body_contains_text("# Personality"),
                 ),
                 [
-                    (Some("flex"), Some("concise"), true),
-                    (Some("priority"), Some("detailed"), false),
-                    (Some("priority"), Some("detailed"), false),
+                    (Some("flex"), None, true),
+                    (None, None, false),
+                    (None, None, false),
                 ][index]
             );
         }
