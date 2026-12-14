@@ -4,9 +4,11 @@ use anyhow::Context;
 use anyhow::Result;
 use app_test_support::MockResponsesConfig;
 use app_test_support::TestAppServer;
+use codex_app_server_protocol::ClientInfo;
 use codex_app_server_protocol::CommandExecutionApprovalDecision;
 use codex_app_server_protocol::CommandExecutionRequestApprovalResponse;
 use codex_app_server_protocol::CommandExecutionStatus;
+use codex_app_server_protocol::InitializeCapabilities;
 use codex_app_server_protocol::ItemCompletedNotification;
 use codex_app_server_protocol::ServerRequest;
 use codex_app_server_protocol::ThreadItemPayload;
@@ -190,28 +192,51 @@ decision = "prompt"
 }
 
 /// R3-003 DIAGNOSTIC (to be reverted): does a rule written in `requirements.toml` reach the exec
-/// policy at all, and does each of its decisions do what its name says? The scenario above waits for
-/// a prompt that never arrives, which is what a missing rule looks like as well as a `prompt` rule
-/// that no path consults. So ask the same command one rule per decision the layer accepts: a
-/// `forbidden` rule that stops the command proves the rules arrive, and then only the decisions that
-/// prompt are missing.
+/// policy at all, and does each of its decisions do what its name says? The scenario above waits
+/// for a prompt that never arrives, which is what a missing rule looks like just as much as a rule
+/// that no path consults.
 ///
-/// One run, three servers, one report. The report comes out as a panic because a passing test's
-/// output is not printed at all.
+/// A first probe answered the first question: a `forbidden` rule stops the command, so the rules in
+/// `requirements.toml` do reach `core/src/exec_policy.rs`. What is left is why the decisions that
+/// prompt never reach the client, and two things in the fixture could account for it, so each is
+/// varied here next to the rule:
+///
+/// - the cwd confinement. `core/src/tools/handlers/unified_exec/preparation.rs` treats a confined
+///   session differently, and with confinement on the app server answers that GuardianV2 and
+///   auto-review "is ignored", while an approval that is not for a person goes to the reviewer
+///   first (`core/src/tools/approvals.rs`, `request_reviewer_approval`).
+/// - the client's capabilities. A `humanCommand` approval is only ever sent to a connection that
+///   declared `requiredHumanApproval` (`app-server/src/initialize_processor.rs`), and a request
+///   with no eligible connection is dropped with `approval request failed`
+///   (`app-server/src/outgoing_message.rs`, `send_request_to_connections`) - which is what the
+///   `prompt-user` arm of the first probe did.
+///
+/// One run, one server per arm, one report. The report comes out as a panic because a passing
+/// test's output is not printed at all.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diag_managed_requirement_rule_decisions_reach_exec_policy() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
     let mut report = Vec::new();
-    for decision in ["forbidden", "prompt-user", "prompt"] {
-        report.push(managed_rule_outcome(decision).await?);
+    for (decision, lift, human_approval) in [
+        ("prompt", false, false),
+        ("prompt", true, false),
+        ("prompt-user", false, false),
+        ("prompt-user", false, true),
+    ] {
+        report.push(managed_rule_outcome(decision, lift, human_approval).await?);
     }
     panic!("R3-003-DIAG RULES {}", report.join(" ;; "));
 }
 
-/// Run `echo managed-exec-ok` once with a managed rule that carries `decision`, and say what the
-/// app server did with it.
-async fn managed_rule_outcome(decision: &str) -> Result<String> {
+/// Run `echo managed-exec-ok` once with a managed rule that carries `decision`, the cwd
+/// confinement as `lift` leaves it and a client that declares `requiredHumanApproval` only when
+/// asked, and say what the app server did with it.
+async fn managed_rule_outcome(
+    decision: &str,
+    lift: bool,
+    required_human_approval: bool,
+) -> Result<String> {
     use codex_app_server_protocol::JSONRPCMessage;
 
     let read_timeout = Duration::from_secs(/*secs*/ 30);
@@ -231,10 +256,15 @@ decision = "{decision}"
 "#
         ),
     )?;
-    MockResponsesConfig::new(&server.uri())
+    let config = MockResponsesConfig::new(&server.uri())
         .with_approval_policy("on-request")
-        .with_sandbox_mode("workspace-write")
-        .write(home.path())?;
+        .with_sandbox_mode("workspace-write");
+    let config = if lift {
+        config.lift_cwd_confinement()
+    } else {
+        config
+    };
+    config.write(home.path())?;
 
     let call_id = "managed-exec";
     let command = "echo managed-exec-ok";
@@ -262,8 +292,25 @@ decision = "{decision}"
 
     let mut app = TestAppServer::builder()
         .with_codex_home(home.path())
-        .build_initialized_with_timeout(read_timeout)
+        .build()
         .await?;
+    if required_human_approval {
+        app.initialize_with_capabilities(
+            ClientInfo {
+                name: app_test_support::DEFAULT_CLIENT_NAME.to_string(),
+                title: None,
+                version: "0.1.0".to_string(),
+            },
+            Some(InitializeCapabilities {
+                experimental_api: true,
+                required_human_approval: true,
+                ..Default::default()
+            }),
+        )
+        .await?;
+    } else {
+        timeout(read_timeout, app.initialize()).await??;
+    }
     let thread = app.start_thread(ThreadStartParams::default()).await?.thread;
     let request_id = app
         .send_turn_start_request(TurnStartParams {
@@ -313,7 +360,8 @@ decision = "{decision}"
         }
     }
     Ok(format!(
-        "decision={decision} approval={approval} command=[{}] requests={}/{} ending=[{}]",
+        "decision={decision} lift={lift} human={required_human_approval} approval={approval} \
+         command=[{}] requests={}/{} ending=[{}]",
         command_item,
         command_response.requests().len(),
         continuation.requests().len(),
