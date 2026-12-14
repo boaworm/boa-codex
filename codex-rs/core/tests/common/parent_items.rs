@@ -6,7 +6,10 @@
 //! waits for the answer, so a test that waits for a screen of its own waits forever, and the
 //! answer depends on the host rather than on the test. This answers for the missing person: `n`
 //! for an item that belongs to the machine, and `y` for one inside the tree the test made, which
-//! is the project the run means to read. The question is the product's and stays asked.
+//! is the project the run means to read. A startup can ask one more question, and it is answered
+//! the same way: `tui/src/git_dir_question.rs` asks leave to use a git directory that lies outside
+//! the launch folder, and the checkout a test makes names one inside its own tree. Both questions
+//! are the product's and stay asked.
 
 use std::path::Path;
 use std::path::PathBuf;
@@ -86,20 +89,17 @@ impl ParentItems {
     /// The answer that is due now. Worth calling when nothing new arrived too, because a child
     /// that is waiting for a keystroke draws nothing.
     pub fn poll(&mut self) -> Vec<u8> {
-        let Some((count, path)) = question_on_screen(&self.parser.screen().contents()) else {
+        let contents = self.parser.screen().contents();
+        let Some((signature, answer)) = question_on_screen(&contents, self.own_tree.as_deref())
+        else {
             self.open = None;
             return Vec::new();
         };
-        let signature = format!("{count} {path}");
         let open = match &mut self.open {
             Some(open) if open.signature == signature => open,
             unopened => {
                 // A different question is a different item, so the answer to the previous one
-                // landed. An item of the test's own is the project this run reads.
-                let answer = match &self.own_tree {
-                    Some(tree) if Path::new(&path).starts_with(tree) => b'y',
-                    _ => b'n',
-                };
+                // landed.
                 *unopened = Some(OpenItem {
                     signature,
                     answer,
@@ -123,26 +123,43 @@ impl ParentItems {
     }
 }
 
-/// The question on the screen, as its `"<which> of <total>"` count and its path.
-/// `tui/src/parent_items.rs` draws the count on the first line and the path on the next non-empty
-/// line; both change from one item to the next and neither changes when the same question is
-/// redrawn.
-fn question_on_screen(screen: &str) -> Option<(String, String)> {
-    const HEAD: &str = "Found in a parent folder (";
+/// The heading `tui/src/parent_items.rs` draws for a `.codex` folder or an `AGENTS.md` above the
+/// cwd, and the count `"<which> of <total>"` that follows it on the same line.
+const PARENT_ITEM_HEAD: &str = "Found in a parent folder (";
+
+/// The heading `tui/src/git_dir_question.rs` draws for a git directory outside the launch folder.
+const OUTSIDE_GIT_DIR_HEAD: &str = "whose git directory is outside it:";
+
+/// The question the child has on the screen: what identifies it, and the keystroke that answers
+/// it.
+///
+/// Both questions draw their heading first and the thing they are about on the next non-empty
+/// line. The parent-folder question also draws its `"<which> of <total>"` count, which is what
+/// tells one item of a list from the next. A heading, a count and a path change from one item to
+/// the next and none of them changes when the same question is redrawn, so together they are a
+/// signature: an item that was answered is not answered twice, and the next one is not answered
+/// by accident.
+///
+/// The answer follows the item. A folder of the machine is refused, because its `.codex` would
+/// load somebody else's configuration into the session; one inside `own_tree` belongs to the run
+/// and is the project the test means to read.
+fn question_on_screen(screen: &str, own_tree: Option<&Path>) -> Option<(String, u8)> {
     let mut lines = screen.lines();
-    let head = lines.find(|line| line.contains(HEAD))?;
-    let count = head
-        .split_once(HEAD)?
-        .1
-        .split(')')
-        .next()
-        .filter(|count| !count.is_empty())?
-        .to_string();
+    let head = lines
+        .find(|line| line.contains(PARENT_ITEM_HEAD) || line.contains(OUTSIDE_GIT_DIR_HEAD))?;
     let path = lines
         .map(str::trim)
         .find(|line| !line.is_empty())?
         .to_string();
-    Some((count, path))
+    let kind = match head.split_once(PARENT_ITEM_HEAD) {
+        Some((_, rest)) => format!("parent {}", rest.split(')').next()?.trim()),
+        None => "git-dir".to_string(),
+    };
+    let answer = match own_tree {
+        Some(tree) if Path::new(&path).starts_with(tree) => b'y',
+        _ => b'n',
+    };
+    Some((format!("{kind} {path}"), answer))
 }
 
 /// Whether an answer may go out now: `elapsed` since the question first appeared, `answers` sent
@@ -164,18 +181,49 @@ mod tests {
     const MACHINE: &str =
         "Found in a parent folder (1 of 2):\n\n  /tmp/.codex\n\nwarning\n\nanswer\n";
 
+    const GIT_DIR: &str = "This folder belongs to a git repository whose git directory is outside it:\
+        \n\n  /tmp/.tmp8/source/.git\n\nWith it git can read the repository here.\
+        \n\ny = Yes   n / Esc = no\n";
+
     #[test]
     fn the_question_is_read_off_the_screen() {
         assert_eq!(
-            question_on_screen(MACHINE),
-            Some(("1 of 2".to_string(), "/tmp/.codex".to_string()))
+            question_on_screen(MACHINE, /*own_tree*/ None),
+            Some(("parent 1 of 2 /tmp/.codex".to_string(), b'n'))
         );
         // A redraw of one item is the same question; the next item is a new one.
         assert_eq!(
-            question_on_screen(&MACHINE.replace("(1 of 2)", "(2 of 2)")),
-            Some(("2 of 2".to_string(), "/tmp/.codex".to_string()))
+            question_on_screen(&MACHINE.replace("(1 of 2)", "(2 of 2)"), None),
+            Some(("parent 2 of 2 /tmp/.codex".to_string(), b'n'))
         );
-        assert_eq!(question_on_screen("Boa-Codex\nready"), None);
+        assert_eq!(question_on_screen("Boa-Codex\nready", None), None);
+    }
+
+    /// A checkout of the test's own lives in a pool and keeps its git directory in the source
+    /// repository, so the second question is about a folder the run made - and the answer to it
+    /// must not be taken as an answer to the parent-folder question, or vice versa.
+    #[test]
+    fn the_git_directory_question_is_a_question_of_its_own() {
+        let tree = Path::new("/tmp/.tmp8");
+        assert_eq!(
+            question_on_screen(GIT_DIR, Some(tree)),
+            Some(("git-dir /tmp/.tmp8/source/.git".to_string(), b'y'))
+        );
+        assert_eq!(
+            question_on_screen(GIT_DIR, Some(Path::new("/tmp/other"))),
+            Some(("git-dir /tmp/.tmp8/source/.git".to_string(), b'n'))
+        );
+        // Two questions on the screen at once, as they appear one after the other during startup.
+        let mut harness = ParentItems::for_tree(tree, /*rows*/ 40, /*cols*/ 120);
+        assert!(harness.observe(MACHINE.as_bytes()).is_empty());
+        std::thread::sleep(ANSWER_AFTER);
+        assert_eq!(harness.poll(), b"n".to_vec());
+        // The next question startup draws, over a screen the child cleared for it.
+        let mut cleared = b"\x1b[2J\x1b[H".to_vec();
+        cleared.extend_from_slice(GIT_DIR.as_bytes());
+        assert!(harness.observe(&cleared).is_empty());
+        std::thread::sleep(ANSWER_AFTER);
+        assert_eq!(harness.poll(), b"y".to_vec());
     }
 
     #[test]
