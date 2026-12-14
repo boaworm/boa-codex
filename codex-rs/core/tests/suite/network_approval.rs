@@ -1168,6 +1168,8 @@ async fn user_network_approval_once_session_and_denial_semantics(
         "[{requirements_table}]\nenabled = true\nallow_local_binding = true\n"
     );
     let matching_calls = ["network-first", "network-second", "network-third"];
+    // Setting up the four probes waits for the queued-execution trace events, and that wait reports
+    // an error rather than a panic - which the mock server's drop-time verification would hide.
     let (test, responses, mut prompts) = start_concurrent_network_requests(
         managed_network_unified_exec_builder(&[])?.with_managed_requirements(requirements),
         &server,
@@ -1179,7 +1181,8 @@ async fn user_network_approval_once_session_and_denial_semantics(
         ],
         &mut queued,
     )
-    .await?;
+    .await
+    .unwrap_or_else(|error| panic!("the four probes never reached the approval queue: {error:#}"));
     assert!(test.config.managed_network_requirements_enabled());
     assert!(test.config.permissions.network.is_some());
     assert!(test.session_configured.network_proxy.is_some());
