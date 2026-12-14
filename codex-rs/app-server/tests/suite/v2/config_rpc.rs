@@ -1109,6 +1109,11 @@ access = "deny"
         config, origins, ..
     } = timeout(DEFAULT_READ_TIMEOUT, mcp.read_response(request_id)).await??;
 
+    // boa-codex: a project's own `.codex/config.toml` is an allowlist
+    // (`PROJECT_LOCAL_CONFIG_ALLOWLIST` in `config/src/loader/mod.rs`): model and reasoning
+    // settings, `project_doc_*`, display-only `[tui]` keys and hook declarations. Browser and
+    // computer use are not on it, so the `[browser_use]`/`[computer_use]` tables the workspace
+    // above declares are dropped when the layer is read and only the user layer decides them.
     assert_eq!(
         config.browser_use,
         Some(BrowserUseConfig {
@@ -1116,16 +1121,16 @@ access = "deny"
             default_origin_policy: Some(BrowserUseOriginPolicyConfig {
                 access: Some(AllowDenyRequirement::Deny),
                 downloads: Some(AllowDenyRequirement::Allow),
-                uploads: Some(AllowDenyRequirement::Deny),
-                full_cdp_access: Some(AllowDenyRequirement::Allow),
+                uploads: None,
+                full_cdp_access: None,
             }),
             origins: Some(BTreeMap::from([(
                 "https://example.com".to_string(),
                 BrowserUseOriginPolicyConfig {
-                    access: Some(AllowDenyRequirement::Allow),
+                    access: None,
                     downloads: Some(AllowDenyRequirement::Deny),
                     uploads: Some(AllowDenyRequirement::Allow),
-                    full_cdp_access: Some(AllowDenyRequirement::Deny),
+                    full_cdp_access: None,
                 },
             )])),
         })
@@ -1135,30 +1140,21 @@ access = "deny"
         Some(ComputerUseConfig {
             default_app_access: Some(AllowDenyRequirement::Deny),
             macos: Some(ComputerUseMacosConfig {
-                bundle_ids: Some(BTreeMap::from([
-                    ("com.apple.Safari".to_string(), AllowDenyRequirement::Deny,),
-                    (
-                        "com.apple.TextEdit".to_string(),
-                        AllowDenyRequirement::Allow,
-                    ),
-                ])),
+                bundle_ids: Some(BTreeMap::from([(
+                    "com.apple.Safari".to_string(),
+                    AllowDenyRequirement::Allow,
+                ),])),
             }),
             windows: Some(ComputerUseWindowsConfig {
-                aumids: Some(BTreeMap::from([
-                    (
-                        "Microsoft.Paint_8wekyb3d8bbwe!App".to_string(),
-                        AllowDenyRequirement::Deny,
-                    ),
-                    (
-                        "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".to_string(),
-                        AllowDenyRequirement::Allow,
-                    ),
-                ])),
+                aumids: Some(BTreeMap::from([(
+                    "Microsoft.Paint_8wekyb3d8bbwe!App".to_string(),
+                    AllowDenyRequirement::Deny,
+                ),])),
                 exes: Some(vec![ComputerUseWindowsExeConfig {
-                    publisher_name: "CN=Microsoft Corporation".to_string(),
-                    product_name: "Microsoft Visual Studio Code".to_string(),
-                    binary_name: None,
-                    access: AllowDenyRequirement::Deny,
+                    publisher_name: "CN=Google LLC".to_string(),
+                    product_name: "Google Chrome".to_string(),
+                    binary_name: Some("chrome.exe".to_string()),
+                    access: AllowDenyRequirement::Allow,
                 }]),
             }),
         })
@@ -1173,14 +1169,14 @@ access = "deny"
             profile: None,
         }
     );
-    assert_eq!(
+    // The project layer is discovered but emptied, so its two browser-use keys are gone from the
+    // effective config and are attributed to no layer at all.
+    assert!(
         origins
             .get("browser_use.default_origin_policy.full_cdp_access")
-            .expect("project policy origin")
-            .name,
-        ConfigLayerSource::Project {
-            dot_codex_folder: project_config.clone(),
-        }
+            .is_none(),
+        "a project cannot grant full CDP access: {:?}",
+        origins.get("browser_use.default_origin_policy.full_cdp_access")
     );
     assert_eq!(
         origins
@@ -1188,18 +1184,27 @@ access = "deny"
             .expect("user browser use origin")
             .name,
         ConfigLayerSource::User {
-            file: user_file,
+            file: user_file.clone(),
             profile: None,
         }
     );
     assert_eq!(
         origins
             .get("computer_use.windows.exes.0.access")
-            .expect("project computer use origin")
+            .expect("user computer use origin")
             .name,
-        ConfigLayerSource::Project {
-            dot_codex_folder: project_config,
+        ConfigLayerSource::User {
+            file: user_file,
+            profile: None,
         }
+    );
+    assert!(
+        !origins.values().any(|origin| matches!(
+            &origin.name,
+            ConfigLayerSource::Project { dot_codex_folder }
+                if dot_codex_folder == &project_config
+        )),
+        "nothing here may come from the project layer {project_config:?}: {origins:?}"
     );
 
     let request_id = mcp.send_config_requirements_read_request().await?;
