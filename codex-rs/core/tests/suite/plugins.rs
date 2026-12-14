@@ -935,7 +935,13 @@ enabled = true
                     codex_login::AuthKeyringBackendKind::default(),
                 )?;
                 test_codex.thread_manager.auth_manager().reload().await;
-                Some(AuthMode::ApiKey)
+                // boa-codex never loads a stored API key. `ignore_stored_account_auth` drops it
+                // with the same rule that drops a stored ChatGPT credential, so writing an
+                // `auth.json` and reloading leaves the session unauthenticated
+                // (`login/src/auth/manager.rs:1645`); a provider that needs a token sets `env_key`.
+                // The curated skills checked below therefore still come from the api-curated
+                // marketplace, as they do for the unauthenticated fixtures.
+                None
             }
             TargetAuth::NoCodexAuth => {
                 test_codex.thread_manager.auth_manager().logout().await?;
