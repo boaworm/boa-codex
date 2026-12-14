@@ -6,7 +6,6 @@ use super::PendingUnauthorizedRetry;
 use super::Prompt;
 use super::ResponsesHttpExecutor;
 use super::UnauthorizedRecoveryExecution;
-use super::WS_REQUEST_HEADER_RESPONSES_LITE_CLIENT_METADATA_KEY;
 use super::X_CODEX_INSTALLATION_ID_HEADER;
 use super::X_CODEX_PARENT_THREAD_ID_HEADER;
 use super::X_CODEX_TURN_METADATA_HEADER;
@@ -470,7 +469,7 @@ async fn responses_request_includes_internal_metadata_for_provider_grant_or_firs
                 serde_json::to_value(&request)?["input"],
                 expected_wire_input
             );
-            let ws_client_metadata = client.build_ws_client_metadata(responses_lite, &responses_metadata);
+            let ws_client_metadata = client.build_ws_client_metadata(&responses_metadata);
             let ws_request = codex_api::ResponseCreateWsRequest {
                 client_metadata: Some(ws_client_metadata),
                 ..codex_api::ResponseCreateWsRequest::from(&request)
@@ -1381,7 +1380,7 @@ fn build_subagent_headers_sets_internal_memory_consolidation_label() {
 }
 
 #[test]
-fn build_ws_client_metadata_carries_the_transport_flags_and_no_identity() {
+fn build_ws_client_metadata_carries_the_role_label_and_no_identity() {
     let parent_thread_id = ThreadId::new();
     let client = test_model_client(SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
         parent_thread_id,
@@ -1406,55 +1405,46 @@ fn build_ws_client_metadata_carries_the_transport_flags_and_no_identity() {
         .expect("the turn snapshot a tool is offered");
     assert_eq!(snapshot["turn_id"], "turn-123");
     assert_eq!(snapshot["window_id"], expected_window_id.as_str());
-    for use_responses_lite in [false, true] {
-        let client_metadata = client.build_ws_client_metadata(use_responses_lite, &responses_metadata);
-        assert_eq!(
-            client_metadata
-                .get(WS_REQUEST_HEADER_RESPONSES_LITE_CLIENT_METADATA_KEY)
-                .map(String::as_str),
-            use_responses_lite.then_some("true"),
-            "only the flag that changes how the server runs the request stays"
+    let client_metadata = client.build_ws_client_metadata(&responses_metadata);
+    assert_eq!(
+        client_metadata
+            .get(X_OPENAI_SUBAGENT_HEADER)
+            .map(String::as_str),
+        Some("collab_spawn"),
+        "the request still says which kind of agent sends it"
+    );
+    assert_eq!(
+        client_metadata.len(),
+        1,
+        "nothing else belongs in the frame: {client_metadata:?}"
+    );
+    for identity_key in [
+        X_CODEX_INSTALLATION_ID_HEADER,
+        X_CODEX_WINDOW_ID_HEADER,
+        X_CODEX_TURN_METADATA_HEADER,
+        X_CODEX_PARENT_THREAD_ID_HEADER,
+        "session_id",
+        "thread_id",
+        "window_id",
+        "turn_id",
+    ] {
+        assert!(
+            !client_metadata.contains_key(identity_key),
+            "websocket frame must not carry {identity_key}"
         );
-        assert_eq!(
-            client_metadata
-                .get(X_OPENAI_SUBAGENT_HEADER)
-                .map(String::as_str),
-            Some("collab_spawn"),
-            "the request still says which kind of agent sends it"
+    }
+    let serialized = serde_json::to_string(&client_metadata).expect("ws client metadata json");
+    for identifier in [
+        thread_id.as_str(),
+        parent_thread_id.to_string().as_str(),
+        expected_window_id.as_str(),
+        "turn-123",
+        "11111111-1111-4111-8111-111111111111",
+    ] {
+        assert!(
+            !serialized.contains(identifier),
+            "websocket frame must not carry {identifier}"
         );
-        assert_eq!(
-            client_metadata.len(),
-            1 + usize::from(use_responses_lite),
-            "nothing else belongs in the frame: {client_metadata:?}"
-        );
-        for identity_key in [
-            X_CODEX_INSTALLATION_ID_HEADER,
-            X_CODEX_WINDOW_ID_HEADER,
-            X_CODEX_TURN_METADATA_HEADER,
-            X_CODEX_PARENT_THREAD_ID_HEADER,
-            "session_id",
-            "thread_id",
-            "window_id",
-            "turn_id",
-        ] {
-            assert!(
-                !client_metadata.contains_key(identity_key),
-                "websocket frame must not carry {identity_key}"
-            );
-        }
-        let serialized = serde_json::to_string(&client_metadata).expect("ws client metadata json");
-        for identifier in [
-            thread_id.as_str(),
-            parent_thread_id.to_string().as_str(),
-            expected_window_id.as_str(),
-            "turn-123",
-            "11111111-1111-4111-8111-111111111111",
-        ] {
-            assert!(
-                !serialized.contains(identifier),
-                "websocket frame must not carry {identifier}"
-            );
-        }
     }
 }
 
@@ -2275,7 +2265,7 @@ async fn built_request_and_transport_options_carry_no_codex_identity() {
             first_party.then_some(thread_id.as_str()),
             "prompt_cache_key follows the endpoint"
         );
-        let frame_metadata = client.build_ws_client_metadata(/*use_responses_lite*/ false, &metadata);
+        let frame_metadata = client.build_ws_client_metadata(&metadata);
         for identity_key in [
             "session_id",
             "thread_id",
@@ -2296,12 +2286,7 @@ async fn built_request_and_transport_options_carry_no_codex_identity() {
         );
 
         let options = ResponsesHttpExecutor::new(&client)
-            .build_responses_options(
-                &Arc::new(OnceLock::new()),
-                &metadata,
-                Compression::None,
-                /*use_responses_lite*/ false,
-            )
+            .build_responses_options(&Arc::new(OnceLock::new()), &metadata, Compression::None)
             .await;
         assert_eq!(
             options.session_id.is_some(),
@@ -2377,7 +2362,6 @@ fn the_acknowledgement_of_a_reviewed_block_reaches_only_the_first_party_endpoint
         client.set_request_markers(
             &mut markers,
             /*parent_response_id*/ None,
-            /*auth*/ None,
             &ApiHeaderMap::new(),
             &metadata,
         );
