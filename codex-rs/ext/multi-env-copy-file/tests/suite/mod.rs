@@ -487,14 +487,22 @@ async fn copy_file_uses_each_environments_permissions(use_grants: bool) -> Resul
         assert!(!denied_target.try_exists()?);
         return Ok(());
     }
-    // The copy result is the tool's own message when the copy failed, so name it: a bare
-    // `serde_json` error ("expected value at line 1 column 1") hides which of the two endpoints
-    // refused and why.
-    let copied: serde_json::Value = serde_json::from_str(&copy)
-        .with_context(|| format!("the copy call did not return JSON: {copy}"))?;
+    // The three calls are one scenario, and each result is the tool's own message: name all three,
+    // because a bare `serde_json` error ("expected value at line 1 column 1") hides which endpoint
+    // refused, and a denied endpoint that reports the same message as the permitted one says whether
+    // the sandbox was consulted at all.
+    let outcomes = format!("copy: {copy}\ndenied-read: {read_error}\ndenied-write: {write_error}");
+    let copied: serde_json::Value =
+        serde_json::from_str(&copy).with_context(|| format!("the copy call failed: {outcomes}"))?;
     assert_eq!(copied, json!({"bytes_copied": bytes.len()}));
-    assert!(read_error.contains("could not open copy source"));
-    assert!(write_error.contains("target may be truncated or partially written"));
+    assert!(
+        read_error.contains("could not open copy source"),
+        "denied read: {outcomes}"
+    );
+    assert!(
+        write_error.contains("target may be truncated or partially written"),
+        "denied write: {outcomes}"
+    );
     // Linux hides inaccessible roots; other sandbox implementations may report a denial instead.
     #[cfg(target_os = "linux")]
     if !use_grants {
