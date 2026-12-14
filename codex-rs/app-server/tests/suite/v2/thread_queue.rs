@@ -56,6 +56,7 @@ use codex_app_server_protocol::TurnStartResponse;
 use codex_app_server_protocol::TurnStatus;
 use codex_app_server_protocol::UserInput;
 use codex_protocol::openai_models::ReasoningEffort;
+use core_test_support::responses;
 use core_test_support::skip_if_remote;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
@@ -495,20 +496,17 @@ async fn idle_queue_dispatch_preserves_client_id() -> Result<()> {
         .context("queued turn did not reach the model")?;
     let body = request.body_json::<Value>()?;
     assert!(body["input"].to_string().contains("durable queued message"));
-    let metadata_header = request
-        .headers
-        .get("x-codex-turn-metadata")
-        .context("queued model request is missing its x-codex-turn-metadata header")?
-        .to_str()
-        .context("queued turn metadata header is not valid ASCII")?;
-    let metadata: Value = serde_json::from_str(metadata_header)?;
-    assert_eq!(metadata["client_type"], "ios_app");
-    assert_eq!(metadata["thread_id"].as_str(), Some(thread_id.as_str()));
+    // boa-codex: what the request was for and who sent it - the `client_type` label the submission
+    // carried, the thread id, the turn id and the `queue` trigger - all travelled in the
+    // `x-codex-turn-metadata` blob, which is deliberately off the list of metadata a model request
+    // may carry (`core/tests/suite/request_metadata.rs`). A queued request says none of it. The
+    // client id this test is about stays on the host, where the item notification above carried it.
     assert_eq!(
-        metadata["turn_id"].as_str(),
-        Some(completed.turn.id.as_str())
+        request.headers.get("x-codex-turn-metadata"),
+        None,
+        "a queued model request may not copy the turn metadata blob"
     );
-    assert_eq!(metadata["turn_trigger"].as_str(), Some("queue"));
+    responses::assert_no_codex_identity(&body)?;
     Ok(())
 }
 
@@ -933,15 +931,17 @@ async fn queue_start_without_id_starts_the_head_when_idle() -> Result<()> {
         .filter(|request| request.url.path().ends_with("/responses"))
         .collect::<Vec<_>>();
     assert_eq!(response_requests.len(), 3);
+    // boa-codex: that a request came from the queue was a label in the turn metadata blob, which
+    // also carried the session, thread, turn and window ids and the machine's installation id. No
+    // endpoint is sent that blob (`core/tests/suite/request_metadata.rs`), so a queued request is
+    // told only by what it sends: the queued message itself, which the notifications above followed.
     for request in &response_requests[1..] {
-        let metadata_header = request
-            .headers
-            .get("x-codex-turn-metadata")
-            .context("queued model request is missing its x-codex-turn-metadata header")?
-            .to_str()
-            .context("queued turn metadata header is not valid ASCII")?;
-        let metadata: Value = serde_json::from_str(metadata_header)?;
-        assert_eq!(metadata["turn_trigger"].as_str(), Some("queue"));
+        assert_eq!(
+            request.headers.get("x-codex-turn-metadata"),
+            None,
+            "a queued model request may not copy the turn metadata blob"
+        );
+        responses::assert_no_codex_identity(&request.body_json::<Value>()?)?;
     }
     Ok(())
 }
