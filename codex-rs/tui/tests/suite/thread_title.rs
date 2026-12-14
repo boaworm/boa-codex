@@ -65,11 +65,7 @@ status_line = ['thread-title']",
     let mut terminal = PtyCodex::start(
         &cwd,
         home,
-        &[
-            "-c",
-            "approval_policy='on-request'",
-            "$ping the service",
-        ],
+        &["-c", "approval_policy='on-request'", "$ping the service"],
     )?;
     terminal.wait_for_screen("Continue anyway")?;
     // Startup can drain pending input after it first draws the installation prompt.

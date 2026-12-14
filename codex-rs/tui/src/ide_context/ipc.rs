@@ -863,13 +863,17 @@ mod tests {
     ) -> std::os::unix::net::UnixStream {
         const ACCEPT_TIMEOUT: Duration = Duration::from_secs(/*secs*/ 20);
 
-        listener.set_nonblocking(true).expect("listener nonblocking");
+        listener
+            .set_nonblocking(true)
+            .expect("listener nonblocking");
         let deadline = Instant::now() + ACCEPT_TIMEOUT;
         loop {
             match listener.accept() {
                 Ok((stream, _)) => {
                     // The accepted stream inherits the listener's nonblocking flag.
-                    stream.set_nonblocking(false).expect("accepted stream blocking");
+                    stream
+                        .set_nonblocking(false)
+                        .expect("accepted stream blocking");
                     return stream;
                 }
                 Err(err)
