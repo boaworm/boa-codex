@@ -4,7 +4,6 @@ use codex_agent_identity::generate_agent_key_material;
 use codex_login::AuthCredentialsStoreMode;
 use codex_login::AuthKeyringBackendKind;
 use codex_login::auth::AgentIdentityAuthRecord;
-use codex_login::auth::login_with_chatgpt_auth_tokens;
 use codex_model_provider_info::WireApi;
 use codex_model_provider_info::create_oss_provider_with_base_url;
 use codex_protocol::account::PlanType;
@@ -17,11 +16,6 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
-use wiremock::Mock;
-use wiremock::MockServer;
-use wiremock::ResponseTemplate;
-use wiremock::matchers::method;
-use wiremock::matchers::path;
 
 use super::*;
 
@@ -87,9 +81,9 @@ fn write_chatgpt_auth_json(codex_home: &Path) {
     .expect("write auth.json");
 }
 
-async fn chatgpt_auth_manager(
-    agent_identity_authapi_base_url: String,
-) -> (PathBuf, Arc<AuthManager>, CodexAuth) {
+/// A codex home that holds an account login from before OpenAI account support was removed. The
+/// login stays on disk and is never loaded, which is what the checks below assert.
+async fn stored_chatgpt_login() -> (PathBuf, Arc<AuthManager>) {
     let codex_home = test_codex_home();
     write_chatgpt_auth_json(&codex_home);
     let auth_manager = AuthManager::shared(
@@ -102,27 +96,7 @@ async fn chatgpt_auth_manager(
         codex_login::test_support::transport_default_auth_route_config(),
     )
     .await;
-    let auth = auth_manager.auth().await.expect("auth should load");
-    let auth_manager = AuthManager::from_auth_for_testing_with_agent_identity_authapi_base_url(
-        auth.clone(),
-        agent_identity_authapi_base_url,
-    );
-    (codex_home, auth_manager, auth)
-}
-
-async fn mount_transient_agent_registration(
-    server: &MockServer,
-    status: u16,
-    registration_count: Arc<AtomicUsize>,
-) {
-    Mock::given(method("POST"))
-        .and(path("/v1/agent/register"))
-        .respond_with(move |_request: &wiremock::Request| {
-            registration_count.fetch_add(1, Ordering::SeqCst);
-            ResponseTemplate::new(status)
-        })
-        .mount(server)
-        .await;
+    (codex_home, auth_manager)
 }
 
 #[test]
@@ -271,102 +245,6 @@ fn header_auth_adds_predefined_headers() {
     let actual = auth_provider_from_auth(&auth).to_auth_headers().unwrap();
 
     assert_eq!(actual, expected);
-}
-
-#[tokio::test]
-// Every credential here is a stored OpenAI account (ChatGPT) login: this build never loads one
-// (`ignore_stored_account_auth`, cleanup 16) and deleted its token refresh (cleanup 17), so
-// neither the refresh nor the account switch can be staged. The credential source that survives
-// here is covered by `failed_refresh_retries_only_with_newer_credentials`.
-#[ignore = "boa-codex: OpenAI account authentication is not available in this build; a stored \
-            ChatGPT login is never loaded (ignore_stored_account_auth, cleanup 16) and its token \
-            refresh was removed (cleanup 17)"]
-async fn auth_manager_provider_follows_refreshes_but_not_account_switches() {
-    let codex_home = test_codex_home();
-    login_with_chatgpt_auth_tokens(
-        &codex_home,
-        "header.e30.first",
-        "test-account",
-        /*chatgpt_plan_type*/ None,
-    )
-    .expect("save initial auth");
-    let auth_manager = Arc::new(
-        AuthManager::new(
-            codex_home.clone(),
-            /*enable_codex_api_key_env*/ false,
-            AuthCredentialsStoreMode::Ephemeral,
-            /*forced_chatgpt_workspace_id*/ None,
-            /*chatgpt_base_url*/ None,
-            AuthKeyringBackendKind::default(),
-            codex_login::test_support::transport_default_auth_route_config(),
-        )
-        .await,
-    );
-    let expected_auth = auth_manager
-        .auth_cached()
-        .expect("initial auth should be cached");
-    let provider = auth_provider_from_auth_manager(Arc::clone(&auth_manager), &expected_auth);
-    let initial_headers = provider
-        .apply_auth_headers(HeaderMap::new())
-        .await
-        .expect("initial auth headers");
-
-    assert_eq!(
-        provider.to_auth_headers().unwrap().get(AUTHORIZATION),
-        Some(&HeaderValue::from_static("Bearer header.e30.first"))
-    );
-
-    login_with_chatgpt_auth_tokens(
-        &codex_home,
-        "header.e30.reloaded",
-        "test-account",
-        /*chatgpt_plan_type*/ None,
-    )
-    .expect("save reloaded auth");
-
-    // Ordinary requests retain the manager's cache until refresh or recovery runs.
-    assert_eq!(
-        provider
-            .apply_auth_headers(HeaderMap::new())
-            .await
-            .expect("cached auth headers"),
-        initial_headers
-    );
-    assert_eq!(
-        tokio::join!(
-            provider.refresh_after_unauthorized(initial_headers.clone()),
-            provider.refresh_after_unauthorized(initial_headers),
-        ),
-        (true, true)
-    );
-
-    let resolved_headers = provider
-        .apply_auth_headers(HeaderMap::new())
-        .await
-        .expect("managed auth headers should resolve");
-    assert_eq!(
-        resolved_headers.get(AUTHORIZATION),
-        Some(&HeaderValue::from_static("Bearer header.e30.reloaded"))
-    );
-
-    login_with_chatgpt_auth_tokens(
-        &codex_home,
-        "header.e30.other-account",
-        "other-account",
-        /*chatgpt_plan_type*/ None,
-    )
-    .expect("save switched-account auth");
-    assert!(!provider.refresh_after_unauthorized(resolved_headers).await);
-    auth_manager.reload().await;
-
-    assert!(matches!(
-        provider.to_auth_headers(),
-        Err(AuthError::Transient(_))
-    ));
-    assert!(matches!(
-        provider.apply_auth_headers(HeaderMap::new()).await,
-        Err(AuthError::Transient(_))
-    ));
 }
 
 #[derive(Clone, Copy)]
@@ -528,126 +406,76 @@ async fn agent_identity_auth_provider_preserves_account_routing_headers() {
     );
 }
 
+/// Removal check for the stored OpenAI account (ChatGPT) login. A leftover `auth.json` is treated
+/// as no stored auth at all (cleanup 16), so the paid path cannot start and a first-party request
+/// carries no account credential.
 #[tokio::test]
-// The agent-identity bootstrap under test starts from a ChatGPT session, which only ever comes
-// from a stored account login; see IGNORED_CHATGPT_AUTH_MESSAGE in login/src/auth/manager.rs.
-#[ignore = "boa-codex: agent-identity bootstrap from an OpenAI account session needs a stored \
-            ChatGPT login, which this build never loads (ignore_stored_account_auth, cleanup 16)"]
-async fn chatgpt_bootstrap_unavailable_uses_session_bearer_fallback() {
-    let server = MockServer::start().await;
-    let registration_count = Arc::new(AtomicUsize::new(0));
-    mount_transient_agent_registration(
-        &server,
-        /*status*/ 503,
-        Arc::clone(&registration_count),
-    )
-    .await;
-    let (_codex_home, auth_manager, auth) = chatgpt_auth_manager(server.uri()).await;
-    let provider = ModelProviderInfo::create_openai_provider(/*base_url*/ None);
-    let fallback = AgentIdentitySessionFallback::default();
-
-    let provider_auth = resolve_provider_auth_for_scope(
-        Some(auth_manager),
-        Some(&auth),
-        &provider,
-        provider_auth_scope(AgentIdentityAuthPolicy::ChatGptAuth, fallback.clone()),
-    )
-    .await
-    .expect("fallback should resolve bearer auth");
-
-    let headers = provider_auth.auth.to_auth_headers().unwrap();
-    assert_eq!(
-        headers
-            .get(http::header::AUTHORIZATION)
-            .and_then(|value| value.to_str().ok()),
-        Some("Bearer test-access-token")
+async fn chatgpt_login_is_refused_in_boa_codex() {
+    let (codex_home, credentials) = stored_chatgpt_login().await;
+    assert!(
+        codex_home.join("auth.json").is_file(),
+        "the login an older Codex stored is still on disk"
     );
-    assert_eq!(
-        headers
-            .get("ChatGPT-Account-ID")
-            .and_then(|value| value.to_str().ok()),
-        Some("account-123")
+
+    assert!(
+        credentials.auth().await.is_none(),
+        "a stored account login is never loaded"
     );
-    assert!(fallback.is_engaged());
-    assert_eq!(registration_count.load(Ordering::SeqCst), 3);
-}
+    assert!(credentials.auth_cached().is_none());
+    assert!(credentials.get_api_auth_mode().is_none());
 
-#[tokio::test]
-// Same ChatGPT session requirement as `chatgpt_bootstrap_unavailable_uses_session_bearer_fallback`.
-#[ignore = "boa-codex: agent-identity bootstrap from an OpenAI account session needs a stored \
-            ChatGPT login, which this build never loads (ignore_stored_account_auth, cleanup 16)"]
-async fn chatgpt_session_fallback_skips_later_agent_identity_bootstrap() {
-    let server = MockServer::start().await;
-    let registration_count = Arc::new(AtomicUsize::new(0));
-    mount_transient_agent_registration(
-        &server,
-        /*status*/ 503,
-        Arc::clone(&registration_count),
-    )
-    .await;
-    let (_codex_home, auth_manager, auth) = chatgpt_auth_manager(server.uri()).await;
+    // With no login there is nothing to select: the request goes out without a bearer token and
+    // without the account routing header, rather than reaching for a stored one.
     let provider = ModelProviderInfo::create_openai_provider(/*base_url*/ None);
-    let fallback = AgentIdentitySessionFallback::default();
-
-    resolve_provider_auth_for_scope(
-        Some(Arc::clone(&auth_manager)),
-        Some(&auth),
-        &provider,
-        provider_auth_scope(AgentIdentityAuthPolicy::ChatGptAuth, fallback.clone()),
-    )
-    .await
-    .expect("first fallback should resolve bearer auth");
-    resolve_provider_auth_for_scope(
-        Some(auth_manager),
-        Some(&auth),
-        &provider,
-        provider_auth_scope(AgentIdentityAuthPolicy::ChatGptAuth, fallback),
-    )
-    .await
-    .expect("second fallback should resolve bearer auth");
-
-    assert_eq!(registration_count.load(Ordering::SeqCst), 3);
-}
-
-#[tokio::test]
-// Same ChatGPT session requirement as `chatgpt_bootstrap_unavailable_uses_session_bearer_fallback`.
-#[ignore = "boa-codex: agent-identity bootstrap from an OpenAI account session needs a stored \
-            ChatGPT login, which this build never loads (ignore_stored_account_auth, cleanup 16)"]
-async fn chatgpt_sessions_share_bootstrap_failure_cooldown() {
-    let server = MockServer::start().await;
-    let registration_count = Arc::new(AtomicUsize::new(0));
-    mount_transient_agent_registration(
-        &server,
-        /*status*/ 503,
-        Arc::clone(&registration_count),
-    )
-    .await;
-    let (_codex_home, auth_manager, auth) = chatgpt_auth_manager(server.uri()).await;
-    let provider = ModelProviderInfo::create_openai_provider(/*base_url*/ None);
-    let first_fallback = AgentIdentitySessionFallback::default();
-    let second_fallback = AgentIdentitySessionFallback::default();
-
-    resolve_provider_auth_for_scope(
-        Some(Arc::clone(&auth_manager)),
-        Some(&auth),
-        &provider,
-        provider_auth_scope(AgentIdentityAuthPolicy::ChatGptAuth, first_fallback.clone()),
-    )
-    .await
-    .expect("first session fallback should resolve bearer auth");
-    resolve_provider_auth_for_scope(
-        Some(auth_manager),
-        Some(&auth),
+    let resolved = resolve_provider_auth_for_scope(
+        Some(credentials),
+        /*auth*/ None,
         &provider,
         provider_auth_scope(
             AgentIdentityAuthPolicy::ChatGptAuth,
-            second_fallback.clone(),
+            AgentIdentitySessionFallback::default(),
         ),
     )
     .await
-    .expect("second session fallback should resolve bearer auth");
+    .expect("a provider without a login still resolves auth");
+    assert!(resolved.credential.is_none());
+    assert!(resolved.runtime.is_none());
+    assert!(resolved.agent_identity_telemetry.is_none());
+    assert!(
+        resolved.auth.to_auth_headers().unwrap().is_empty(),
+        "a refused login must add no auth header"
+    );
+}
 
-    assert!(first_fallback.is_engaged());
-    assert!(second_fallback.is_engaged());
-    assert_eq!(registration_count.load(Ordering::SeqCst), 3);
+/// Removal check for the agent-identity bootstrap that used to start from an OpenAI account
+/// session. Without a loaded session there is nothing to bootstrap from, so the AuthAPI is never
+/// contacted and the caller continues without an agent identity.
+#[tokio::test]
+async fn agent_identity_bootstrap_never_starts_from_a_stored_chatgpt_login() {
+    let (_codex_home, credentials) = stored_chatgpt_login().await;
+
+    assert!(
+        credentials
+            .agent_identity_auth(AgentIdentityAuthPolicy::ChatGptAuth, SessionSource::Cli)
+            .await
+            .expect("no session means no bootstrap attempt, not a failure")
+            .is_none(),
+        "an account session cannot be bootstrapped from storage that is never loaded"
+    );
+
+    // The request path agrees: it neither gains an agent identity nor engages the bearer fallback
+    // that a session whose bootstrap failed would have needed.
+    let fallback = AgentIdentitySessionFallback::default();
+    let provider = ModelProviderInfo::create_openai_provider(/*base_url*/ None);
+    let resolved = resolve_provider_auth_for_scope(
+        Some(credentials),
+        /*auth*/ None,
+        &provider,
+        provider_auth_scope(AgentIdentityAuthPolicy::ChatGptAuth, fallback.clone()),
+    )
+    .await
+    .expect("the request proceeds without an agent identity");
+    assert!(resolved.agent_identity_telemetry.is_none());
+    assert!(!fallback.is_engaged());
+    assert!(resolved.auth.to_auth_headers().unwrap().is_empty());
 }
