@@ -17,6 +17,8 @@ use codex_app_server_protocol::ThreadGuardianReviewParams;
 use codex_app_server_protocol::ThreadInjectItemsParams;
 use codex_app_server_protocol::ThreadInjectItemsResponse;
 use codex_app_server_protocol::ThreadListResponse;
+use codex_app_server_protocol::ThreadLoadedListParams;
+use codex_app_server_protocol::ThreadLoadedListResponse;
 use codex_app_server_protocol::ThreadReadParams;
 use codex_app_server_protocol::ThreadReadResponse;
 use codex_app_server_protocol::ThreadSetNameParams;
@@ -45,62 +47,111 @@ async fn reviewer_thread_ids(
     parent_id: &str,
     expected: usize,
 ) -> Result<Vec<String>> {
-    // A reviewer is a child of the thread it reviews, and that is where it is listed: a listing that
-    // starts at the top shows only threads with something to preview
-    // (`state/src/runtime/threads.rs`), and a reviewer whose review is still running has produced
-    // nothing to preview yet. `expected` lets a reviewer that is still being registered appear.
-    let deadline = tokio::time::Instant::now() + TIMEOUT;
-    let ids = loop {
-        let mut ids = Vec::new();
-        for kind in [ThreadSourceKind::SubAgentOther, ThreadSourceKind::SubAgent] {
-            let params = serde_json::from_value(json!({
-                "parentThreadId": parent_id,
-                "sourceKinds": [kind],
-                "limit": 50,
-            }))?;
-            let listed: ThreadListResponse = app
-                .request(|request_id| ClientRequest::ThreadList { request_id, params })
-                .await?;
-            // R3-003 DIAGNOSTIC (to be reverted): every thread the listing for this kind returns.
-            for thread in &listed.data {
-                eprintln!(
-                    "R3-003-DIAG REVIEWER kind={} count={} thread={}",
-                    serde_json::to_string(&kind).unwrap_or_default(),
-                    listed.data.len(),
-                    serde_json::to_string(thread).unwrap_or_default(),
-                );
-            }
-            ids.extend(
-                listed
-                    .data
-                    .iter()
-                    .filter(|thread| thread.name.as_deref() == Some("Guardian review"))
-                    .map(|thread| thread.id.clone()),
-            );
-        }
-        ids.sort();
-        ids.dedup();
+    // Two listings are needed, because the app server keeps a reviewer in two places:
+    //
+    // - `thread/list` with the reviewer source kinds, which is where a finished review's thread is
+    //   registered. A listing that starts at the top keeps a thread with nothing to preview out
+    //   (`state/src/runtime/threads.rs`, `AND threads.preview <> ''`), so a reviewer whose review is
+    //   still running - and has produced no item yet - is not in it.
+    // - `thread/loaded/list`, which answers from what is in memory and so does show a live reviewer;
+    //   `thread/read` then says what each of those ids is, which is how the app server itself says a
+    //   live reviewer is inspected ("cannot resume a live Guardian reviewer; use thread/read").
+    //
+    // `parentThreadId` is not a way to a reviewer: that query resolves the relation through
+    // `thread_spawn_edges` (`state/src/runtime/threads.rs`), and a Guardian reviewer is attached to
+    // its parent by `parentThreadId` alone, without a spawn edge, so it is never listed there.
+    //
+    // `expected` lets a reviewer that is still being registered appear; the wait is short because a
+    // review that reaches this point is already running.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        let ids = listed_reviewer_ids(app, parent_id).await?;
         if ids.len() >= expected || tokio::time::Instant::now() >= deadline {
-            break ids;
+            return Ok(ids);
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    };
-    // R3-003 DIAGNOSTIC (to be reverted): the unfiltered listing, to see a reviewer that is
-    // registered under a source kind these two queries do not ask for.
-    let params = serde_json::from_value(json!({ "limit": 50, "useStateDbOnly": true }))?;
-    let listed: ThreadListResponse = app
-        .request(|request_id| ClientRequest::ThreadList { request_id, params })
-        .await?;
-    eprintln!(
-        "R3-003-DIAG REVIEWER unfiltered count={}",
-        listed.data.len()
-    );
-    for thread in &listed.data {
+    }
+}
+
+async fn listed_reviewer_ids(app: &mut TestAppServer, parent_id: &str) -> Result<Vec<String>> {
+    let mut ids = Vec::new();
+    for kind in [ThreadSourceKind::SubAgentOther, ThreadSourceKind::SubAgent] {
+        let params = serde_json::from_value(json!({
+            "sourceKinds": [kind],
+            "limit": 50,
+        }))?;
+        let listed: ThreadListResponse = app
+            .request(|request_id| ClientRequest::ThreadList { request_id, params })
+            .await?;
+        ids.extend(
+            listed
+                .data
+                .iter()
+                .filter(|thread| thread.name.as_deref() == Some("Guardian review"))
+                .map(|thread| thread.id.clone()),
+        );
+        // R3-003 DIAGNOSTIC (to be reverted): every thread the listing for this kind returns.
         eprintln!(
-            "R3-003-DIAG REVIEWER any thread={}",
-            serde_json::to_string(thread).unwrap_or_default(),
+            "R3-003-DIAG REVIEWER kind={} listed={}",
+            serde_json::to_string(&kind).unwrap_or_default(),
+            listed
+                .data
+                .iter()
+                .map(|thread| format!(
+                    "{} name={:?} preview={:?} parent={:?}",
+                    thread.id, thread.name, thread.preview, thread.parent_thread_id
+                ))
+                .collect::<Vec<_>>()
+                .join(" | "),
         );
     }
+
+    // A live reviewer has nothing to preview, so it is only reachable as a loaded thread.
+    let loaded: ThreadLoadedListResponse = app
+        .request(|request_id| ClientRequest::ThreadLoadedList {
+            request_id,
+            params: ThreadLoadedListParams {
+                cursor: None,
+                limit: None,
+            },
+        })
+        .await?;
+    for thread_id in &loaded.data {
+        if ids.iter().any(|known| known == thread_id) {
+            continue;
+        }
+        let read: ThreadReadResponse = app
+            .request(|request_id| ClientRequest::ThreadRead {
+                request_id,
+                params: ThreadReadParams {
+                    thread_id: thread_id.clone(),
+                    include_turns: false,
+                },
+            })
+            .await?;
+        // R3-003 DIAGNOSTIC (to be reverted): what every other loaded thread is.
+        eprintln!(
+            "R3-003-DIAG REVIEWER loaded {} thread={:?}",
+            thread_id,
+            (
+                read.thread.name.as_deref(),
+                read.thread.preview.as_str(),
+                read.thread.parent_thread_id.as_deref(),
+                read.thread.source.clone(),
+            ),
+        );
+        if read.thread.name.as_deref() == Some("Guardian review") {
+            ids.push(thread_id.clone());
+        }
+    }
+    eprintln!(
+        "R3-003-DIAG REVIEWER parent={} loaded={} reviewers={:?}",
+        parent_id,
+        loaded.data.len(),
+        ids
+    );
+    ids.sort();
+    ids.dedup();
     Ok(ids)
 }
 
