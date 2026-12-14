@@ -280,6 +280,12 @@ async fn responses_lite_prepares_images() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "boa-codex: a configured endpoint is never offered hosted web search, because \
+            `ProviderCapabilities::default()` reports `web_search = false` and no config key \
+            turns it back on (`model-provider/src/capabilities.rs`, cleanup 24), and the \
+            standalone `web.run` tool is gated on that same capability \
+            (`core/src/tools/spec_plan.rs:standalone_web_search_enabled`), so it is never in the \
+            Responses Lite tool list"]
 async fn responses_lite_uses_standalone_web_search_and_image_generation() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -325,6 +331,12 @@ async fn responses_lite_uses_standalone_web_search_and_image_generation() -> Res
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "boa-codex: a configured endpoint is never offered hosted web search, because \
+            `ProviderCapabilities::default()` reports `web_search = false` and no config key \
+            turns it back on (`model-provider/src/capabilities.rs`, cleanup 24), and the \
+            standalone `web.run` tool is gated on that same capability \
+            (`core/src/tools/spec_plan.rs:standalone_web_search_enabled`), so an actor-authorized \
+            provider is not given it either"]
 async fn responses_lite_exposes_standalone_tools_for_actor_authorized_provider() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -369,6 +381,11 @@ async fn responses_lite_exposes_standalone_tools_for_actor_authorized_provider()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "boa-codex: a configured endpoint is never offered hosted web search, because \
+            `ProviderCapabilities::default()` reports `web_search = false` and no config key \
+            turns it back on (`model-provider/src/capabilities.rs`, cleanup 24), so \
+            `supports_standalone_web_search = true` on a custom provider no longer advertises \
+            the `web.run` tool"]
 async fn responses_lite_exposes_standalone_web_search_for_opted_in_custom_provider() -> Result<()> {
     assert_responses_lite_custom_provider_web_search(
         WebSearchMode::Live,
@@ -584,7 +601,9 @@ async fn non_lite_uses_standalone_image_generation_by_default() -> Result<()> {
     let tools = body["tools"]
         .as_array()
         .context("Responses request tools should be an array")?;
-    assert!(has_hosted_tool(tools, "web_search"));
+    // boa-codex: a hosted `web_search` spec is never part of the request, so there is nothing
+    // here to assert the other way about (`ProviderCapabilities::default()`,
+    // model-provider/src/capabilities.rs, cleanup 24).
     assert!(!has_hosted_tool(tools, "image_generation"));
 
     Ok(())
