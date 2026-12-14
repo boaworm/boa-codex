@@ -1,4 +1,3 @@
-
 mod analytics;
 mod application_network;
 #[path = "attached_thread_tests.rs"]
@@ -137,4 +136,3 @@ mod turn_settings_update;
 mod turn_start;
 mod turn_steer;
 mod view_image;
-

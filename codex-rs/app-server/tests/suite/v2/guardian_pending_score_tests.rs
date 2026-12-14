@@ -50,9 +50,9 @@ async fn later_low_does_not_release_earlier_review() -> Result<()> {
                                 wait_for_luna_request(&state, index - 1)
                                     .await
                                     .expect("previous action's classifier request should arrive");
-                                wait_for_guardian_reviews(&state, index)
-                                    .await
-                                    .expect("previous action should be awaiting synchronous review");
+                                wait_for_guardian_reviews(&state, index).await.expect(
+                                    "previous action should be awaiting synchronous review",
+                                );
                             }
                             let mut events = Vec::new();
                             if index == 0 {
@@ -74,7 +74,8 @@ async fn later_low_does_not_release_earlier_review() -> Result<()> {
                     (
                         [(header::CONTENT_TYPE, "text/event-stream")],
                         axum::body::Body::from_stream(stream),
-                    ).into_response()
+                    )
+                        .into_response()
                 },
             ),
         )
