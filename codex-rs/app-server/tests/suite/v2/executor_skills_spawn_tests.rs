@@ -13,7 +13,6 @@ use codex_app_server_protocol::ListMcpServerStatusParams;
 use codex_app_server_protocol::ListMcpServerStatusResponse;
 use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::SelectedCapabilityRoot;
-use codex_app_server_protocol::ThreadListParams;
 use codex_app_server_protocol::ThreadListResponse;
 use codex_app_server_protocol::ThreadSourceKind;
 use codex_app_server_protocol::ThreadStartParams;
@@ -47,62 +46,6 @@ async fn spawned_thread_ids(app: &mut TestAppServer, parent_id: &str) -> Result<
     let listed: ThreadListResponse = app
         .request(|request_id| ClientRequest::ThreadList { request_id, params })
         .await?;
-    // R3-003 DIAGNOSTIC (to be reverted): where is the spawned agent registered, if anywhere?
-    eprintln!(
-        "R3-003-DIAG SPAWNED parent+kind count={} next_cursor={:?}",
-        listed.data.len(),
-        listed.next_cursor
-    );
-    for thread in &listed.data {
-        eprintln!(
-            "R3-003-DIAG SPAWNED parent+kind thread={}",
-            serde_json::to_string(thread)?
-        );
-    }
-    for (name, extra) in [
-        (
-            "top_level_kind",
-            json!({"sourceKinds": [ThreadSourceKind::SubAgentThreadSpawn]}),
-        ),
-        (
-            "indexed",
-            json!({"sourceKinds": [ThreadSourceKind::SubAgentThreadSpawn], "useStateDbOnly": true}),
-        ),
-        (
-            "children",
-            json!({"parentThreadId": parent_id, "useStateDbOnly": true}),
-        ),
-        (
-            "every_kind",
-            json!({"sourceKinds": [
-            ThreadSourceKind::SubAgent,
-            ThreadSourceKind::SubAgentReview,
-            ThreadSourceKind::SubAgentCompact,
-            ThreadSourceKind::SubAgentThreadSpawn,
-            ThreadSourceKind::SubAgentOther,
-            ThreadSourceKind::AppServer,
-            ThreadSourceKind::Cli
-        ], "useStateDbOnly": true}),
-        ),
-    ] {
-        let mut query = extra;
-        query["limit"] = json!(50);
-        let params: ThreadListParams = serde_json::from_value(query)?;
-        let listed: ThreadListResponse = app
-            .request(|request_id| ClientRequest::ThreadList { request_id, params })
-            .await?;
-        eprintln!(
-            "R3-003-DIAG SPAWNED {name} count={} next_cursor={:?}",
-            listed.data.len(),
-            listed.next_cursor
-        );
-        for thread in &listed.data {
-            eprintln!(
-                "R3-003-DIAG SPAWNED {name} thread={}",
-                serde_json::to_string(thread)?
-            );
-        }
-    }
     Ok(listed.data.iter().map(|thread| thread.id.clone()).collect())
 }
 

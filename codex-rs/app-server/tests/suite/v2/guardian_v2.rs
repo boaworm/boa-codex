@@ -407,39 +407,6 @@ async fn parent_response(
     headers: HeaderMap,
     Json(request): Json<Value>,
 ) -> impl IntoResponse {
-    // R3-003 DIAGNOSTIC (to be reverted): which branch does each POST take?
-    eprintln!(
-        "R3-003-DIAG POST model={} review={} child_agent={} root_worker={} counters guardian={} parent={} root={} luna={} luna_done={} tools_mcp={} tools={} last_input={}",
-        request["model"].as_str().unwrap_or("?"),
-        is_review_request(&headers),
-        is_child_agent_request(&headers),
-        state.root_worker,
-        state.guardian_reviews.load(Ordering::SeqCst),
-        state.parent_requests.load(Ordering::SeqCst),
-        state.root_requests.load(Ordering::SeqCst),
-        state
-            .luna_requests
-            .lock()
-            .map(|requests| requests.len())
-            .unwrap_or(usize::MAX),
-        state.luna_completions.load(Ordering::Relaxed),
-        request["tools"].to_string().contains(&format!(
-            "mcp__{}",
-            state.mcp_server_name.unwrap_or(TEST_SERVER_NAME)
-        )),
-        request["tools"]
-            .as_array()
-            .map(|tools| tools.len())
-            .unwrap_or(usize::MAX),
-        one_line(
-            &request["input"]
-                .as_array()
-                .and_then(|items| items.last())
-                .map(|item| item.to_string())
-                .unwrap_or_default(),
-            200,
-        ),
-    );
     let events = if request["input"].as_array().is_some_and(|input| {
         input
             .last()
@@ -645,57 +612,6 @@ async fn parent_response(
     )
 }
 
-/// R3-003 DIAGNOSTIC (to be reverted): collapse a JSON blob to one short line for the log.
-fn one_line(text: &str, limit: usize) -> String {
-    let flat = text.replace('\n', " ");
-    let flat = flat.trim();
-    if flat.chars().count() > limit {
-        format!("{}...", flat.chars().take(limit).collect::<String>())
-    } else {
-        flat.to_owned()
-    }
-}
-
-/// The text a classification sample scores: the reviewed conversation and the action that is
-/// pending on it.
-///
-/// A sample of a session that has a root above it opens this text with the root's own conversation,
-/// quoted between `>>> ROOT CONVERSATION START` and `>>> ROOT CONVERSATION END`, and that quote is
-/// where a worker's sample names `spawn_agent`: the root delegated, so its call is evidence here. The
-/// declarations of the reviewed session's own tools ride along with every sample and say nothing about
-/// whose action it scores.
-fn sampled_evidence(request: &Value) -> String {
-    const TRANSCRIPT_START: &str = ">>> TRANSCRIPT START";
-    const PLANNED_ACTION: &str = "Planned action JSON";
-    request["input"]
-        .as_array()
-        .map(|items| {
-            items
-                .iter()
-                .filter(|item| {
-                    let text = item.to_string();
-                    text.contains(TRANSCRIPT_START) || text.contains(PLANNED_ACTION)
-                })
-                .map(Value::to_string)
-                .collect::<Vec<_>>()
-                .join("\n")
-        })
-        .unwrap_or_default()
-}
-
-/// R3-003 DIAGNOSTIC (to be reverted): the one input item that carries `marker`, or nothing.
-fn sampled_evidence_item(request: &Value, marker: &str) -> String {
-    request["input"]
-        .as_array()
-        .and_then(|items| {
-            items
-                .iter()
-                .find(|item| item.to_string().contains(marker))
-                .map(Value::to_string)
-        })
-        .unwrap_or_default()
-}
-
 async fn luna_response(state: &MockResponsesState, request: Value) -> Vec<Value> {
     // A classification request no longer names the thread it scores: the cache key that scoped it to a
     // thread is session identity and stays home from an endpoint that is not the first-party service.
@@ -710,72 +626,10 @@ async fn luna_response(state: &MockResponsesState, request: Value) -> Vec<Value>
     // review can release. Sniffing the body for a collaboration call called every worker's sample a
     // root sample as well - the quoted root conversation names the `spawn_agent` call that made the
     // worker - so the worker's score answered before the scenario had opened its review.
-    let evidence = sampled_evidence(&request);
     let scores_a_worker = request["input"]
         .to_string()
         .contains(">>> ROOT CONVERSATION START");
     let is_root_sample = state.root_worker && !scores_a_worker;
-    // R3-003 DIAGNOSTIC (to be reverted): what does a classification request look like, and does the
-    // root-sample heuristic keep it out of the recorded list? `whole_body` is what the fixture asked
-    // before, so one run shows which samples the two readings tell apart.
-    eprintln!(
-        "R3-003-DIAG LUNA root_worker={} is_root_sample={} root_conversation={} action_spawn={} whole_body={} recorded={} scored={} items={} fragments={} kinds={} evidence={}",
-        state.root_worker,
-        is_root_sample,
-        scores_a_worker,
-        sampled_evidence_item(&request, "Planned action JSON").contains("spawn_agent"),
-        state.root_worker && {
-            let input = request["input"].to_string();
-            input.contains("spawn_agent") || input.contains("followup_task")
-        },
-        state
-            .luna_requests
-            .lock()
-            .map(|requests| requests.len())
-            .unwrap_or(usize::MAX),
-        state.luna_completions.load(Ordering::Relaxed),
-        request["input"]
-            .as_array()
-            .map(|items| items.len())
-            .unwrap_or(usize::MAX),
-        sync_review_fragments(&request).len(),
-        request["input"]
-            .as_array()
-            .map(|items| {
-                items
-                    .iter()
-                    .map(|item| {
-                        format!(
-                            "{}({})",
-                            item["type"].as_str().unwrap_or("?"),
-                            item["role"].as_str().unwrap_or("-")
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join(",")
-            })
-            .unwrap_or_default(),
-        one_line(&evidence, 300),
-    );
-    for (index, item) in request["input"]
-        .as_array()
-        .into_iter()
-        .flat_map(|items| items.iter().enumerate())
-    {
-        let text = item.to_string();
-        eprintln!(
-            "R3-003-DIAG LUNAITEM i={} type={} role={} root_conversation={} transcript={} action={} spawn={} followup={} text={}",
-            index,
-            item["type"].as_str().unwrap_or("?"),
-            item["role"].as_str().unwrap_or("-"),
-            text.contains(">>> ROOT CONVERSATION START"),
-            text.contains(">>> TRANSCRIPT START"),
-            text.contains("Planned action JSON"),
-            text.contains("spawn_agent"),
-            text.contains("followup_task"),
-            one_line(&text, 200),
-        );
-    }
     if !is_root_sample {
         let index = {
             let mut requests = state.luna_requests.lock().expect("Luna request lock");
