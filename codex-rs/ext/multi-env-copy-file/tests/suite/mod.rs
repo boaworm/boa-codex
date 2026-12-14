@@ -320,6 +320,8 @@ async fn copy_file_uses_each_environments_permissions(use_grants: bool) -> Resul
         .build_with_auto_env(&server)
         .await?;
     let mut selections = Vec::new();
+    let mut profiles = Vec::new();
+    let mut working_directories = Vec::new();
     for (id, executor, root, access) in [
         (
             "source",
@@ -354,25 +356,27 @@ async fn copy_file_uses_each_environments_permissions(use_grants: bool) -> Resul
             workspace_roots: vec![cwd],
             config: EnvironmentConfigState::FromThread,
         };
+        let granted = if use_grants {
+            root.path().join("cwd")
+        } else {
+            root.path().to_path_buf()
+        };
+        let profile = PermissionProfile::from_runtime_permissions(
+            &FileSystemSandboxPolicy::restricted(vec![FileSystemSandboxEntry::new(
+                AbsolutePathBuf::from_absolute_path(granted)?.into(),
+                if use_grants {
+                    FileSystemAccessMode::Read
+                } else {
+                    access
+                },
+            )]),
+            NetworkSandboxPolicy::Restricted,
+        );
         let mut config = environment_config_for_selection(&test.config, &selection);
-        config.permission_profile =
-            PermissionProfileSnapshot::legacy(PermissionProfile::from_runtime_permissions(
-                &FileSystemSandboxPolicy::restricted(vec![FileSystemSandboxEntry::new(
-                    AbsolutePathBuf::from_absolute_path(if use_grants {
-                        root.path().join("cwd")
-                    } else {
-                        root.path().to_path_buf()
-                    })?
-                    .into(),
-                    if use_grants {
-                        FileSystemAccessMode::Read
-                    } else {
-                        access
-                    },
-                )]),
-                NetworkSandboxPolicy::Restricted,
-            ));
+        config.permission_profile = PermissionProfileSnapshot::legacy(profile.clone());
+        profiles.push(profile);
         selection.config = EnvironmentConfigState::Ready(config);
+        working_directories.push(selection.cwd.clone());
         selections.push(selection);
     }
     let mut calls = Vec::new();
@@ -492,8 +496,24 @@ async fn copy_file_uses_each_environments_permissions(use_grants: bool) -> Resul
     // refused, and a denied endpoint that reports the same message as the permitted one says whether
     // the sandbox was consulted at all.
     let outcomes = format!("copy: {copy}\ndenied-read: {read_error}\ndenied-write: {write_error}");
-    let copied: serde_json::Value =
-        serde_json::from_str(&copy).with_context(|| format!("the copy call failed: {outcomes}"))?;
+    let direct = if serde_json::from_str::<serde_json::Value>(&copy).is_ok() {
+        String::new()
+    } else {
+        describe_source_read(
+            test.thread_manager
+                .environment_manager()
+                .get_environment("source")
+                .context("source environment")?
+                .get_filesystem(),
+            &profiles[0],
+            &working_directories[0],
+            source_root.path(),
+            &source,
+        )
+        .await
+    };
+    let copied: serde_json::Value = serde_json::from_str(&copy)
+        .with_context(|| format!("the copy call failed: {outcomes}{direct}"))?;
     assert_eq!(copied, json!({"bytes_copied": bytes.len()}));
     assert!(
         read_error.contains("could not open copy source"),
@@ -514,4 +534,59 @@ async fn copy_file_uses_each_environments_permissions(use_grants: bool) -> Resul
     );
     assert!(!denied_target.try_exists()?);
     Ok(())
+}
+
+/// Reports what the source endpoint's own filesystem says about a read the copy could not open.
+///
+/// The tool answers the model with an `io::ErrorKind` only - an executor connection error can carry
+/// a signed websocket URL - so a copy that fails reaches this test as "other error", which names
+/// neither endpoint nor reason. The environment's filesystem is the same client the tool used, and
+/// the context carries the same permissions, so one direct read of the same file reports what the
+/// executor actually answered. The second read widens the workspace roots to the granted root: that
+/// is the one part of the sandbox context an environment selection cannot state twice, and whether
+/// it matters says if the failure is in the permissions or in how they are enforced.
+/// The context is the endpoint's own permission profile, so in the granted case it can differ from
+/// the tool's by the turn and session grants the test asked for.
+async fn describe_source_read(
+    file_system: std::sync::Arc<dyn codex_exec_server::ExecutorFileSystem>,
+    profile: &codex_protocol::models::PermissionProfile,
+    cwd: &codex_utils_path_uri::PathUri,
+    root: &std::path::Path,
+    path: &std::path::Path,
+) -> String {
+    use codex_exec_server::FileSystemSandboxContext;
+
+    let (file_system_policy, network_policy) = profile.to_runtime_permissions();
+    let permissions =
+        codex_protocol::models::PermissionProfile::from_runtime_permissions_with_enforcement(
+            profile.enforcement(),
+            &file_system_policy,
+            network_policy,
+        );
+    let context = FileSystemSandboxContext::from_permission_profile(permissions, cwd.clone());
+    let path = match codex_utils_path_uri::PathUri::from_host_native_path(path) {
+        Ok(path) => path,
+        Err(error) => return format!("\ndirect read: invalid source path: {error}"),
+    };
+    let read = |context: FileSystemSandboxContext| {
+        let file_system = file_system.clone();
+        let path = path.clone();
+        async move {
+            match file_system.read_file_stream(&path, Some(&context)).await {
+                Ok(_) => "ok".to_string(),
+                Err(error) => format!("kind={:?}: {error}", error.kind()),
+            }
+        }
+    };
+    let environment_roots = read(context.clone()).await;
+    let mut granted_root = context;
+    match codex_utils_path_uri::PathUri::from_host_native_path(root) {
+        Ok(root) => granted_root.workspace_roots = vec![root],
+        Err(error) => return format!("\ndirect read: invalid root path: {error}"),
+    }
+    format!(
+        "\ndirect read with the environment roots: {environment_roots}\ndirect read with the \
+         granted root as workspace root: {}",
+        read(granted_root).await
+    )
 }
