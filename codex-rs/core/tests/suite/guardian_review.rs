@@ -1530,7 +1530,12 @@ async fn guardian_refreshes_missing_default_reviewer_once(
         drop(release_response);
     }
     if stalled {
-        recovery.wait_until_satisfied().await;
+        // The turn below only makes sense once the reviewer catalog refresh this mock counts
+        // has arrived. Bound the wait so a refresh that never happens fails here instead of
+        // hanging the test binary.
+        tokio::time::timeout(Duration::from_secs(60), recovery.wait_until_satisfied())
+            .await
+            .context("the Guardian reviewer catalog refresh never reached the mock server")?;
     }
     let mut events = Vec::new();
     for call_id in ["first-action", "second-action"] {
