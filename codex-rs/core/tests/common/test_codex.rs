@@ -580,6 +580,8 @@ impl TestCodexBuilder {
     }
 
     /// Loads `contents` as the system `config.toml` of the test session.
+    ///
+    /// The layer lands in a folder of its own inside the test home; see [`SYSTEM_LAYER_FOLDER`].
     pub fn with_system_config(mut self, contents: impl Into<String>) -> Self {
         self.system_config = Some(contents.into());
         self
@@ -1036,9 +1038,8 @@ impl TestCodexBuilder {
             None => LoaderOverrides::without_managed_config_for_tests(),
         };
         if let Some(system_config) = self.system_config.take() {
-            let system_config_path = home.path().join("system_config.toml");
-            std::fs::write(&system_config_path, system_config)?;
-            loader_overrides.system_config_path = Some(system_config_path);
+            loader_overrides.system_config_path =
+                Some(write_system_layer(home.path(), system_config)?);
         }
         lift_cwd_confinement(&mut loader_overrides, home.path())?;
         let mut config =
@@ -1108,10 +1109,32 @@ fn lift_cwd_confinement(loader_overrides: &mut LoaderOverrides, home: &Path) -> 
         Some(contents) => with_allow_outside_writes(&contents)?,
         None => LIFT.to_string(),
     };
-    let system_config_path = home.join("system_config.toml");
-    std::fs::write(&system_config_path, contents)?;
-    loader_overrides.system_config_path = Some(system_config_path);
+    loader_overrides.system_config_path = Some(write_system_layer(home, contents)?);
     Ok(())
+}
+
+/// Folder that holds the harness's system config layer, inside the test home.
+///
+/// A config layer's hooks folder is the folder holding its file
+/// (`codex-rs/config/src/state.rs:223`), and hook discovery gives a folder's `hooks.json` to the
+/// lowest layer that claims it (`codex-rs/hooks/src/engine/discovery.rs:177`). Writing this layer
+/// into the codex home itself would hand the home's `hooks.json` to the system layer, and a system
+/// layer is managed: its hooks need no user trust and they survive the memory-consolidation filter
+/// (`codex-rs/hooks/src/engine/mod.rs:180`), so a test's user hooks would run inside the internal
+/// memory session. A real install keeps the system layer out of the home (`/etc/codex/config.toml`
+/// on Linux), so the fixture gives it a folder of its own.
+const SYSTEM_LAYER_FOLDER: &str = "system-layer";
+
+/// Writes `contents` as the test session's system config layer and returns the layer's file.
+fn write_system_layer(home: &Path, contents: impl AsRef<[u8]>) -> Result<PathBuf> {
+    let system_config_path = home.join(SYSTEM_LAYER_FOLDER).join("config.toml");
+    std::fs::create_dir_all(
+        system_config_path
+            .parent()
+            .context("system layer file has a folder")?,
+    )?;
+    std::fs::write(&system_config_path, contents)?;
+    Ok(system_config_path)
 }
 
 /// Adds `allow_outside_writes` to the `[features]` table of a system layer a test wrote, leaving
