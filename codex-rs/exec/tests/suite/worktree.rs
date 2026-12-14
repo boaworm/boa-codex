@@ -211,10 +211,21 @@ async fn worktree_start_and_fork_use_host_pool_and_preserve_legacy_resume() -> a
             ),
             "{context}"
         );
-        assert!(
-            context.contains("managed checkout instructions"),
-            "{context}"
-        );
+        // boa-codex: an `AGENTS.md` above the cwd belongs to a folder this session was not
+        // started in, and `codex exec` never approves one, so it is not read. `--cd extra`
+        // leaves the checkout's own instructions one folder up, and they have to stay out of
+        // the prompt there; started in the checkout itself, they are the cwd's own and apply.
+        if explicit_cd {
+            assert!(
+                !context.contains("managed checkout instructions"),
+                "a parent AGENTS.md must not reach the prompt: {context}"
+            );
+        } else {
+            assert!(
+                context.contains("managed checkout instructions"),
+                "{context}"
+            );
+        }
         assert!(
             !context.contains("uncommitted source instructions"),
             "{context}"
