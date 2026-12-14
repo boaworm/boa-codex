@@ -854,6 +854,20 @@ mod tests {
         tempdir
     }
 
+    /// The UID-0 legacy sockets live in a `codex-ipc` folder that the fixture creates inside the
+    /// temp dir, and that folder - not the temp dir - is the socket directory
+    /// `validate_unix_socket_path` inspects. `create_dir` applies the process umask, which on a
+    /// `0002` host leaves it group-writable and fails the same check, so create it private.
+    #[cfg(unix)]
+    fn create_legacy_ipc_dir(legacy_socket_path: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = legacy_socket_path.parent().expect("legacy parent");
+        std::fs::create_dir(dir).expect("create legacy parent");
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .expect("private legacy IPC directory");
+    }
+
     /// One connection, or a loud failure. `accept()` blocks forever, so a fixture whose client
     /// never dials leaves its server thread parked and `server.join()` hangs the whole test
     /// binary; a bounded wait reports the broken fixture instead.
@@ -1037,8 +1051,7 @@ mod tests {
             .into_iter()
             .next()
             .expect("UID-0 legacy socket path");
-        std::fs::create_dir(legacy_socket_path.parent().expect("legacy parent"))
-            .expect("create legacy parent");
+        create_legacy_ipc_dir(&legacy_socket_path);
         let legacy_listener = UnixListener::bind(&legacy_socket_path).expect("bind legacy");
         let server = spawn_ide_context_server(legacy_listener, "legacy-root");
 
@@ -1065,8 +1078,7 @@ mod tests {
         let pre_migration_socket_path = legacy_socket_paths
             .last()
             .expect("pre-migration UID-0 legacy socket path");
-        std::fs::create_dir(pre_migration_socket_path.parent().expect("legacy parent"))
-            .expect("create legacy parent");
+        create_legacy_ipc_dir(pre_migration_socket_path);
         let legacy_listener =
             UnixListener::bind(pre_migration_socket_path).expect("bind pre-migration legacy");
         let server = spawn_ide_context_server(legacy_listener, "legacy-root-pre-migration");
