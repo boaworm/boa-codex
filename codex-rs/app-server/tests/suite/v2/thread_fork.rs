@@ -450,7 +450,11 @@ async fn assert_thread_fork_preserves_persisted_approvals_reviewer(
 ) -> Result<()> {
     let server = create_mock_responses_server_repeating_assistant("Done").await;
     let codex_home = TempDir::new()?;
-    MockResponsesConfig::new(&server.uri()).write(codex_home.path())?;
+    // boa-codex: the turn switches itself to `auto_review` and the fork has to hand that on,
+    // which a confined session refuses with `approvals_reviewer = "auto_review" is ignored`.
+    MockResponsesConfig::new(&server.uri())
+        .lift_cwd_confinement()
+        .write(codex_home.path())?;
 
     let (source_thread_id, source_turn_id, rollout_path) = {
         let mut mcp = TestAppServer::builder()

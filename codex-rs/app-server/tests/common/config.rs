@@ -73,6 +73,22 @@ impl MockResponsesConfig {
         self
     }
 
+    /// boa-codex: installs the cwd confinement at startup unless the user's own configuration
+    /// lifts it with `features.allow_outside_writes = true` (`core/src/config/mod.rs`,
+    /// `cwd_confinement_is_active`). While it is active a session force-disables
+    /// `Feature::GuardianV2`, caps the `approvals_reviewer` requirement to `User` and answers
+    /// `approvals_reviewer = "auto_review"` with a `configWarning` that says the setting is
+    /// ignored, so no model ever answers an approval prompt and Guardian scores nothing.
+    ///
+    /// A test whose subject is Guardian v2, an auto-reviewing model or the managed network proxy
+    /// therefore has to lift the confinement in its own fixture: enabling the feature after the
+    /// configuration is loaded cannot undo either half, because both decisions happen during the
+    /// load. Lifting it says so here, in one place, and keeps the reason out of the 20-odd
+    /// fixtures that need it.
+    pub fn lift_cwd_confinement(self) -> Self {
+        self.enable_feature(Feature::AllowOutsideWrites)
+    }
+
     pub fn with_features(mut self, features: &BTreeMap<Feature, bool>) -> Self {
         self.features.extend(
             features

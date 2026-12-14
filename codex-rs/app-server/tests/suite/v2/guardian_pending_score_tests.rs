@@ -93,6 +93,9 @@ async fn later_low_does_not_release_earlier_review() -> Result<()> {
             "[mcp_servers.{TEST_SERVER_NAME}]\nurl = \"{mcp_url}/mcp\"\ndefault_tools_approval_mode = \"prompt\"\nsupports_parallel_tool_calls = true\n\n[features.guardianv2]\nenabled = true\nmax_tool_call_lag = 2\n\n[features.guardianv2.review_scope]\ncomputer_use_only = false"
         ))
         .enable_feature(Feature::GuardianApproval)
+        // boa-codex: pending scores are Guardian's own work, and a confined session answers
+        // `approvals_reviewer = "auto_review" is ignored` and scores nothing.
+        .lift_cwd_confinement()
         .write(codex_home.path())?;
     let mut app_server = TestAppServer::builder()
         .with_codex_home(codex_home.path())

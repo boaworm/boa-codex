@@ -129,6 +129,9 @@ async fn resumed_thread_does_not_wait_for_guardian_websocket_warmup() -> Result<
         .with_root_config("approvals_reviewer = \"auto_review\"")
         .with_extra_config("[features.guardianv2]\nenabled = true")
         .enable_feature(Feature::GuardianApproval)
+        // boa-codex: a confined session answers `approvals_reviewer = "auto_review" is ignored`
+        // and never starts Guardian, so the fixture lifts the confinement.
+        .lift_cwd_confinement()
         .write(codex_home.path())?;
     let config = load_default_config_for_test(&codex_home).await;
     let mut model = codex_core::test_support::construct_model_info_offline(MODEL, &config);
@@ -900,7 +903,11 @@ async fn guardian_v2_routes_scoped_tool_approvals(
         .with_extra_config(&format!(
             "[mcp_servers.{server_name}]\nurl = \"{mcp_server_url}/mcp\"\ndefault_tools_approval_mode = \"{tool_approval_mode}\"\n\n[features.guardianv2]\nenabled = true{classifier_config}{guardian_scope_config}"
         ))
-        .enable_feature(Feature::GuardianApproval);
+        // boa-codex: this is the Guardian fixture, and while the cwd confinement is active the
+        // server answers `approvals_reviewer = "auto_review" is ignored`, force-disables Guardian
+        // v2 and scores nothing. Lifting it here reaches the 30 tests that call this one.
+        .enable_feature(Feature::GuardianApproval)
+        .lift_cwd_confinement();
     if lifecycle.has_user_input() || lifecycle.has_root_user_input() {
         mock_config = mock_config.enable_feature(Feature::DefaultModeRequestUserInput);
     }
@@ -2181,9 +2188,9 @@ async fn guardian_v2_trusts_invoked_user_skills_but_rejects_repository_forgery()
         ))
         .enable_feature(Feature::GuardianApproval)
         // boa-codex: the repository is the test environment's directory, outside the launch
-        // directory; lift the cwd confinement (`protocol/src/cwd_confinement.rs`) so its
-        // skills are loaded.
-        .enable_feature(Feature::AllowOutsideWrites)
+        // directory, and the reviews need a model that answers approvals; both need the cwd
+        // confinement lifted (`protocol/src/cwd_confinement.rs`).
+        .lift_cwd_confinement()
         .write(codex_home.path())?;
     let mut app_server = TestAppServer::builder()
         .with_codex_home(codex_home.path())
@@ -2381,6 +2388,8 @@ async fn first_cua_review_does_not_wait_for_initial_score(
             "[mcp_servers.{server_name}]\nurl = \"{mcp_url}/mcp\"\ndefault_tools_approval_mode = \"auto\"\n\n[features.guardianv2]\nenabled = true"
         ))
         .enable_feature(Feature::GuardianApproval)
+        // boa-codex: the review this test waits for only exists with the confinement lifted.
+        .lift_cwd_confinement()
         .write(codex_home.path())?;
     let config = load_default_config_for_test(&codex_home).await;
     let mut model_info = codex_core::test_support::construct_model_info_offline(MODEL, &config);
@@ -2468,6 +2477,8 @@ async fn synchronous_cua_call_consumes_the_initial_call_allowance() -> Result<()
         ))
         .enable_feature(Feature::GuardianApproval)
         .enable_feature(Feature::GuardianV2)
+        // boa-codex: the synchronous review and the initial CUA allowance both need the lift.
+        .lift_cwd_confinement()
         .write(codex_home.path())?;
     let config = load_default_config_for_test(&codex_home).await;
     let models = [
@@ -2559,9 +2570,9 @@ async fn user_approval_skips_async_guardian_without_changing_other_modes() -> Re
             "[mcp_servers.node_repl]\nurl = \"{mcp_url}/mcp\"\ndefault_tools_approval_mode = \"auto\"\n\n[features.guardianv2]\nenabled = true"
         ))
         .enable_feature(Feature::GuardianApproval)
-        // boa-codex: the thread asks for full access, which only exists once
-        // `allow_outside_writes` lifts the cwd confinement (`protocol/src/cwd_confinement.rs`).
-        .enable_feature(Feature::AllowOutsideWrites)
+        // boa-codex: the thread asks for full access, which only exists once the cwd confinement
+        // is lifted (`protocol/src/cwd_confinement.rs`), and the reviews need that as well.
+        .lift_cwd_confinement()
         .write(codex_home.path())?;
     let config = load_default_config_for_test(&codex_home).await;
     let mut model_info = codex_core::test_support::construct_model_info_offline(MODEL, &config);
