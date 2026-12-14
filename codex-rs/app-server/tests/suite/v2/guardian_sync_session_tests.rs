@@ -40,32 +40,51 @@ const ALLOW: &str = r#"{"outcome":"allow","rationale":"completed seed assessment
 ///
 /// A review request names neither its thread nor its turn, so a reviewer is found where it is
 /// registered rather than on the request it sends.
-async fn reviewer_thread_ids(app: &mut TestAppServer) -> Result<Vec<String>> {
-    let mut ids = Vec::new();
-    for kind in [ThreadSourceKind::SubAgentOther, ThreadSourceKind::SubAgent] {
-        let params = serde_json::from_value(json!({"sourceKinds": [kind], "limit": 50}))?;
-        let listed: ThreadListResponse = app
-            .request(|request_id| ClientRequest::ThreadList { request_id, params })
-            .await?;
-        // R3-003 DIAGNOSTIC (to be reverted): every thread the listing for this kind returns.
-        for thread in &listed.data {
-            eprintln!(
-                "R3-003-DIAG REVIEWER kind={} count={} thread={}",
-                serde_json::to_string(&kind).unwrap_or_default(),
-                listed.data.len(),
-                serde_json::to_string(thread).unwrap_or_default(),
+async fn reviewer_thread_ids(
+    app: &mut TestAppServer,
+    parent_id: &str,
+    expected: usize,
+) -> Result<Vec<String>> {
+    // A reviewer is a child of the thread it reviews, and that is where it is listed: a listing that
+    // starts at the top shows only threads with something to preview
+    // (`state/src/runtime/threads.rs`), and a reviewer whose review is still running has produced
+    // nothing to preview yet. `expected` lets a reviewer that is still being registered appear.
+    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    let ids = loop {
+        let mut ids = Vec::new();
+        for kind in [ThreadSourceKind::SubAgentOther, ThreadSourceKind::SubAgent] {
+            let params = serde_json::from_value(json!({
+                "parentThreadId": parent_id,
+                "sourceKinds": [kind],
+                "limit": 50,
+            }))?;
+            let listed: ThreadListResponse = app
+                .request(|request_id| ClientRequest::ThreadList { request_id, params })
+                .await?;
+            // R3-003 DIAGNOSTIC (to be reverted): every thread the listing for this kind returns.
+            for thread in &listed.data {
+                eprintln!(
+                    "R3-003-DIAG REVIEWER kind={} count={} thread={}",
+                    serde_json::to_string(&kind).unwrap_or_default(),
+                    listed.data.len(),
+                    serde_json::to_string(thread).unwrap_or_default(),
+                );
+            }
+            ids.extend(
+                listed
+                    .data
+                    .iter()
+                    .filter(|thread| thread.name.as_deref() == Some("Guardian review"))
+                    .map(|thread| thread.id.clone()),
             );
         }
-        ids.extend(
-            listed
-                .data
-                .iter()
-                .filter(|thread| thread.name.as_deref() == Some("Guardian review"))
-                .map(|thread| thread.id.clone()),
-        );
-    }
-    ids.sort();
-    ids.dedup();
+        ids.sort();
+        ids.dedup();
+        if ids.len() >= expected || tokio::time::Instant::now() >= deadline {
+            break ids;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    };
     // R3-003 DIAGNOSTIC (to be reverted): the unfiltered listing, to see a reviewer that is
     // registered under a source kind these two queries do not ask for.
     let params = serde_json::from_value(json!({ "limit": 50, "useStateDbOnly": true }))?;
@@ -432,7 +451,7 @@ async fn managed_reviewers_reuse_fork_and_resume_after_parent_shutdown(
     );
     // A review request names neither its own thread nor its parent, so the reviewer is taken from the
     // threads the app server registers as Guardian reviews.
-    let mut reviewers = reviewer_thread_ids(&mut app).await?;
+    let mut reviewers = reviewer_thread_ids(&mut app, &parent.id, /*expected*/ 1).await?;
     assert_eq!(
         reviewers.len(),
         1,
@@ -484,7 +503,7 @@ async fn managed_reviewers_reuse_fork_and_resume_after_parent_shutdown(
     // Reuse and the independent fork come from where the reviewers are registered, not from the
     // requests: the seed reviewer is still there for the next approval and a second reviewer thread
     // exists for the concurrent one.
-    let reviewers = reviewer_thread_ids(&mut app).await?;
+    let reviewers = reviewer_thread_ids(&mut app, &parent.id, /*expected*/ 2).await?;
     assert_eq!(
         reviewers.len(),
         2,
