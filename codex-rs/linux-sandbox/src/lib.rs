@@ -40,6 +40,11 @@ mod wslg;
 pub use bundled_bwrap::find_bundled_bwrap_for_exe;
 #[cfg(target_os = "linux")]
 pub use bwrap::expand_unreadable_globs;
+/// Names `kernel.apparmor_restrict_unprivileged_userns` when it is the likely
+/// cause of a refused user or network namespace. The managed TCP tests skip on
+/// the same refusal the launcher reports.
+#[cfg(target_os = "linux")]
+pub use tcp_namespace::apparmor_userns_denial_hint;
 
 /// Exit status returned when bundled bubblewrap fails digest verification.
 #[cfg(target_os = "linux")]
