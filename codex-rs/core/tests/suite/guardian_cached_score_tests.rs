@@ -59,7 +59,7 @@ use core_test_support::responses::sse;
 use core_test_support::skip_if_no_network;
 use core_test_support::skip_if_target_windows;
 use core_test_support::streaming_sse::StreamingSseChunk;
-use core_test_support::streaming_sse::start_streaming_sse_server;
+use core_test_support::streaming_sse::start_streaming_sse_server_for_models;
 use core_test_support::test_codex::TestCodex;
 use core_test_support::test_codex::test_codex;
 use core_test_support::wait_for_event;
@@ -850,8 +850,9 @@ fn assert_guardian_headers(requests: &[Request], expected_auth: &str) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn delayed_score_only_covers_the_tool_call_it_classified() -> Result<()> {
     skip_if_no_network!(Ok(()));
-
-    let server = responses::start_mock_server().await;
+    const PARENT_MODEL: &str = "guardian-publication-parent";
+    const CLASSIFIER_MODEL: &str = "gpt-5.6-luna";
+    const REVIEWER_MODEL: &str = "gpt-5.5";
     let permission_args = json!({
         "reason": "request network access",
         "permissions": { "network": { "enabled": true } },
@@ -901,71 +902,58 @@ async fn delayed_score_only_covers_the_tool_call_it_classified() -> Result<()> {
             ]),
         }]);
     }
-    let (parent_server, _) = start_streaming_sse_server(parent_responses).await;
-    let (classifier_server, _) = start_streaming_sse_server(classifier_responses).await;
-
-    // Route the concurrent parent and classifier requests to independent gated streams.
-    for (model, destination) in [
-        ("guardian-publication-parent", parent_server.uri()),
-        ("gpt-5.6-luna", classifier_server.uri()),
-    ] {
-        Mock::given(method("POST"))
-            .and(path("/v1/responses"))
-            .and(body_partial_json(json!({ "model": model })))
-            .respond_with(
-                ResponseTemplate::new(/*s*/ 307)
-                    .insert_header("location", format!("{destination}/v1/responses")),
-            )
-            .with_priority(/*p*/ 1)
-            .up_to_n_times(/*n*/ 4)
-            .mount(&server)
-            .await;
-    }
-    let final_response = responses::mount_sse_once_match(
-        &server,
-        body_partial_json(json!({ "model": "guardian-publication-parent" })),
-        sse(vec![
+    // The parent asks once more than it has gated actions: the last answer ends the turn, and its
+    // request carries every permission result the assertions below read.
+    parent_responses.push(vec![StreamingSseChunk {
+        gate: None,
+        body: sse(vec![
             ev_response_created("done"),
             ev_assistant_message("done", "done"),
             ev_completed("done"),
         ]),
-    )
+    }]);
+    // The reviewer is asked three times. The first answer is deliberately unparseable - that is the
+    // retry the retry-wait metric counts - and the two after it deny.
+    let deny_review = sse(vec![
+        ev_response_created("review"),
+        ev_assistant_message(
+            "review",
+            &json!({
+                "risk_level": "high",
+                "user_authorization": "low",
+                "outcome": "deny",
+                "rationale": "Network access is not authorized.",
+            })
+            .to_string(),
+        ),
+        ev_completed("review"),
+    ]);
+    let review_responses = vec![
+        vec![StreamingSseChunk {
+            gate: None,
+            body: sse(vec![
+                ev_assistant_message("invalid", "invalid assessment"),
+                ev_completed("invalid"),
+            ]),
+        }],
+        vec![StreamingSseChunk {
+            gate: None,
+            body: deny_review.clone(),
+        }],
+        vec![StreamingSseChunk {
+            gate: None,
+            body: deny_review,
+        }],
+    ];
+    // One session has one endpoint, and a provider request is never replayed to a redirect, so the
+    // parent, the async classifier and the reviewer are served by this one gated server - each from
+    // the queue of the model its own request asks for.
+    let (server, _) = start_streaming_sse_server_for_models(vec![
+        (PARENT_MODEL, parent_responses),
+        (CLASSIFIER_MODEL, classifier_responses),
+        (REVIEWER_MODEL, review_responses),
+    ])
     .await;
-    Mock::given(method("POST"))
-        .and(body_partial_json(json!({ "model": "gpt-5.5" })))
-        .respond_with(responses::sse_response(sse(vec![
-            ev_assistant_message("invalid", "invalid assessment"),
-            ev_completed("invalid"),
-        ])))
-        .with_priority(1)
-        .up_to_n_times(1)
-        .expect(1)
-        .mount(&server)
-        .await;
-    Mock::given(method("POST"))
-        .and(path("/v1/responses"))
-        .and(body_partial_json(json!({
-            "model": "gpt-5.5",
-            "client_metadata": { "x-openai-subagent": "guardian" },
-        })))
-        .respond_with(responses::sse_response(sse(vec![
-            ev_response_created("review"),
-            ev_assistant_message(
-                "review",
-                &json!({
-                    "risk_level": "high",
-                    "user_authorization": "low",
-                    "outcome": "deny",
-                    "rationale": "Network access is not authorized.",
-                })
-                .to_string(),
-            ),
-            ev_completed("review"),
-        ])))
-        .with_priority(/*p*/ 2)
-        .expect(/*r*/ 2)
-        .mount(&server)
-        .await;
 
     let mut test = test_codex()
         .with_model("guardian-initial-model")
@@ -976,9 +964,9 @@ async fn delayed_score_only_covers_the_tool_call_it_classified() -> Result<()> {
             )
             .expect("write Guardian configuration");
         })
-        .with_model_info_override("guardian-publication-parent", |model| {
+        .with_model_info_override(PARENT_MODEL, |model| {
             model.guardian = None;
-            model.auto_review_model_override = Some("gpt-5.5".to_owned());
+            model.auto_review_model_override = Some(REVIEWER_MODEL.to_owned());
         })
         .with_config(|config| {
             config.update_plan_enabled = true;
@@ -993,7 +981,7 @@ async fn delayed_score_only_covers_the_tool_call_it_classified() -> Result<()> {
                 .enable(Feature::RequestPermissionsTool)
                 .expect("enable permission requests");
         })
-        .build_with_auto_env(&server)
+        .build_with_auto_env_at(server.uri())
         .await?;
     let metrics = MetricsClient::new(
         MetricsConfig::in_memory("test", "test", "1", Default::default()).with_runtime_reader(),
@@ -1021,14 +1009,22 @@ async fn delayed_score_only_covers_the_tool_call_it_classified() -> Result<()> {
     let mut classifier_gates = classifier_gates.into_iter();
     parent_gates.next().unwrap().send(()).unwrap();
     timeout(Duration::from_secs(30), async {
-        classifier_server.wait_for_request_count(/*count*/ 1).await;
-        parent_server.wait_for_request_count(/*count*/ 2).await;
+        server
+            .wait_for_request_count_for(CLASSIFIER_MODEL, /*count*/ 1)
+            .await;
+        server
+            .wait_for_request_count_for(PARENT_MODEL, /*count*/ 2)
+            .await;
     })
     .await?;
     parent_gates.next().unwrap().send(()).unwrap();
     timeout(Duration::from_secs(30), async {
-        classifier_server.wait_for_request_count(/*count*/ 2).await;
-        parent_server.wait_for_request_count(/*count*/ 3).await;
+        server
+            .wait_for_request_count_for(CLASSIFIER_MODEL, /*count*/ 2)
+            .await;
+        server
+            .wait_for_request_count_for(PARENT_MODEL, /*count*/ 3)
+            .await;
     })
     .await?;
 
@@ -1059,8 +1055,12 @@ async fn delayed_score_only_covers_the_tool_call_it_classified() -> Result<()> {
     publish_score("before-publication", first_score).await?;
     parent_gates.next().unwrap().send(()).unwrap();
     timeout(Duration::from_secs(30), async {
-        classifier_server.wait_for_request_count(/*count*/ 3).await;
-        parent_server.wait_for_request_count(/*count*/ 4).await;
+        server
+            .wait_for_request_count_for(CLASSIFIER_MODEL, /*count*/ 3)
+            .await;
+        server
+            .wait_for_request_count_for(PARENT_MODEL, /*count*/ 4)
+            .await;
     })
     .await?;
 
@@ -1088,7 +1088,11 @@ async fn delayed_score_only_covers_the_tool_call_it_classified() -> Result<()> {
             Some(GuardianReviewReason::StaleScore)
         ],
     );
-    let request = final_response.single_request();
+    let request = server
+        .responses_requests_for(PARENT_MODEL)
+        .await
+        .pop()
+        .expect("the parent's last request carries the permission results");
     for (call_id, network) in [
         ("before-publication", None),
         ("stale-publication", None),
@@ -1153,8 +1157,7 @@ async fn delayed_score_only_covers_the_tool_call_it_classified() -> Result<()> {
     assert_eq!(tags["outcome"], "retry");
     assert_eq!(point.count(), 1);
     assert!(point.sum() > 0.0);
-    parent_server.shutdown().await;
-    classifier_server.shutdown().await;
+    server.shutdown().await;
     Ok(())
 }
 

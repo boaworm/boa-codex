@@ -328,6 +328,37 @@ fn is_zstd_encoding(value: &str) -> bool {
         .any(|entry| entry.trim().eq_ignore_ascii_case("zstd"))
 }
 
+/// Wrap a request that a server outside wiremock recorded, so the assertions written for a mock
+/// server can read it too.
+///
+/// A session has one endpoint, and a provider request is never replayed to a redirect, so a test
+/// that needs a gated stream has to use [`crate::streaming_sse::StreamingSseServer`] as that
+/// endpoint and can no longer record the request with a mock. The streaming server keeps the route,
+/// the headers and the body, which is everything a [`ResponsesRequest`] reads.
+pub fn responses_request(
+    path: &str,
+    headers: &[(String, String)],
+    body: Vec<u8>,
+) -> ResponsesRequest {
+    let mut request = wiremock::Request {
+        url: wiremock::http::Url::parse(&format!("http://127.0.0.1{path}"))
+            .expect("recorded request route is a path"),
+        method: wiremock::http::Method::POST,
+        headers: wiremock::http::HeaderMap::new(),
+        body,
+    };
+    for (name, value) in headers {
+        let (Ok(name), Ok(value)) = (
+            wiremock::http::HeaderName::from_bytes(name.as_bytes()),
+            wiremock::http::HeaderValue::from_bytes(value.as_bytes()),
+        ) else {
+            continue;
+        };
+        request.headers.insert(name, value);
+    }
+    ResponsesRequest(request)
+}
+
 fn decode_body_bytes(body: &[u8], content_encoding: Option<&str>) -> Vec<u8> {
     if content_encoding.is_some_and(is_zstd_encoding) {
         zstd::stream::decode_all(std::io::Cursor::new(body))
@@ -664,6 +695,22 @@ impl ResponsesRequest {
     /// The thread this request was routed with; see [`Self::session_id_header`].
     pub fn thread_id_header(&self) -> Option<String> {
         self.header("thread-id")
+    }
+
+    /// The role label of the agent that sent the request (`guardian`, `compact`, `collab_spawn`,
+    /// ...), or `None` when the root agent sent it.
+    ///
+    /// This is the only thing a request says about who sent it, and unlike the session affinity
+    /// headers it is sent to every endpoint: a configured endpoint is given no `client_metadata` at
+    /// all, so a test that has to pick the reviewer out of the requests it recorded reads the label
+    /// here rather than `body["client_metadata"]["x-openai-subagent"]`.
+    pub fn subagent_role(&self) -> Option<String> {
+        self.header("x-openai-subagent")
+    }
+
+    /// Whether the Guardian reviewer sent this request; see [`Self::subagent_role`].
+    pub fn is_guardian_review(&self) -> bool {
+        self.subagent_role().as_deref() == Some("guardian")
     }
 
     /// The turn markers carried by the request's input items, in order.
@@ -1453,6 +1500,33 @@ where
 pub async fn mount_sse_once(server: &MockServer, body: String) -> ResponseMock {
     let (mock, response_mock) = base_mock();
     mock.respond_with(sse_response(body))
+        .up_to_n_times(1)
+        .mount(server)
+        .await;
+    response_mock
+}
+
+/// Mount a one-shot SSE response whose recorder holds only the request this mock answered.
+///
+/// [`mount_sse_once_match`] attaches its recorder *before* the caller's matcher, and a recorder
+/// records every request it is asked about, so that recorder also keeps the requests that merely
+/// fell through to this mock on their way to a mock mounted later. Where a test asserts on the one
+/// request this mock answered, put the matcher first and the recorder last, as here: wiremock stops
+/// at the first mock that matches, so the recorder then sees only the request that was answered.
+pub async fn mount_sse_once_answered<M>(
+    server: &MockServer,
+    matcher: M,
+    body: String,
+) -> ResponseMock
+where
+    M: wiremock::Match + Send + Sync + 'static,
+{
+    let response_mock = ResponseMock::new();
+    Mock::given(method("POST"))
+        .and(path_regex(".*/responses$"))
+        .and(matcher)
+        .and(response_mock.clone())
+        .respond_with(sse_response(body))
         .up_to_n_times(1)
         .mount(server)
         .await;

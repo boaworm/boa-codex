@@ -662,6 +662,49 @@ impl TestCodexBuilder {
         self.build_with_environment(server, test_env).await
     }
 
+    /// Builds a test runtime in a temporary local environment, against a model endpoint that is not
+    /// a wiremock server. This is [`Self::build`] for an endpoint that is not a mock server - for
+    /// example a [`StreamingSseServer`] - where a test needs the host's own environment and the MCP
+    /// servers that run on it.
+    pub async fn build_at(&mut self, base_url: &str) -> anyhow::Result<TestCodex> {
+        let home = match self.home.clone() {
+            Some(home) => home,
+            None => Arc::new(TempDir::new()?),
+        };
+        let test_env = TestEnv::local().await?;
+        Box::pin(self.build_with_home_and_base_url(
+            format!("{base_url}/v1"),
+            home,
+            /*resume_from*/ None,
+            test_env,
+            /*include_local_environment*/ false,
+        ))
+        .await
+    }
+
+    /// Builds a test runtime in the execution environment selected by the test process, against a
+    /// model endpoint that is not a wiremock server - for example a [`StreamingSseServer`], whose
+    /// streams can be gated. `base_url` is that endpoint's URI without the `/v1` suffix.
+    ///
+    /// This is [`Self::build_with_auto_env`] for the cases that cannot use a redirect to reach a
+    /// second endpoint: a provider request never follows a redirect, so a test that needs gated
+    /// streams has to point the session at the server that holds them.
+    pub async fn build_with_auto_env_at(&mut self, base_url: &str) -> anyhow::Result<TestCodex> {
+        let home = match self.home.clone() {
+            Some(home) => home,
+            None => Arc::new(TempDir::new()?),
+        };
+        let test_env = test_env().await?;
+        Box::pin(self.build_with_home_and_base_url(
+            format!("{base_url}/v1"),
+            home,
+            /*resume_from*/ None,
+            test_env,
+            /*include_local_environment*/ false,
+        ))
+        .await
+    }
+
     /// Builds a test runtime using an explicitly selected execution environment.
     pub async fn build_with_environment(
         &mut self,

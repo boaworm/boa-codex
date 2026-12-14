@@ -8,6 +8,7 @@ use std::sync::atomic::Ordering;
 use codex_config::LoaderOverrides;
 use codex_config::loader::load_guardian_policy_snapshot;
 use codex_config::test_support::loader_overrides_with_system_requirements;
+use codex_core::CodexThread;
 use codex_core::ConfigRefreshOutcome;
 use codex_core::TurnInputRequest;
 use codex_core::config::Config;
@@ -32,6 +33,7 @@ use codex_protocol::models::PermissionProfile;
 use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ModelsResponse;
 use codex_protocol::protocol::AskForApproval;
+use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::InterAgentCommunication;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::ThreadSettingsOverrides;
@@ -279,6 +281,43 @@ async fn interrupt_during_wake_context_construction_does_not_start_turn() -> any
     Ok(())
 }
 
+/// Submits empty thread settings and waits for that submission's acknowledgement, whichever way it
+/// went.
+///
+/// The submission is an ordering device, not the subject: like the no-op barrier in
+/// `core/src/agent/control_tests.rs`, its receipt proves the FIFO submission loop has already
+/// processed the blocked wake attempt queued above it. No real client sends it - the app server skips
+/// the op when the override changes nothing (`app-server/src/request_processors/turn_processor.rs:991`)
+/// and so does Core's own turn-input path (`core/src/session/turn_input.rs:122`) - and under this
+/// policy it is *refused*: the refresh publishes restrictions even when they rule out the current model
+/// (`core/src/session/config_refresh.rs:62`), so the settings an empty update would leave fail the
+/// same validation that fails the turn two assertions earlier. Either acknowledgement shows the queue
+/// drained, so the barrier takes what it gets; NOTES.md records the product question around refusing an
+/// update that changes nothing.
+async fn thread_settings_barrier(codex: &CodexThread) -> anyhow::Result<()> {
+    let submission_id = codex
+        .submit(Op::ThreadSettings {
+            thread_settings: ThreadSettingsOverrides::default(),
+            reply: None,
+        })
+        .await?;
+    loop {
+        let event = tokio::time::timeout(
+            std::time::Duration::from_secs(/*secs*/ 10),
+            codex.next_event(),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("timeout waiting for the thread settings acknowledgement"))?
+        .map_err(|error| anyhow::anyhow!("event stream ended: {error}"))?;
+        if event.id == submission_id {
+            return match event.msg {
+                EventMsg::ThreadSettingsApplied(_) | EventMsg::Error(_) => Ok(()),
+                other => panic!("unexpected thread settings acknowledgement: {other:?}"),
+            };
+        }
+    }
+}
+
 #[tokio::test]
 async fn guardian_policy_refresh_blocks_turns_and_resumes_queued_work() -> anyhow::Result<()> {
     let server = responses::start_mock_server().await;
@@ -334,8 +373,9 @@ async fn guardian_policy_refresh_blocks_turns_and_resumes_queued_work() -> anyho
             start_options: Default::default(),
         })
         .await?;
-    // This acknowledgement is processed after the blocked wake attempt.
-    submit_thread_settings(codex, ThreadSettingsOverrides::default()).await?;
+    // This acknowledgement is processed after the blocked wake attempt. The update itself is refused
+    // by the policy that blocks the turn, so the barrier reads the acknowledgement, not the outcome.
+    thread_settings_barrier(codex).await?;
     assert!(!codex.has_active_turn().await);
     assert!(requests.requests().is_empty());
 

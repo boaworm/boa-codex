@@ -248,9 +248,7 @@ async fn guardian_session_inherits_parent_http_fallback(
     let guardian_request = responses
         .requests()
         .into_iter()
-        .find(|request| {
-            request.body_json()["client_metadata"]["x-openai-subagent"].as_str() == Some("guardian")
-        })
+        .find(|request| request.is_guardian_review())
         .expect("Guardian reviewer inference request");
     assert!(
         guardian_request
@@ -284,7 +282,7 @@ async fn guardian_session_inherits_parent_http_fallback(
     assert!(!body["input"].to_string().contains(parent_response_id));
     for request in responses.requests() {
         let body = request.body_json();
-        if body["client_metadata"]["x-openai-subagent"] != "guardian" {
+        if !request.is_guardian_review() {
             assert_eq!(request.header("x-codex-guardian"), None);
             assert_eq!(
                 (
@@ -439,7 +437,7 @@ async fn guardian_custom_gateway_selects_reviewer_by_catalog_origin(
     let requests = responses.requests();
     let reviewer = requests
         .iter()
-        .find(|request| request.body_json()["client_metadata"]["x-openai-subagent"] == "guardian")
+        .find(|request| request.is_guardian_review())
         .expect("Guardian must review the action");
     assert_eq!(reviewer.body_json()["model"], expected_model);
     test.codex.shutdown_and_wait().await?;

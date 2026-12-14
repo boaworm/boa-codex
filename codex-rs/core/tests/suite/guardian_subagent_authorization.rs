@@ -406,7 +406,18 @@ async fn run_guardian_subagent_review(
         })
         .with_config(move |config| {
             if block_post_hook {
-                config.model_provider.name = "Local compaction test provider".to_owned();
+                // Local compaction, without renaming the provider. A provider that is not the
+                // built-in one is a configured endpoint, and a configured endpoint is sent neither
+                // `client_metadata` nor the `thread-id` header that `is_root_request` and
+                // `is_worker_request` classify these requests by. `remote_compaction` is `V2` only
+                // for the built-in provider, so pinning it off keeps compaction local either way.
+                config.model_provider.capabilities =
+                    Some(codex_model_provider_info::ModelProviderCapabilities {
+                        remote_compaction: Some(
+                            codex_model_provider_info::RemoteCompactionSupport::Unsupported,
+                        ),
+                        ..Default::default()
+                    });
                 config
                     .features
                     .disable(Feature::TokenBudget)

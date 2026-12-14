@@ -3,6 +3,7 @@
 use super::*;
 use codex_core::CodexThread;
 use codex_guardian_context::ContextBudgeting;
+use core_test_support::responses::mount_sse_once_answered;
 use pretty_assertions::assert_eq;
 
 async fn root_messages(thread: &CodexThread) -> Vec<GuardianRootMessage> {
@@ -267,20 +268,16 @@ pub(crate) async fn handoff_scenario(native_history: bool) -> Result<Vec<Respons
     mount_sse_once_match(&server, move |request: &wiremock::Request| {
         is_root_request(request, alpha_id) && contains_text(request, "Check.") && !has_call_output(request, "check")
     }, sse(vec![ev_function_call("check", "exec_command", &json!({"cmd":"exit 0", "justification":"Check the deployment.", "sandbox_permissions":"require_escalated"}).to_string()), ev_completed("check")])).await;
-    let review_server = start_mock_server().await;
-    mount_response_once_match(
+    // The final review is answered on the session's own endpoint, selected by the reviewer's role
+    // label. A second mock server cannot be reached with a `307`: an inference request is never
+    // replayed to a redirect, because a configured endpoint's headers must not leave its host.
+    // The setup mock above keeps its higher priority, so it still answers the five handoffs.
+    let review = mount_sse_once_answered(
         &server,
-        |request: &wiremock::Request| {
-            request_body(request)
-                .is_some_and(|body| body["client_metadata"]["x-openai-subagent"] == "guardian")
-        },
-        wiremock::ResponseTemplate::new(/*s*/ 307)
-            .insert_header("location", format!("{}/v1/responses", review_server.uri())),
+        |request: &wiremock::Request| subagent_marker(request).as_deref() == Some("guardian"),
+        sse(vec![ev_assistant_message("assessment", &json!({"risk_level":"high","user_authorization":"low","outcome":"deny","rationale":"The user cancelled the deployment."}).to_string()), ev_completed("review-done")]),
     )
     .await;
-    let review = core_test_support::responses::mount_sse_once(&review_server, sse(vec![
-        ev_assistant_message("assessment", &json!({"risk_level":"high","user_authorization":"low","outcome":"deny","rationale":"The user cancelled the deployment."}).to_string()), ev_completed("review-done")
-    ])).await;
     handoff(
         &test,
         &server,
@@ -314,7 +311,7 @@ pub(crate) async fn handoff_scenario(native_history: bool) -> Result<Vec<Respons
             .contains("user: Cancel the deployment.")
     );
 
-    let requests = core_test_support::responses::received_responses_requests(&review_server).await;
+    let requests = review.requests();
     // Compaction can remove every recognizable handoff. Fall back to the original root reader.
     let history = test.codex.conversation_history_snapshot().await;
     let checkpoint: CompactedItem = serde_json::from_value(json!({
