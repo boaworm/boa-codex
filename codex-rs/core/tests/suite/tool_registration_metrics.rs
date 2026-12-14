@@ -136,17 +136,17 @@ async fn sampling_records_tool_registrations_once_across_stream_retry() -> Resul
         None
     );
     let tools = body["tools"].as_array().expect("request tools");
-    assert!(tools.iter().any(|tool| tool["type"] == "web_search"));
     assert!(
         tools
             .iter()
             .any(|tool| tool["name"] == "request_user_input")
     );
-    // The direct-mode request exposes every direct registration, plus the one
-    // model-only registration and hosted web search. Namespace children count separately.
+    // The direct-mode request exposes every direct registration, plus the one model-only
+    // registration. Namespace children count separately. boa-codex never adds the hosted
+    // `web_search` tool to a request: `ProviderCapabilities::default()` reports
+    // `web_search = false` for every provider (model-provider/src/capabilities.rs, cleanup 24).
     let direct_count = tools
         .iter()
-        .filter(|tool| tool["type"] != "web_search")
         .map(|tool| {
             tool.get("tools")
                 .and_then(Value::as_array)

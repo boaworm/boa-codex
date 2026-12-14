@@ -332,8 +332,9 @@ async fn code_mode_only_restricts_prompt_tools() -> Result<()> {
         vec![
             "exec".to_string(),
             "wait".to_string(),
-            "request_user_input".to_string(),
-            "web_search".to_string()
+            // boa-codex: no hosted `web_search` tool for a configured endpoint
+            // (`ProviderCapabilities::default()`, model-provider/src/capabilities.rs, cleanup 24).
+            "request_user_input".to_string()
         ]
     );
 
