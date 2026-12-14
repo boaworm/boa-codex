@@ -1506,6 +1506,33 @@ pub async fn mount_sse_once(server: &MockServer, body: String) -> ResponseMock {
     response_mock
 }
 
+/// Mount a one-shot SSE response whose recorder holds only the request this mock answered.
+///
+/// [`mount_sse_once_match`] attaches its recorder *before* the caller's matcher, and a recorder
+/// records every request it is asked about, so that recorder also keeps the requests that merely
+/// fell through to this mock on their way to a mock mounted later. Where a test asserts on the one
+/// request this mock answered, put the matcher first and the recorder last, as here: wiremock stops
+/// at the first mock that matches, so the recorder then sees only the request that was answered.
+pub async fn mount_sse_once_answered<M>(
+    server: &MockServer,
+    matcher: M,
+    body: String,
+) -> ResponseMock
+where
+    M: wiremock::Match + Send + Sync + 'static,
+{
+    let response_mock = ResponseMock::new();
+    Mock::given(method("POST"))
+        .and(path_regex(".*/responses$"))
+        .and(matcher)
+        .and(response_mock.clone())
+        .respond_with(sse_response(body))
+        .up_to_n_times(1)
+        .mount(server)
+        .await;
+    response_mock
+}
+
 pub async fn mount_models_once(server: &MockServer, body: ModelsResponse) -> ModelsMock {
     let (mock, models_mock) = models_mock();
     mock.respond_with(
