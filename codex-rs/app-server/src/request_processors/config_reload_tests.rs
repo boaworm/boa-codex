@@ -81,7 +81,11 @@ async fn user_reload_refreshes_independent_requirements_without_server_changes()
     )?;
     std::fs::write(
         home.path().join(codex_config::CONFIG_TOML_FILE),
-        "approvals_reviewer = 'user'\n[features]\nenable_mcp_apps = true\n",
+        // boa-codex: while the cwd confinement is active Codex pins `approvals_reviewer` to
+        // `User`, so a restored `auto_review` thread setting could never come back. This test
+        // exercises the reviewer, so it lifts the confinement the way a user would
+        // (`core/src/config/mod.rs`).
+        "approvals_reviewer = 'user'\n[features]\nenable_mcp_apps = true\nallow_outside_writes = true\n",
     )?;
     let mut overrides = codex_config::LoaderOverrides::without_managed_config_for_tests();
     overrides.ignore_managed_requirements = false;
@@ -189,7 +193,7 @@ async fn user_reload_refreshes_independent_requirements_without_server_changes()
     )?;
     std::fs::write(
         home.path().join(codex_config::CONFIG_TOML_FILE),
-        "model_provider = 'missing-provider'",
+        "model_provider = 'missing-provider'\n[features]\nallow_outside_writes = true\n",
     )?;
     reload_user_config(&manager, &threads).await;
     assert_eq!(
@@ -211,7 +215,7 @@ async fn user_reload_refreshes_independent_requirements_without_server_changes()
     std::fs::write(&requirements_path, "")?;
     std::fs::write(
         home.path().join(codex_config::CONFIG_TOML_FILE),
-        "[auto_review]\npolicy = 'new user fallback'",
+        "[features]\nallow_outside_writes = true\n[auto_review]\npolicy = 'new user fallback'",
     )?;
     reload_user_config(&manager, &threads).await;
     let config = thread.config().await;

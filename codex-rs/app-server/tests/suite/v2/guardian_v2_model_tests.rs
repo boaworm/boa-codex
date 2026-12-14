@@ -71,6 +71,9 @@ async fn computer_use_scoring_follows_model_review_requirement(
             "[mcp_servers.{server_name}]\nurl = \"{mcp_url}/mcp\"\ndefault_tools_approval_mode = \"auto\"\n\n[features.guardianv2]\nenabled = true"
         ))
         .enable_feature(Feature::GuardianApproval)
+        // boa-codex: which model may be reviewed is decided by Guardian, and a confined session
+        // never starts it.
+        .lift_cwd_confinement()
         .write(codex_home.path())?;
     let config = load_default_config_for_test(&codex_home).await;
     let ordinary_model = codex_core::test_support::construct_model_info_offline(MODEL, &config);

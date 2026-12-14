@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use app_test_support::TestAppServer;
+use app_test_support::declare_marketplace_roots;
 use app_test_support::to_response;
 use codex_app_server_protocol::JSONRPCResponse;
 use codex_app_server_protocol::PluginAuthPolicy;
@@ -48,6 +49,7 @@ async fn plugin_list_skips_invalid_marketplace_file_and_reports_error() -> Resul
     let marketplace_path =
         AbsolutePathBuf::try_from(repo_root.path().join(".agents/plugins/marketplace.json"))?;
     std::fs::write(marketplace_path.as_path(), "{not json")?;
+    declare_marketplace_roots(codex_home.path(), &[repo_root.path()])?;
 
     let home = codex_home.path().to_string_lossy().into_owned();
     let mut mcp = TestAppServer::builder()
@@ -324,6 +326,10 @@ async fn plugin_list_keeps_valid_marketplaces_when_another_marketplace_fails_to_
         r#"{"name":"valid-plugin","keywords":["api-key","developer tools"]}"#,
     )?;
     std::fs::write(invalid_marketplace_path.as_path(), "{not json")?;
+    declare_marketplace_roots(
+        codex_home.path(),
+        &[valid_repo_root.path(), invalid_repo_root.path()],
+    )?;
 
     let home = codex_home.path().to_string_lossy().into_owned();
     let mut mcp = TestAppServer::builder()
@@ -420,6 +426,7 @@ async fn plugin_list_uses_alternate_discoverable_manifest_and_keeps_undiscoverab
     let marketplace_path =
         AbsolutePathBuf::try_from(repo_root.path().join(ALTERNATE_MARKETPLACE_RELATIVE_PATH))?;
     let valid_plugin_path = AbsolutePathBuf::try_from(valid_plugin_root.clone())?;
+    declare_marketplace_roots(codex_home.path(), &[repo_root.path()])?;
 
     std::fs::write(
         marketplace_path.as_path(),
@@ -684,6 +691,7 @@ enabled = true
         "sample-plugin",
         "1.0.0",
     )?;
+    declare_marketplace_roots(codex_home.path(), &[marketplace_root.path()])?;
 
     let mut mcp = TestAppServer::builder()
         .with_codex_home(codex_home.path())
@@ -785,9 +793,12 @@ async fn plugin_list_refreshes_plugins_from_each_cwd(
          [plugins.\"sample@second\"]\nenabled = true\n",
     )?;
     let workspace = TempDir::new()?;
+    // boa-codex: a repository is not a marketplace root, so both manifests are declared as the
+    // user's own roots below (`declare_marketplace_roots`). Configured roots are walked in path
+    // order (`installed_marketplaces.rs`), which is why the winning repository sorts first here.
     let repos = [
-        workspace.path().join("z_repo"),
         workspace.path().join("a_repo"),
+        workspace.path().join("z_repo"),
     ];
     let names = if scenario == MarketplaceRefreshScenario::Distinct {
         ["first", "second"]
@@ -823,6 +834,7 @@ async fn plugin_list_refreshes_plugins_from_each_cwd(
         set_project_trust_level(codex_home.path(), repo, TrustLevel::Trusted)?;
         write_installed_plugin_with_version(&codex_home, name, "sample", "1.0.0")?;
     }
+    declare_marketplace_roots(codex_home.path(), &[repos[0].as_path(), repos[1].as_path()])?;
     let mut server = TestAppServer::builder()
         .with_codex_home(codex_home.path())
         .build_initialized_with_timeout(DEFAULT_TIMEOUT)
@@ -853,11 +865,21 @@ async fn plugin_list_refreshes_plugins_from_each_cwd(
         let manifest = codex_home.path().join(format!(
             "plugins/cache/{name}/sample/{version}/.codex-plugin/plugin.json"
         ));
-        if !force_refetch {
+        if force_refetch {
             wait_for_path_exists(&manifest).await?;
+            let value: serde_json::Value = serde_json::from_slice(&std::fs::read(&manifest)?)?;
+            assert_eq!(value["version"], *version);
+        } else {
+            // boa-codex: `plugin/list` starts no background refresh, because that refresh ran
+            // `git clone` / `npm pack` for whatever a configuration file named
+            // (`app-server/src/request_processors/plugins.rs`). Listing alone therefore leaves
+            // the plugin cache as it was.
+            assert!(
+                !manifest.exists(),
+                "plugin/list without forceRefetch must not install {}",
+                manifest.display()
+            );
         }
-        let value: serde_json::Value = serde_json::from_slice(&std::fs::read(manifest)?)?;
-        assert_eq!(value["version"], *version);
     }
     let id = server
         .send_plugin_installed_request(PluginInstalledParams {
@@ -911,6 +933,7 @@ async fn plugin_catalogs_skip_invalid_project_config_and_report_cwd_error() -> R
         r#"{"name":"valid-marketplace","plugins":[{"name":"sample","source":{"source":"local","path":"./sample"}}]}"#,
     )?;
     write_installed_plugin(&codex_home, "valid-marketplace", "sample")?;
+    declare_marketplace_roots(codex_home.path(), &[valid_repo.as_path()])?;
 
     let home = codex_home.path().to_string_lossy().into_owned();
     let mut server = TestAppServer::builder()
@@ -1044,6 +1067,7 @@ enabled = false
 "#,
         ),
     )?;
+    declare_marketplace_roots(codex_home.path(), &[repo_root.path()])?;
 
     let mut mcp = TestAppServer::builder()
         .with_codex_home(codex_home.path())
@@ -1214,6 +1238,10 @@ enabled = false
             .path()
             .join(".agents/plugins/marketplace.json"),
     )?;
+    declare_marketplace_roots(
+        codex_home.path(),
+        &[workspace_enabled.path(), workspace_default.path()],
+    )?;
     let home = codex_home.path().to_string_lossy().into_owned();
     let mut mcp = TestAppServer::builder()
         .with_codex_home(codex_home.path())
@@ -1317,6 +1345,7 @@ async fn plugin_list_returns_plugin_interface_with_absolute_asset_paths() -> Res
   }
 }"##,
     )?;
+    declare_marketplace_roots(codex_home.path(), &[repo_root.path()])?;
 
     let mut mcp = TestAppServer::builder()
         .with_codex_home(codex_home.path())
@@ -1429,6 +1458,7 @@ async fn plugin_list_accepts_legacy_string_default_prompt() -> Result<()> {
   }
 }"##,
     )?;
+    declare_marketplace_roots(codex_home.path(), &[repo_root.path()])?;
 
     let mut mcp = TestAppServer::builder()
         .with_codex_home(codex_home.path())
@@ -1537,6 +1567,7 @@ enabled = true
         set_project_trust_level(codex_home.path(), later_repo.path(), TrustLevel::Trusted)?;
         cwds.push(AbsolutePathBuf::try_from(later_repo.path())?);
     }
+    declare_marketplace_roots(codex_home.path(), &[repo_root.path()])?;
 
     let mut mcp = TestAppServer::builder()
         .with_codex_home(codex_home.path())
@@ -1562,8 +1593,12 @@ enabled = true
         .expect("expected toolkit entry");
 
     assert_eq!(plugin.id, "toolkit@debug");
-    assert_eq!(plugin.installed, true);
-    assert_eq!(plugin.enabled, true);
+    // boa-codex: only the user layer may enable a plugin. `[plugins."toolkit@debug"]` in the
+    // later repository's `.codex/config.toml` is not one of the keys a project may set, so that
+    // layer is dropped and the plugin stays uninstalled
+    // (`config/src/loader/mod.rs`, `sanitize_project_config`).
+    assert_eq!(plugin.installed, !configured_in_later_cwd);
+    assert_eq!(plugin.enabled, !configured_in_later_cwd);
     assert_eq!(
         plugin.source,
         PluginSource::Git {
@@ -1576,13 +1611,19 @@ enabled = true
     let interface = plugin
         .interface
         .as_ref()
-        .expect("expected cached plugin interface");
+        .expect("expected a plugin interface");
+    assert_eq!(interface.category.as_deref(), Some("Developer Tools"));
+    if configured_in_later_cwd {
+        // Nothing is installed for a plugin no user layer enables, so no cached revision joins
+        // the listing and the marketplace manifest's own fields are all the interface holds.
+        assert_eq!(interface.display_name, None);
+        return Ok(());
+    }
     assert_eq!(interface.display_name.as_deref(), Some("Toolkit"));
     assert_eq!(
         interface.short_description.as_deref(),
         Some("Search cached data")
     );
-    assert_eq!(interface.category.as_deref(), Some("Developer Tools"));
     assert_eq!(interface.brand_color.as_deref(), Some("#3B82F6"));
     let canonical_cached_plugin_root = std::fs::canonicalize(&cached_plugin_root)?;
     assert_eq!(

@@ -68,6 +68,9 @@ pub(super) fn sync_config(responses_url: &str) -> MockResponsesConfig {
         .with_extra_config("[features.guardianv2]\nenabled = false")
         .enable_feature(Feature::GuardianApproval)
         .disable_feature(Feature::EnableRequestCompression)
+        // boa-codex: every test here is a synchronous Guardian review, and a confined session
+        // answers `approvals_reviewer = "auto_review" is ignored` and reviews nothing.
+        .lift_cwd_confinement()
 }
 
 fn tool_response(server: &str, tool: &str, calls: &[&str]) -> String {

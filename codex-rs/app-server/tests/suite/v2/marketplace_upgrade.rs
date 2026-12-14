@@ -292,7 +292,12 @@ enabled = true
         "staging",
     )?;
     publish_stable(repo.path())?;
-    list_local_plugins(&mut server, /*force_refetch*/ false).await?;
+    // boa-codex: `plugin/list` starts no background task, because the refresh it used to schedule
+    // ran `git clone` / `npm pack` for every remote source a configuration file named
+    // (`app-server/src/request_processors/plugins.rs`). Only a client-requested refresh reaches
+    // the plugin repository, so the test asks for one; a forced refresh finishes before the
+    // response, so the newer release is already installed below.
+    list_local_plugins(&mut server, /*force_refetch*/ true).await?;
     // The worker processes docs before release-guide. Seeing the new release means it checked both.
     let skill = "skills/deploy/SKILL.md";
     let updated = wait_for_path_exists(

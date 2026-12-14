@@ -184,7 +184,13 @@ async fn dotted_managed_provider_id_hides_exact_origins() -> Result<()> {
     )?;
     std::fs::write(
         home.path().join("config.toml"),
-        "[model_providers.\"corp.gateway\"]\nname = 'Local gateway'\nbase_url = 'https://local.example.test'\n[model_providers.corp]\nname = 'Other provider'\n",
+        // boa-codex: a provider block alone is not enough for the server to start — only an id
+        // that `local_endpoints` names may become the session's provider
+        // (`model-provider-info/src/lib.rs`, `register_providers`), and without one the spawned
+        // server exits with "no model provider is configured".
+        "local_endpoints = [\"corp.gateway\"]\n\
+         [model_providers.\"corp.gateway\"]\nname = 'Local gateway'\nbase_url = 'https://local.example.test'\n\
+         [model_providers.corp]\nname = 'Other provider'\n",
     )?;
     let mut server = TestAppServer::builder()
         .with_codex_home(home.path())

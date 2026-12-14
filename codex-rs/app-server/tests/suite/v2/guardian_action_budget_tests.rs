@@ -126,6 +126,9 @@ with urllib.request.urlopen(request, timeout=30) as response:
             "[mcp_servers.{TEST_SERVER_NAME}]\nurl = \"{mcp_url}/mcp\"\ndefault_tools_approval_mode = \"prompt\"\n\n[features.guardianv2]\nenabled = true\nmax_action_tokens = 128\n\n[features.guardianv2.review_scope]\ncomputer_use_only = false"
         ))
         .enable_feature(Feature::GuardianApproval)
+        // boa-codex: the action budget only counts Guardian's own scores and reviews, and a
+        // confined session answers `approvals_reviewer = "auto_review" is ignored` and does neither.
+        .lift_cwd_confinement()
         .write(codex_home.path())?;
     // The permission hooks run on the host and call back to its loopback server.
     // Their working directory must exist on that host even in remote-executor CI.

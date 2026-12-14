@@ -113,7 +113,12 @@ async fn custom_provider_edits_preserve_other_fields_and_respect_policy() -> Res
         "model_provider = 'corp.gateway'\n[model_providers.\"corp.gateway\"]\nname = 'Managed gateway'\nbase_url = 'https://managed.example.test'\n",
     )?;
     let config_path = home.path().join("config.toml");
+    // boa-codex: `local_endpoints` names the providers the session may fall back to
+    // (`model-provider-info/src/lib.rs`, `register_providers`); with only the
+    // `[model_providers.<id>]` blocks the spawned server exits with "no model provider is
+    // configured". It is part of `expected`, so the file comparisons below keep seeing it.
     let mut expected = json!({
+        "local_endpoints": ["basic", "external"],
         "model_providers": {
             "basic": {"name":"Basic", "base_url":"https://user:password@basic.example.test/v1"},
             "external": {
@@ -214,7 +219,10 @@ async fn custom_provider_writes_reject_builtin_auth_names_and_preserve_existing_
     }
     std::fs::write(
         &config_path,
-        toml::to_string(&json!({"model_providers":providers}))?,
+        // boa-codex: the ids have to be listed in `local_endpoints` as well, or the server
+        // starts with no provider at all and dies at once
+        // (`model-provider-info/src/lib.rs`, `register_providers`).
+        toml::to_string(&json!({"local_endpoints": ids, "model_providers":providers}))?,
     )?;
     let mut server = TestAppServer::builder()
         .with_codex_home(home.path())

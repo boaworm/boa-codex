@@ -73,6 +73,22 @@ impl MockResponsesConfig {
         self
     }
 
+    /// boa-codex: installs the cwd confinement at startup unless the user's own configuration
+    /// lifts it with `features.allow_outside_writes = true` (`core/src/config/mod.rs`,
+    /// `cwd_confinement_is_active`). While it is active a session force-disables
+    /// `Feature::GuardianV2`, caps the `approvals_reviewer` requirement to `User` and answers
+    /// `approvals_reviewer = "auto_review"` with a `configWarning` that says the setting is
+    /// ignored, so no model ever answers an approval prompt and Guardian scores nothing.
+    ///
+    /// A test whose subject is Guardian v2, an auto-reviewing model or the managed network proxy
+    /// therefore has to lift the confinement in its own fixture: enabling the feature after the
+    /// configuration is loaded cannot undo either half, because both decisions happen during the
+    /// load. Lifting it says so here, in one place, and keeps the reason out of the 20-odd
+    /// fixtures that need it.
+    pub fn lift_cwd_confinement(self) -> Self {
+        self.enable_feature(Feature::AllowOutsideWrites)
+    }
+
     pub fn with_features(mut self, features: &BTreeMap<Feature, bool>) -> Self {
         self.features.extend(
             features
@@ -131,6 +147,11 @@ impl MockResponsesConfig {
             format!("[features]\n{feature_entries}\n\n")
         };
 
+        // boa-codex: `local_endpoints` lists the provider as well as the `[model_providers.…]`
+        // block writing it, because a session may only fall back to an endpoint the list names
+        // (`model-provider-info/src/lib.rs`, `register_providers`). With the list missing,
+        // `Config::load` stops with "no model provider is configured" and the app-server that
+        // the test just spawned is gone before the first request.
         std::fs::write(
             codex_home.join("config.toml"),
             format!(
@@ -140,6 +161,7 @@ approval_policy = "{approval_policy}"
 sandbox_mode = "{sandbox_mode}"
 {root_config}
 model_provider = "{provider_id}"
+local_endpoints = ["{provider_id}"]
 
 {feature_config}[model_providers.{provider_id}]
 name = "{provider_name}"
@@ -193,6 +215,31 @@ pub fn write_mock_responses_config_toml_with_chatgpt_base_url(
     MockResponsesConfig::new(server_uri)
         .with_root_config(&format!("chatgpt_base_url = \"{chatgpt_base_url}\""))
         .write(codex_home)
+}
+
+/// boa-codex: a marketplace is discovered only from a root the user owns — Codex home itself or
+/// a `[marketplaces.<name>]` entry of the configuration — never from the session's working
+/// directory or its repository. The removed repository-root fallback let a
+/// `.agents/plugins/marketplace.json` committed in the launch project name the Git/npm source
+/// that a plugin install then fetches (`core-plugins/src/marketplace.rs`,
+/// `marketplace_context.rs`). A test that used to be served by the repository declares the same
+/// directory here, as the user's own marketplace root.
+///
+/// Each root keeps its manifest layout: `source_type = "local"` points at the directory that
+/// holds `.agents/plugins/marketplace.json` or `.claude-plugin/marketplace.json`, and the
+/// marketplace keeps the name from that manifest.
+pub fn declare_marketplace_roots(codex_home: &Path, roots: &[&Path]) -> std::io::Result<()> {
+    use std::fmt::Write as _;
+    let path = codex_home.join("config.toml");
+    let mut config = std::fs::read_to_string(&path).unwrap_or_default();
+    for (index, root) in roots.iter().enumerate() {
+        writeln!(
+            config,
+            "\n[marketplaces.test-marketplace-{index}]\nsource_type = \"local\"\nsource = {root:?}",
+        )
+        .map_err(|err| std::io::Error::other(err.to_string()))?;
+    }
+    std::fs::write(path, config)
 }
 
 #[cfg(test)]

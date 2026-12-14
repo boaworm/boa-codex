@@ -2,6 +2,7 @@
 
 use anyhow::Result;
 use app_test_support::TestAppServer;
+use app_test_support::declare_marketplace_roots;
 use codex_app_server_protocol::PluginListMarketplaceKind;
 use codex_app_server_protocol::PluginListParams;
 use codex_app_server_protocol::PluginListResponse;
@@ -30,6 +31,7 @@ async fn plugin_list_observes_manifest_and_overlay_revisions_in_one_server() -> 
             "name": "cache-test", "plugins": [{"name": "sample", "source": {"source": "local", "path": "./sample"}}]
         }))?,
     )?;
+    declare_marketplace_roots(codex_home.path(), &[root])?;
     let mut server = TestAppServer::builder()
         .with_codex_home(codex_home.path())
         .build_initialized_with_timeout(Duration::from_secs(30))

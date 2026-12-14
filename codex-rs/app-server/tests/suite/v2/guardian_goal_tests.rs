@@ -37,6 +37,9 @@ async fn worker_guardian_sees_goal_set_after_spawn(origin: &str) -> Result<()> {
         .enable_feature(Feature::Goals)
         .disable_feature(Feature::GuardianV2)
         .disable_feature(Feature::EnableRequestCompression)
+        // boa-codex: the worker's Guardian review is the subject here, and a confined session
+        // answers `approvals_reviewer = "auto_review" is ignored` and reviews nothing.
+        .lift_cwd_confinement()
         .write(codex_home.path())?;
     let mut app = TestAppServer::builder()
         .with_codex_home(codex_home.path())

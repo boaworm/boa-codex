@@ -58,7 +58,11 @@ async fn app_server(
     requirements: &str,
 ) -> Result<(TempDir, TestAppServer)> {
     let home = TempDir::new()?;
-    config.write(home.path())?;
+    // boa-codex: every test here asserts a reviewer the confinement refuses — while it is active
+    // the server answers `approvals_reviewer = "auto_review" is ignored` and caps the requirement
+    // to `User`. These tests also ask for full access, which only exists with the confinement
+    // lifted (`protocol/src/cwd_confinement.rs`).
+    config.lift_cwd_confinement().write(home.path())?;
     std::fs::write(home.path().join("requirements.toml"), requirements)?;
     let server = TestAppServer::builder()
         .with_codex_home(home.path())
@@ -69,11 +73,7 @@ async fn app_server(
 
 async fn managed_server() -> Result<(TempDir, TestAppServer)> {
     app_server(
-        // boa-codex: these tests ask for full access, which only exists once
-        // `allow_outside_writes` lifts the cwd confinement (`protocol/src/cwd_confinement.rs`).
-        MockResponsesConfig::new("http://localhost/unused")
-            .with_approval_policy("on-request")
-            .enable_feature(codex_features::Feature::AllowOutsideWrites),
+        MockResponsesConfig::new("http://localhost/unused").with_approval_policy("on-request"),
         REQUIREMENTS,
     )
     .await

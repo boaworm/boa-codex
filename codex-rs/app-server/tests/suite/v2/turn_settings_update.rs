@@ -594,6 +594,10 @@ async fn live_reviewer_updates_route_approvals_without_changing_future_turns(
     // Reviewer-only updates do not require the experimental model-switching feature.
     mock_config(codex_home.path(), &server.uri())?
         .enable_feature(Feature::GuardianApproval)
+        // boa-codex: the thread starts as its own reviewer, and a confined session answers
+        // `approvals_reviewer = "auto_review" is ignored`, so the review whose model request this
+        // test counts never happens.
+        .lift_cwd_confinement()
         .write(codex_home.path())?;
     let mut app = TestAppServer::builder()
         .with_codex_home(codex_home.path())

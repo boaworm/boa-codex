@@ -129,9 +129,16 @@ pub fn app_server_json_shutdown_event(
 }
 
 fn json_log_events<'a>(lines: impl IntoIterator<Item = &'a str>) -> Result<Vec<Value>> {
+    // Release builds keep the "no helper binaries under a temporary directory" guard
+    // (`arg0/src/lib.rs`, `#[cfg(not(debug_assertions))]`), and every test CODEX_HOME is a
+    // `TempDir`, so the server prints this one plain-text warning before the JSON log starts.
+    // Debug builds disable the guard, which is why only a release run sees the line.
+    const PATH_ALIAS_WARNING: &str =
+        "WARNING: proceeding, even though we could not create PATH aliases:";
     lines
         .into_iter()
         .filter(|line| !line.is_empty())
+        .filter(|line| !line.starts_with(PATH_ALIAS_WARNING))
         .map(|line| {
             let event = serde_json::from_str::<Value>(line)
                 .with_context(|| format!("log line was not JSON: {line}"))?;
