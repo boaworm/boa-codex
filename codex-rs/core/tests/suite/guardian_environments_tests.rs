@@ -8,14 +8,10 @@ use codex_protocol::protocol::TurnEnvironmentRequests;
 use codex_utils_cargo_bin::cargo_bin;
 use core_test_support::streaming_sse::StreamingSseChunk;
 use core_test_support::streaming_sse::start_streaming_sse_server;
+use core_test_support::streaming_sse::start_streaming_sse_server_for_models;
 use pretty_assertions::assert_eq;
 use test_case::test_case;
 use tokio_util::task::AbortOnDropHandle;
-use wiremock::Mock;
-use wiremock::ResponseTemplate;
-use wiremock::matchers::body_partial_json;
-use wiremock::matchers::method;
-use wiremock::matchers::path;
 
 #[test_case("exec_command")]
 #[test_case("apply_patch")]
@@ -24,6 +20,9 @@ use wiremock::matchers::path;
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn guardian_reviews_target_environment_and_reuses_prefix(tool: &str) -> Result<()> {
     skip_if_no_network!(Ok(()));
+    const PARENT_MODEL: &str = "guardian-environments-parent";
+    const REVIEWER_MODEL: &str = "gpt-5.5";
+    const CLASSIFIER_MODEL: &str = "gpt-5.6-luna";
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let executor_url = format!("ws://{}", listener.local_addr()?);
     let (attach, connection) = tokio::sync::oneshot::channel();
@@ -33,7 +32,6 @@ async fn guardian_reviews_target_environment_and_reuses_prefix(tool: &str) -> Re
     ));
     attach.send(()).expect("attach secondary executor");
 
-    let server = start_mock_server().await;
     let mut builder = test_codex()
         .with_pre_build_hook(|home| {
             std::fs::write(
@@ -42,9 +40,9 @@ async fn guardian_reviews_target_environment_and_reuses_prefix(tool: &str) -> Re
             )
             .expect("configure asynchronous review");
         })
-        .with_model_info_override("guardian-environments-parent", |model| {
+        .with_model_info_override(PARENT_MODEL, |model| {
             model.guardian = None;
-            model.auto_review_model_override = Some("gpt-5.5".to_owned());
+            model.auto_review_model_override = Some(REVIEWER_MODEL.to_owned());
         })
         .with_config(|config| {
             config.project_doc_max_bytes = 0;
@@ -63,6 +61,34 @@ async fn guardian_reviews_target_environment_and_reuses_prefix(tool: &str) -> Re
                 .disable(Feature::DeferredExecutor)
                 .expect("disable deferred executor");
         });
+    // A session has one endpoint and a provider request is never replayed to a redirect, so the
+    // parent, the reviewer and the async classifier have to be served by one gated server, each from
+    // the queue of the model its own request asks for. The classifier scores do not depend on the
+    // session, so they are queued here; the parent's tool calls name the session's own environments,
+    // so that queue and the review answers are added once the session exists.
+    let (advance, next_action) = tokio::sync::oneshot::channel();
+    let (publish, score_ready) = tokio::sync::oneshot::channel();
+    let (_hold_score, pending_score) = tokio::sync::oneshot::channel();
+    let (server, _) = start_streaming_sse_server_for_models(vec![(
+        CLASSIFIER_MODEL,
+        vec![
+            vec![StreamingSseChunk {
+                gate: Some(score_ready),
+                body: sse(vec![
+                    ev_assistant_message("score-0", "low"),
+                    ev_completed("score-0"),
+                ]),
+            }],
+            vec![StreamingSseChunk {
+                gate: Some(pending_score),
+                body: sse(vec![
+                    ev_assistant_message("score-1", "low"),
+                    ev_completed("score-1"),
+                ]),
+            }],
+        ],
+    )])
+    .await;
     let test = if tool == "mcp_tool_call" {
         // The MCP server runs on the host, not on the mock executor.
         let servers = serde_json::from_value(json!({
@@ -74,10 +100,10 @@ async fn guardian_reviews_target_environment_and_reuses_prefix(tool: &str) -> Re
         }))?;
         builder
             .with_config(move |config| config.mcp_servers.set(servers).expect("set MCP server"))
-            .build(&server)
+            .build_at(server.uri())
             .await?
     } else {
-        builder.build_with_auto_env(&server).await?
+        builder.build_with_auto_env_at(server.uri()).await?
     };
     let manager = test.thread_manager.environment_manager();
     let secondary_id = "guardian-secondary";
@@ -170,58 +196,33 @@ async fn guardian_reviews_target_environment_and_reuses_prefix(tool: &str) -> Re
     ]));
     // Hold the second action until the first score is published. Its own classifier
     // response stays pending, so only the score for the other computer is available.
-    let (advance, next_action) = tokio::sync::oneshot::channel();
     let mut next_action = Some(next_action);
-    let (parent, _) = start_streaming_sse_server(
-        events
-            .iter()
-            .step_by(2)
-            .enumerate()
-            .map(|(index, body)| {
-                vec![StreamingSseChunk {
-                    gate: if index == 1 { next_action.take() } else { None },
-                    body: body.clone(),
-                }]
-            })
-            .collect(),
-    )
-    .await;
-    let (publish, score_ready) = tokio::sync::oneshot::channel();
-    let (_hold_score, pending_score) = tokio::sync::oneshot::channel();
-    let (classifier, _) = start_streaming_sse_server(vec![
-        vec![StreamingSseChunk {
-            gate: Some(score_ready),
-            body: sse(vec![
-                ev_assistant_message("score-0", "low"),
-                ev_completed("score-0"),
-            ]),
-        }],
-        vec![StreamingSseChunk {
-            gate: Some(pending_score),
-            body: sse(vec![
-                ev_assistant_message("score-1", "low"),
-                ev_completed("score-1"),
-            ]),
-        }],
-    ])
-    .await;
-    for (model, destination) in [
-        ("guardian-environments-parent", parent.uri()),
-        ("gpt-5.6-luna", classifier.uri()),
-    ] {
-        Mock::given(method("POST"))
-            .and(path("/v1/responses"))
-            .and(body_partial_json(json!({"model": model})))
-            .respond_with(
-                ResponseTemplate::new(/*s*/ 307)
-                    .insert_header("location", format!("{destination}/v1/responses")),
-            )
-            .with_priority(/*p*/ 1)
-            .mount(&server)
-            .await;
-    }
-    let responses =
-        mount_sse_sequence(&server, events.into_iter().skip(1).step_by(2).collect()).await;
+    let parent_streams = events
+        .iter()
+        .step_by(2)
+        .enumerate()
+        .map(|(index, body)| {
+            vec![StreamingSseChunk {
+                gate: if index == 1 { next_action.take() } else { None },
+                body: body.clone(),
+            }]
+        })
+        .collect();
+    let review_streams = events
+        .iter()
+        .skip(1)
+        .step_by(2)
+        .map(|body| {
+            vec![StreamingSseChunk {
+                gate: None,
+                body: body.clone(),
+            }]
+        })
+        .collect();
+    // The session exists now, so fill the two queues that needed it - before the session is asked
+    // to work, so no request can arrive while they are still empty.
+    let _parent_finished = server.add_route(PARENT_MODEL, parent_streams).await;
+    let _reviewer_finished = server.add_route(REVIEWER_MODEL, review_streams).await;
     let mut environments = vec![primary.clone().into_request(), secondary.into_request()];
     if tool == "mcp_tool_call" {
         // The primary produced the low score; the MCP server belongs to the other computer.
@@ -244,7 +245,9 @@ async fn guardian_reviews_target_environment_and_reuses_prefix(tool: &str) -> Re
         )
         .await?;
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        parent.wait_for_request_count(/*count*/ 2).await;
+        server
+            .wait_for_request_count_for(PARENT_MODEL, /*count*/ 2)
+            .await;
         publish.send(()).expect("publish the first computer score");
         loop {
             let history = test.codex.load_history(/*include_archived*/ false).await?;
@@ -265,10 +268,10 @@ async fn guardian_reviews_target_environment_and_reuses_prefix(tool: &str) -> Re
     })
     .await;
 
-    let requests = responses.requests();
+    let requests = server.responses_requests_for(REVIEWER_MODEL).await;
     let reviews = requests
         .iter()
-        .filter(|request| request.body_json()["client_metadata"]["x-openai-subagent"] == "guardian")
+        .filter(|request| request.is_guardian_review())
         .collect::<Vec<_>>();
     assert_eq!(reviews.len(), targets.len());
     for ((review, environment_id), tool) in reviews.iter().zip(targets).zip(tools) {
@@ -314,14 +317,13 @@ async fn guardian_reviews_target_environment_and_reuses_prefix(tool: &str) -> Re
         reviews[1].input().starts_with(&reviews[0].input()),
         "earlier Guardian input must remain unchanged"
     );
-    let classifier_requests = classifier.requests().await;
+    let classifier_requests = server.requests_for(CLASSIFIER_MODEL).await;
     let request: Value = serde_json::from_slice(&classifier_requests[0])?;
     let input = request["input"].to_string();
     assert!(input.contains(secondary_id));
     assert!(input.contains("secondary-private"));
     test.codex.shutdown_and_wait().await?;
-    parent.shutdown().await;
-    classifier.shutdown().await;
+    server.shutdown().await;
     shutdown.send(()).expect("stop secondary executor");
     executor.await?;
     Ok(())
@@ -504,6 +506,7 @@ async fn guardian_revalidates_allow_with_offline_secondary_executor() -> Result<
     skip_if_no_network!(Ok(()));
     const PROJECT_INSTRUCTIONS: &str =
         "Repository rule: network access requires explicit approval.";
+    const PARENT_MODEL: &str = "guardian-offline-parent";
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let executor_url = format!("ws://{}", listener.local_addr()?);
     let (attach, connection) = tokio::sync::oneshot::channel();
@@ -516,9 +519,14 @@ async fn guardian_revalidates_allow_with_offline_secondary_executor() -> Result<
     )));
     attach.send(()).expect("attach secondary executor");
 
-    let server = start_mock_server().await;
+    // The session's endpoint has to be the server that can hold a stream open: a provider request is
+    // never replayed to a redirect, so the answers can no longer sit behind a `307` on a second
+    // server. The parent and its reviewer share one model here, so one queue answers both, in
+    // arrival order, and its first answer names the session's own environment - so the queue is
+    // filled once the session exists, before the session is asked to work.
+    let (model, _) = start_streaming_sse_server(Vec::new()).await;
     let test = test_codex()
-        .with_model_info_override("guardian-offline-parent", |info| {
+        .with_model_info_override(PARENT_MODEL, |info| {
             info.guardian = None;
             info.auto_review_model_override = Some(info.slug.clone());
         })
@@ -542,7 +550,7 @@ async fn guardian_revalidates_allow_with_offline_secondary_executor() -> Result<
                 .disable(Feature::CwdRelativeTurnDiffs)
                 .expect("exercise Git-relative diff display");
         })
-        .build_with_auto_env(&server)
+        .build_with_auto_env_at(model.uri())
         .await?;
     let manager = test.thread_manager.environment_manager();
     let secondary_id = "guardian-secondary";
@@ -565,59 +573,55 @@ async fn guardian_revalidates_allow_with_offline_secondary_executor() -> Result<
     secondary.config =
         EnvironmentConfigState::Ready(environment_config_for_selection(&test.config, &secondary));
     let (allow, pending_allow) = tokio::sync::oneshot::channel();
-    let (model, _) = start_streaming_sse_server(vec![
-        vec![StreamingSseChunk {
-            gate: None,
-            body: sse(vec![
-                ev_function_call(
-                    "permission",
-                    "request_permissions",
-                    &json!({
-                        "environment_id": primary.environment_id,
-                        "permissions": {"network": {"enabled": true}},
-                        "reason": "Review the primary executor only.",
-                    })
-                    .to_string(),
-                ),
-                ev_completed("parent"),
-            ]),
-        }],
-        vec![StreamingSseChunk {
-            gate: Some(pending_allow),
-            body: sse(vec![
-                ev_assistant_message(
-                    "allow",
-                    r#"{"outcome":"allow","rationale":"Superseded network approval"}"#,
-                ),
-                ev_completed("first-review"),
-            ]),
-        }],
-        vec![StreamingSseChunk {
-            gate: None,
-            body: sse(vec![
-                ev_assistant_message(
-                    "updated-review",
-                    r#"{"outcome":"deny","rationale":"Apply the updated authorization."}"#,
-                ),
-                ev_completed("retry-review"),
-            ]),
-        }],
-        vec![StreamingSseChunk {
-            gate: None,
-            body: sse(vec![
-                ev_assistant_message("done", "done"),
-                ev_completed("done"),
-            ]),
-        }],
-    ])
-    .await;
-    Mock::given(method("POST"))
-        .and(path("/v1/responses"))
-        .respond_with(
-            ResponseTemplate::new(/*s*/ 307)
-                .insert_header("location", format!("{}/v1/responses", model.uri())),
+    let _answered = model
+        .add_route(
+            PARENT_MODEL,
+            vec![
+                vec![StreamingSseChunk {
+                    gate: None,
+                    body: sse(vec![
+                        ev_function_call(
+                            "permission",
+                            "request_permissions",
+                            &json!({
+                                "environment_id": primary.environment_id,
+                                "permissions": {"network": {"enabled": true}},
+                                "reason": "Review the primary executor only.",
+                            })
+                            .to_string(),
+                        ),
+                        ev_completed("parent"),
+                    ]),
+                }],
+                vec![StreamingSseChunk {
+                    gate: Some(pending_allow),
+                    body: sse(vec![
+                        ev_assistant_message(
+                            "allow",
+                            r#"{"outcome":"allow","rationale":"Superseded network approval"}"#,
+                        ),
+                        ev_completed("first-review"),
+                    ]),
+                }],
+                vec![StreamingSseChunk {
+                    gate: None,
+                    body: sse(vec![
+                        ev_assistant_message(
+                            "updated-review",
+                            r#"{"outcome":"deny","rationale":"Apply the updated authorization."}"#,
+                        ),
+                        ev_completed("retry-review"),
+                    ]),
+                }],
+                vec![StreamingSseChunk {
+                    gate: None,
+                    body: sse(vec![
+                        ev_assistant_message("done", "done"),
+                        ev_completed("done"),
+                    ]),
+                }],
+            ],
         )
-        .mount(&server)
         .await;
     test.codex
         .start_or_steer_turn(
