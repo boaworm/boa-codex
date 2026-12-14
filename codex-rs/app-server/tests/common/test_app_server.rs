@@ -145,6 +145,10 @@ pub struct TestAppServer {
     stdin: Option<ChildStdin>,
     stdout: BufReader<ChildStdout>,
     pending_messages: VecDeque<JSONRPCMessage>,
+    /// boa-codex: the confinement warnings this server has already sent, kept so that a wait for
+    /// a notification the warning rules out can end at once. See
+    /// [`TestAppServer::read_stream_until_message_awaiting`].
+    confinement_warnings: Vec<String>,
     auto_env: Option<TestEnv>,
     json_logs: JsonLogCapture,
     // Fields drop in declaration order. Tear down the delayed child before
@@ -171,6 +175,26 @@ pub const DEFAULT_APP_SERVER_TEST_ARGS: [&str; 1] = [DISABLE_PLUGIN_STARTUP_TASK
 pub const DEFAULT_APP_SERVER_TEST_ARGS: [&str; 0] = [];
 const DISABLE_MANAGED_CONFIG_ENV_VAR: &str = "CODEX_APP_SERVER_DISABLE_MANAGED_CONFIG";
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// boa-codex: while the cwd confinement is active the server answers the settings it turns off
+/// with a `configWarning`/`warning` that says so (`core/src/config/mod.rs`), and then never sends
+/// what the setting would have produced. This phrase is in each of those messages and in no other
+/// warning.
+const CONFINEMENT_WARNING_MARKER: &str = "the cwd confinement is active";
+
+/// Stream items that only an ignored setting produces: `(setting named in the warning,
+/// notifications only that setting can send)`. A wait for one of them after the warning has
+/// arrived cannot be satisfied, so it ends at once instead of at the caller's deadline. A setting
+/// the confinement turns off without a stream item of its own (the managed network proxy) has no
+/// entry here.
+const IGNORED_SETTING_NOTIFICATIONS: &[(&str, &[&str])] = &[(
+    "approvals_reviewer",
+    &[
+        "item/autoApprovalReview/started",
+        "item/autoApprovalReview/completed",
+        "autoApprovalReview/strictReviewRequired",
+    ],
+)];
 
 impl TestAppServer {
     /// Starts building a server with a temporary CODEX_HOME and the standard
@@ -369,6 +393,7 @@ impl TestAppServer {
             stdin: Some(stdin),
             stdout,
             pending_messages: VecDeque::new(),
+            confinement_warnings: Vec::new(),
             auto_env: None,
             json_logs,
             _delayed_exec_server: None,
@@ -1610,7 +1635,7 @@ impl TestAppServer {
         eprintln!("in read_stream_until_notification_message({method})");
 
         let message = self
-            .read_stream_until_message(|message| {
+            .read_stream_until_message_awaiting(Some(method), |message| {
                 matches!(
                     message,
                     JSONRPCMessage::Notification(notification) if notification.method == method
@@ -1665,6 +1690,35 @@ impl TestAppServer {
         Ok(notification)
     }
 
+    /// Same as [`Self::read_stream_until_matching_notification`], for a predicate that picks out
+    /// one notification method: naming the method lets a wait the confinement has already ruled
+    /// out end at the warning instead of at the caller's deadline.
+    pub async fn read_stream_until_matching_notification_named<F>(
+        &mut self,
+        description: &str,
+        method: &str,
+        predicate: F,
+    ) -> anyhow::Result<JSONRPCNotification>
+    where
+        F: Fn(&JSONRPCNotification) -> bool,
+    {
+        eprintln!("in read_stream_until_matching_notification_named({description})");
+
+        let message = self
+            .read_stream_until_message_awaiting(Some(method), |message| {
+                matches!(
+                    message,
+                    JSONRPCMessage::Notification(notification) if predicate(notification)
+                )
+            })
+            .await?;
+
+        let JSONRPCMessage::Notification(notification) = message else {
+            unreachable!("expected JSONRPCMessage::Notification, got {message:?}");
+        };
+        Ok(notification)
+    }
+
     pub async fn read_next_message(&mut self) -> anyhow::Result<JSONRPCMessage> {
         self.read_stream_until_message(|_| true).await
     }
@@ -1693,17 +1747,92 @@ impl TestAppServer {
     where
         F: Fn(&JSONRPCMessage) -> bool,
     {
+        self.read_stream_until_message_awaiting(/*awaited_notification=*/ None, predicate)
+            .await
+    }
+
+    /// `read_stream_until_message` for a caller that is waiting for one known notification method.
+    ///
+    /// boa-codex: a session whose confinement is active answers the settings it turns off with a
+    /// `configWarning` that says the setting is ignored, and then never sends what the setting
+    /// would have produced. Waiting for one of those notifications anyway spends the caller's whole
+    /// deadline on a stream that has already said it will not do it, so with `awaited_notification`
+    /// named the wait ends at the warning instead and quotes it.
+    async fn read_stream_until_message_awaiting<F>(
+        &mut self,
+        awaited_notification: Option<&str>,
+        predicate: F,
+    ) -> anyhow::Result<JSONRPCMessage>
+    where
+        F: Fn(&JSONRPCMessage) -> bool,
+    {
         if let Some(message) = self.take_pending_message(&predicate) {
             return Ok(message);
+        }
+        if let Some(method) = awaited_notification {
+            if let Some(warning) = self.ignored_setting_warning(method) {
+                return Err(Self::ignored_setting_error(method, warning));
+            }
         }
 
         loop {
             let message = self.read_jsonrpc_message().await?;
+            self.record_confinement_warning(&message);
             if predicate(&message) {
                 return Ok(message);
             }
+            if let Some(method) = awaited_notification {
+                if let Some(warning) = self.ignored_setting_warning(method) {
+                    return Err(Self::ignored_setting_error(method, warning));
+                }
+            }
             self.pending_messages.push_back(message);
         }
+    }
+
+    /// Remembers a confinement warning as it passes through the reader, whether or not the caller
+    /// was waiting for it, so a later wait it rules out can fail at once.
+    fn record_confinement_warning(&mut self, message: &JSONRPCMessage) {
+        let JSONRPCMessage::Notification(notification) = message else {
+            return;
+        };
+        let summary = notification.params.as_ref().and_then(|params| {
+            let field = match notification.method.as_str() {
+                "configWarning" => "summary",
+                "warning" => "message",
+                _ => return None,
+            };
+            params.get(field).and_then(|value| value.as_str())
+        });
+        if let Some(summary) = summary
+            && summary.contains(CONFINEMENT_WARNING_MARKER)
+            && !self.confinement_warnings.iter().any(|sent| sent == summary)
+        {
+            self.confinement_warnings.push(summary.to_string());
+        }
+    }
+
+    /// The recorded warning that says the setting behind `method` is ignored, if the server has
+    /// already sent one.
+    fn ignored_setting_warning(&self, method: &str) -> Option<&str> {
+        self.confinement_warnings
+            .iter()
+            .find(|warning| {
+                IGNORED_SETTING_NOTIFICATIONS
+                    .iter()
+                    .any(|(setting, notifications)| {
+                        warning.contains(setting) && notifications.contains(&method)
+                    })
+            })
+            .map(String::as_str)
+    }
+
+    fn ignored_setting_error(method: &str, warning: &str) -> anyhow::Error {
+        anyhow::format_err!(
+            "`{method}` can never reach this stream: the server answered `{warning}`. Lift the cwd \
+             confinement in the test's own fixture (`MockResponsesConfig::lift_cwd_confinement`) \
+             if the test needs the setting."
+        )
     }
 
     fn take_pending_message<F>(&mut self, predicate: &F) -> Option<JSONRPCMessage>
@@ -2088,3 +2217,7 @@ impl Drop for TestAppServer {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "test_app_server_tests.rs"]
+mod tests;

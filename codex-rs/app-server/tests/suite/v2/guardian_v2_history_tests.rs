@@ -272,6 +272,9 @@ async fn guardians_retain_evidence_after_compaction_and_resume(
         .with_extra_config(&format!(
             "[mcp_servers.{TEST_SERVER_NAME}]\nurl = \"{mcp_url}/mcp\"\ndefault_tools_approval_mode = \"prompt\"\n\n[features.guardianv2]\nenabled = true\npersist_scores = true\nreuse_parent_compaction = {reuse_parent_compaction}\n\n[features.guardianv2.review_scope]\ncomputer_use_only = false"
         ));
+    // boa-codex: the scores and reviews these history tests compare only exist once the cwd
+    // confinement is lifted, which also answers `approvals_reviewer = "auto_review" is ignored`.
+    let mock_config = mock_config.lift_cwd_confinement();
     let mock_config = if independent {
         mock_config.disable_feature(Feature::GuardianReuseParentCompaction)
     } else {
@@ -390,8 +393,9 @@ async fn guardians_retain_evidence_after_compaction_and_resume(
         if reject_sync_checkpoint && index > 0 {
             let notification = timeout(
                 TIMEOUT,
-                app_server.read_stream_until_matching_notification(
+                app_server.read_stream_until_matching_notification_named(
                     "checkpoint review failure",
+                    "item/autoApprovalReview/completed",
                     |notification| {
                         notification.method == "item/autoApprovalReview/completed"
                             && notification
