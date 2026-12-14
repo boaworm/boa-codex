@@ -656,22 +656,56 @@ fn one_line(text: &str, limit: usize) -> String {
     }
 }
 
+/// The text a classification sample scores: the reviewed conversation and the action that is
+/// pending on it.
+///
+/// Every sample also carries the reviewed session's own tool declarations, and those name every tool
+/// that session could call - a worker that can delegate declares `spawn_agent` as well - so they say
+/// nothing about whose action the sample scores.
+fn sampled_evidence(request: &Value) -> String {
+    const TRANSCRIPT_START: &str = ">>> TRANSCRIPT START";
+    const PLANNED_ACTION: &str = "Planned action JSON";
+    request["input"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter(|item| {
+                    let text = item.to_string();
+                    text.contains(TRANSCRIPT_START) || text.contains(PLANNED_ACTION)
+                })
+                .map(Value::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default()
+}
+
 async fn luna_response(state: &MockResponsesState, request: Value) -> Vec<Value> {
     // A classification request no longer names the thread it scores: the cache key that scoped it to a
     // thread is session identity and stays home from an endpoint that is not the first-party service.
     // A sample of the root's own action is still told apart by what it scores - only the root makes
     // collaboration calls - because the root's score must not wait on a gate that only a worker's
     // review can release.
-    let is_root_sample = state.root_worker && {
-        let input = request["input"].to_string();
-        input.contains("spawn_agent") || input.contains("followup_task")
-    };
+    //
+    // That has to be the action the sample carries. Reading the whole request body called every
+    // worker's sample a root sample as well, because the tool declarations beside it name
+    // `spawn_agent` for a worker that can delegate; the worker's score then answered without waiting
+    // for the gate the scenario holds it on, and its review closed before the scenario saw it open.
+    let evidence = sampled_evidence(&request);
+    let is_root_sample = state.root_worker
+        && (evidence.contains("spawn_agent") || evidence.contains("followup_task"));
     // R3-003 DIAGNOSTIC (to be reverted): what does a classification request look like, and does the
-    // root-sample heuristic keep it out of the recorded list?
+    // root-sample heuristic keep it out of the recorded list? `whole_body` is what the fixture asked
+    // before, so one run shows which samples the two readings tell apart.
     eprintln!(
-        "R3-003-DIAG LUNA root_worker={} is_root_sample={} recorded={} scored={} items={} fragments={} kinds={} last={}",
+        "R3-003-DIAG LUNA root_worker={} is_root_sample={} whole_body={} recorded={} scored={} items={} fragments={} kinds={} evidence={}",
         state.root_worker,
         is_root_sample,
+        state.root_worker && {
+            let input = request["input"].to_string();
+            input.contains("spawn_agent") || input.contains("followup_task")
+        },
         state
             .luna_requests
             .lock()
@@ -699,15 +733,26 @@ async fn luna_response(state: &MockResponsesState, request: Value) -> Vec<Value>
                     .join(",")
             })
             .unwrap_or_default(),
-        one_line(
-            &request["input"]
-                .as_array()
-                .and_then(|i| i.last())
-                .unwrap_or(&Value::Null)
-                .to_string(),
-            300
-        ),
+        one_line(&evidence, 300),
     );
+    for (index, item) in request["input"]
+        .as_array()
+        .into_iter()
+        .flat_map(|items| items.iter().enumerate())
+    {
+        let text = item.to_string();
+        eprintln!(
+            "R3-003-DIAG LUNAITEM i={} type={} role={} transcript={} action={} spawn={} followup={} text={}",
+            index,
+            item["type"].as_str().unwrap_or("?"),
+            item["role"].as_str().unwrap_or("-"),
+            text.contains(">>> TRANSCRIPT START"),
+            text.contains("Planned action JSON"),
+            text.contains("spawn_agent"),
+            text.contains("followup_task"),
+            one_line(&text, 200),
+        );
+    }
     if !is_root_sample {
         let index = {
             let mut requests = state.luna_requests.lock().expect("Luna request lock");
