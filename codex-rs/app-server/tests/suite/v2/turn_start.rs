@@ -71,6 +71,7 @@ use codex_app_server_protocol::WarningNotification;
 use codex_core::test_support::all_model_presets;
 use codex_exec_server::LOCAL_ENVIRONMENT_ID;
 use codex_features::Feature;
+use codex_models_manager::model_info::local_model_info;
 use codex_models_manager::model_info::model_info_from_slug;
 use codex_protocol::config_types::CollaborationMode;
 use codex_protocol::config_types::ModeKind;
@@ -80,7 +81,9 @@ use codex_protocol::config_types::ReasoningSummary;
 use codex_protocol::config_types::Settings;
 use codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS;
 use codex_protocol::models::ImageDetail;
+use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ReasoningEffort;
+use codex_protocol::openai_models::ReasoningEffortPreset;
 use codex_protocol::protocol::MULTI_AGENT_MODE_OPEN_TAG;
 use codex_protocol::user_input::MAX_USER_INPUT_TEXT_CHARS;
 use codex_utils_absolute_path::test_support::PathExt;
@@ -100,7 +103,6 @@ use test_case::test_case;
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 
-
 const DEFAULT_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const TEST_ORIGINATOR: &str = "codex_vscode";
 const MULTI_AGENT_V2_NAMESPACE: &str = "collaboration";
@@ -116,6 +118,53 @@ fn body_contains(req: &wiremock::Request, text: &str) -> bool {
     String::from_utf8(req.body.clone())
         .ok()
         .is_some_and(|body| body.contains(text))
+}
+
+/// boa-codex: a `[model_providers]` entry whose `base_url` is the user's own server has no model
+/// catalog (`model-provider-info/src/lib.rs`, `is_local_endpoint`): the server builds a one-entry
+/// catalog for the model the thread selected and never reads `models_cache.json`
+/// (`core/src/config/local_endpoint_catalog.rs`). `spawn_agent` looks its `model` argument up in
+/// that catalog and refuses a name that is not listed
+/// (`core/src/agent/child_config.rs`, `find_spawn_agent_model_name`), and
+/// `validate_spawn_agent_reasoning_effort` refuses an effort the entry does not offer. A scenario
+/// that spawns a second model, or that names an effort, has to say what the endpoint serves: the
+/// local fallback metadata plus the efforts the scenario uses. `write_models_cache_with_models`
+/// also declares `model_catalog_url` (`app-server/tests/common/models_cache.rs`), which is what
+/// makes the server read the cache instead of building the one-entry catalog.
+fn served_model_info(slug: &str, efforts: &[ReasoningEffort]) -> ModelInfo {
+    let mut model = local_model_info(slug, /*context_window*/ None);
+    model.supported_reasoning_levels = efforts
+        .iter()
+        .map(|effort| ReasoningEffortPreset {
+            effort: effort.clone(),
+            description: effort.as_str().to_string(),
+        })
+        .collect();
+    model
+}
+
+/// The two models a spawn scenario runs on: `selected_model` is what the thread asked for and
+/// `spawned_model` the one `spawn_agent` names, both served by the same endpoint.
+async fn write_served_models_cache(
+    codex_home: &Path,
+    selected_model: &str,
+    spawned_model: &str,
+) -> Result<()> {
+    const SERVED_EFFORTS: [ReasoningEffort; 4] = [
+        ReasoningEffort::Low,
+        ReasoningEffort::Medium,
+        ReasoningEffort::High,
+        ReasoningEffort::XHigh,
+    ];
+    write_models_cache_with_models(
+        codex_home,
+        vec![
+            served_model_info(selected_model, &SERVED_EFFORTS),
+            served_model_info(spawned_model, &SERVED_EFFORTS),
+        ],
+    )
+    .await?;
+    Ok(())
 }
 
 async fn run_local_image_turn(detail: Option<ImageDetail>) -> Result<Vec<Value>> {
@@ -3736,6 +3785,9 @@ async fn turn_start_emits_spawn_agent_item_with_model_metadata_v2() -> Result<()
             server.uri()
         ))
         .write(codex_home.path())?;
+    // boa-codex: the parent thread runs on gpt-5.4 and spawns the child on REQUESTED_MODEL, so
+    // the endpoint has to serve both names.
+    write_served_models_cache(codex_home.path(), "gpt-5.4", REQUESTED_MODEL).await?;
 
     let mut mcp = TestAppServer::builder()
         .with_codex_home(codex_home.path())
@@ -3856,30 +3908,66 @@ async fn turn_start_emits_spawn_agent_item_with_model_metadata_v2() -> Result<()
 
     // boa-codex: analytics events are gone (`analytics/src/client.rs`), so the child's own
     // model requests tell the test that its turn ran.
-    // A mock records every request it is asked about, so look for the child's own thread.
-    timeout(DEFAULT_READ_TIMEOUT, async {
-        // The mock answers only a request that carries the child's own tool call, so every request it
-        // recorded is the child's. No request names the thread that sent it.
-        while child_follow_up.requests().is_empty() {
+    //
+    // boa-codex: a mount's request log holds every request the mock server tried it on, not only the
+    // requests it answered. `impl Match for ResponseMock::matches`
+    // (`core/tests/common/responses.rs`) records the request and returns `true`, and that matcher is
+    // mounted before the body matcher that picks who answers, while `wiremock` walks the mounted mocks
+    // in mount order and stops at the first full match. So the log of the child's mount also holds the
+    // parent's follow-up - a request that mount refused - and element zero of it is the parent, not
+    // the child. Read every mount's log, which together hold every request the scenario sent, and ask
+    // for the one that names the model the spawn asked for: only the child runs on it.
+    let recorded_requests = || {
+        [
+            &_parent_turn,
+            &child_turn,
+            &child_follow_up,
+            &_parent_follow_up,
+        ]
+        .into_iter()
+        .flat_map(|mount| mount.requests())
+        .collect::<Vec<_>>()
+    };
+    let from_spawned_model = |request: &responses::ResponsesRequest| {
+        request.body_json()["model"].as_str() == Some(REQUESTED_MODEL)
+    };
+    // The child's request is the one that names the model the spawn asked for. It is the only proof
+    // this build leaves that the child's own session reached its endpoint.
+    let child = timeout(DEFAULT_READ_TIMEOUT, async {
+        loop {
+            if let Some(request) = recorded_requests()
+                .into_iter()
+                .find(|request| from_spawned_model(request))
+            {
+                return Ok::<responses::ResponsesRequest, anyhow::Error>(request);
+            }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
     })
     .await
-    .context("child should finish its tool call")?;
-    let child = child_turn
-        .requests()
-        .into_iter()
-        .next()
-        .context("child should issue a model request")?;
+    .map_err(anyhow::Error::from)
+    .and_then(|request| request)
+    .context("the spawned agent should send a model request of its own")?;
     assert!(
         child.header("x-openai-subagent").is_some(),
         "a subagent's request says which kind of agent is asking, and that is all it says"
     );
     let child_request = child.body_json();
-    let child_turn_id = responses::body_item_turn_ids(&child_request)
-        .pop()
-        .context("the items of the child's turn mark it")?;
-    assert_ne!(child_turn_id, turn.turn.id);
+    // boa-codex: a turn used to mark the items it produced with its own turn id, in each item's
+    // `internal_chat_message_metadata_passthrough`. That marker is session identity, and a configured
+    // endpoint is sent none of it: `ModelClient::build_responses_request` drops the whole metadata
+    // object from every input item unless the provider is OpenAI's own service
+    // (`core/src/client.rs`, `if !is_openai { item.clear_internal_chat_message_metadata_passthrough() }`),
+    // and boa-codex has no such endpoint (`ModelProviderInfo::is_openai` is the provider name, and
+    // `is_first_party_endpoint` says what a configured endpoint may be sent). So the child's request
+    // proves its turn only by the model it asks for and the subagent label above: no item names a
+    // turn, and nothing here can compare the child's turn with the parent's.
+    responses::assert_no_codex_identity(&child_request)?;
+    assert!(
+        responses::body_item_turn_ids(&child_request).is_empty(),
+        "a configured endpoint is sent no turn marker, in the child's request or anywhere else: {:?}",
+        responses::body_item_turn_ids(&child_request)
+    );
 
     // Reuse this live spawn setup to cover thread/delete's ThreadManager descendant path.
     let _: ThreadDeleteResponse = mcp
@@ -4415,6 +4503,10 @@ async fn turn_start_emits_spawn_agent_item_with_effective_role_model_metadata_v2
     MockResponsesConfig::new(&server.uri())
         .enable_feature(Feature::Collab)
         .write(codex_home.path())?;
+    // boa-codex: the thread and the custom role both run on ROLE_MODEL and `spawn_agent` names
+    // REQUESTED_MODEL, so the endpoint has to serve both. Written before the role table is
+    // appended to `config.toml`, because writing the cache edits that file.
+    write_served_models_cache(codex_home.path(), ROLE_MODEL, REQUESTED_MODEL).await?;
     std::fs::write(
         codex_home.path().join("custom-role.toml"),
         format!("model = \"{ROLE_MODEL}\"\nmodel_reasoning_effort = \"{ROLE_REASONING_EFFORT}\"\n",),

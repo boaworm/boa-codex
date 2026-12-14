@@ -615,13 +615,21 @@ async fn parent_response(
 async fn luna_response(state: &MockResponsesState, request: Value) -> Vec<Value> {
     // A classification request no longer names the thread it scores: the cache key that scoped it to a
     // thread is session identity and stays home from an endpoint that is not the first-party service.
-    // A sample of the root's own action is still told apart by what it scores - only the root makes
-    // collaboration calls - because the root's score must not wait on a gate that only a worker's
-    // review can release.
-    let is_root_sample = state.root_worker && {
-        let input = request["input"].to_string();
-        input.contains("spawn_agent") || input.contains("followup_task")
-    };
+    // What still tells a sample apart is the evidence it carries. Only a reviewed session that has a
+    // root above it is quoted at the root's conversation: that section is composed from the root
+    // snapshot (`guardian-context/src/authorization.rs`, `RootConversationSection`), which a root
+    // session does not have, and two other tests here split samples on the same marker
+    // (`guardian_v2.rs` and `guardian_goal_tests.rs`). So a worker's sample carries
+    // `>>> ROOT CONVERSATION START` and the root's own sample cannot.
+    //
+    // The distinction matters because the root's score must not wait on a gate that only a worker's
+    // review can release. Sniffing the body for a collaboration call called every worker's sample a
+    // root sample as well - the quoted root conversation names the `spawn_agent` call that made the
+    // worker - so the worker's score answered before the scenario had opened its review.
+    let scores_a_worker = request["input"]
+        .to_string()
+        .contains(">>> ROOT CONVERSATION START");
+    let is_root_sample = state.root_worker && !scores_a_worker;
     if !is_root_sample {
         let index = {
             let mut requests = state.luna_requests.lock().expect("Luna request lock");

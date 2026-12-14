@@ -95,7 +95,16 @@ decision = "prompt"
         .await?;
     let _: TurnStartResponse = timeout(read_timeout, app.read_response(request_id)).await??;
 
-    let request = timeout(read_timeout, app.read_stream_until_request_message()).await??;
+    // The rule in requirements.toml asks that `echo` be approved by the person using the client,
+    // so the wait for that request is the test. Say what a timeout means here: an unanswered
+    // `prompt` rule looks exactly like this, and the command runs anyway.
+    let request = match timeout(read_timeout, app.read_stream_until_request_message()).await {
+        Ok(request) => request?,
+        Err(_) => anyhow::bail!(
+            "the `prompt` rule for `echo` asked for an approval and none arrived within \
+             {read_timeout:?}: the command ran without asking"
+        ),
+    };
     let ServerRequest::CommandExecutionRequestApproval { request_id, params } = request else {
         anyhow::bail!("expected command approval, got {request:?}");
     };

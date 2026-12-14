@@ -36,9 +36,11 @@ use wiremock::matchers::path;
 ///
 /// A model request carries no thread id for an endpoint that is not the first-party service, so a
 /// spawned agent is found where it is registered rather than on the request it sends.
-async fn spawned_thread_ids(app: &mut TestAppServer) -> Result<Vec<String>> {
+async fn spawned_thread_ids(app: &mut TestAppServer, parent_id: &str) -> Result<Vec<String>> {
     let params = serde_json::from_value(json!({
+        "parentThreadId": parent_id,
         "sourceKinds": [ThreadSourceKind::SubAgentThreadSpawn],
+        "useStateDbOnly": true,
         "limit": 50,
     }))?;
     let listed: ThreadListResponse = app
@@ -229,7 +231,7 @@ async fn spawned_agent_inherits_selected_executor_skill(
     let requests = responses::received_responses_requests(&server).await;
     let mut catalogs = Vec::new();
     // The child's thread is found where it is registered, because no request names it.
-    let child_thread_ids = spawned_thread_ids(&mut app_server).await?;
+    let child_thread_ids = spawned_thread_ids(&mut app_server, &parent_id).await?;
     let child_thread_id = child_thread_ids
         .first()
         .cloned()

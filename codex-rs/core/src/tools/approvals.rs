@@ -1358,7 +1358,16 @@ impl Session {
                             .collect()
                     };
                     already_approved =
-                        unapproved.is_empty() && !new_paths && !network_without_a_tool;
+                        // An empty `probe_groups` is not an approval: a command of harmless words
+                        // alone names no tool the session can remember approving, so there is
+                        // nothing here for an earlier answer to have covered. That is exactly the
+                        // command an exec-policy rule asks a prompt about (`prompt` for `echo` in
+                        // `requirements.toml`), and it used to run in a fresh session as though it
+                        // had been approved for the session.
+                        !probe_groups.is_empty()
+                            && unapproved.is_empty()
+                            && !new_paths
+                            && !network_without_a_tool;
                     // Outside the sandbox nothing is added: the prompt says so itself.
                     let why = if sandbox_permissions.requires_escalated_permissions() {
                         None

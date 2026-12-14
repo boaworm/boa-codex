@@ -3,6 +3,7 @@ use app_test_support::MockResponsesConfig;
 use app_test_support::TestAppServer;
 use app_test_support::create_fake_parented_rollout_with_source;
 use app_test_support::create_fake_rollout;
+use app_test_support::write_models_cache_with_models;
 use codex_app_server_protocol::ReviewDelivery;
 use codex_app_server_protocol::ReviewStartParams;
 use codex_app_server_protocol::ReviewStartResponse;
@@ -22,6 +23,7 @@ use codex_app_server_protocol::TurnSteerResponse;
 use codex_app_server_protocol::UserInput as V2UserInput;
 use codex_features::Feature;
 use codex_protocol::ThreadId as CoreThreadId;
+use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::SubAgentSource;
 use core_test_support::responses;
@@ -588,12 +590,13 @@ async fn subagents_inherit_spawn_metadata_without_live_parent_updates(
     let _hold_parent = server.gate_response_event(&parent_wait);
     let release_child = server.gate_response_event(&child_wait);
     let codex_home = TempDir::new()?;
+    let model = if multi_agent_v2 {
+        "gpt-5.6-sol"
+    } else {
+        "gpt-5.6-luna"
+    };
     MockResponsesConfig::new(&server.uri().replacen("ws://", "http://", 1))
-        .with_model(if multi_agent_v2 {
-            "gpt-5.6-sol"
-        } else {
-            "gpt-5.6-luna"
-        })
+        .with_model(model)
         .with_provider_config("supports_websockets = true")
         .with_provider_config("supports_standalone_web_search = true")
         .enable_feature(Feature::StandaloneWebSearch)
@@ -602,6 +605,30 @@ async fn subagents_inherit_spawn_metadata_without_live_parent_updates(
             "[agents]\nmax_depth = 3\n[features.multi_agent_v2]\nenabled = {multi_agent_v2}"
         ))
         .write(codex_home.path())?;
+    if multi_agent_v2 {
+        // boa-codex: a provider whose `base_url` is the user's own server has no model catalog
+        // (`model-provider-info/src/lib.rs`, `is_local_endpoint`), so the server builds a
+        // one-entry catalog for the selected model out of local fallback metadata, whose
+        // `multi_agent_version` is `None` (`core/src/config/local_endpoint_catalog.rs`,
+        // `models-manager/src/model_info.rs`). A root thread gets the collaboration tools from
+        // the `[features].multi_agent_v2` switch alone, but a child is only given them when its
+        // *model* says v2 (`core/src/tools/spec_plan.rs`, `collab_tools_enabled`), so with no
+        // catalog the child's `spawn_agent` call is refused
+        // ("unsupported call: collaboration/spawn_agent") and no grandchild is ever asked for.
+        // Say what the endpoint serves, the way `thread_fork_multi_agent_tests.rs` does, with the
+        // entry the bundled catalog has for this model.
+        let served = codex_models_manager::bundled_models_response()?
+            .models
+            .into_iter()
+            .find(|entry| entry.slug == model)
+            .ok_or_else(|| anyhow::anyhow!("the bundled catalog should describe {model}"))?;
+        assert_eq!(
+            served.multi_agent_version,
+            Some(MultiAgentVersion::V2),
+            "{model} has to be a multi-agent v2 model for this test to spawn a grandchild"
+        );
+        write_models_cache_with_models(codex_home.path(), vec![served]).await?;
+    }
     let mut app_server = TestAppServer::builder()
         .with_codex_home(codex_home.path())
         .build_initialized_with_timeout(DEFAULT_READ_TIMEOUT)
@@ -675,6 +702,18 @@ async fn subagents_inherit_spawn_metadata_without_live_parent_updates(
     )
     .await?;
 
+    // boa-codex: this looked for a `### \`web__run\`` entry in the tool catalog a subagent is
+    // sent. That tool can never be there, for a subagent or for the root. It is contributed by
+    // the web-search extension and registered only while `standalone_web_search_enabled` holds
+    // (`core/src/tools/spec_plan.rs`, `append_extension_tool_executors`), and that asks the
+    // provider for `capabilities().web_search`, which every provider answers with `false`: a
+    // hosted-search service belongs to OpenAI's own API and this build talks only to
+    // self-hosted, OpenAI-compatible endpoints (`model-provider/src/capabilities.rs`,
+    // `ProviderCapabilities::default`). The `[model_providers.<id>.capabilities]` table can
+    // override `external_web_access` and `remote_compaction` only, so nothing in a
+    // configuration can turn it on. The `supports_standalone_web_search = true` and
+    // `web_search = "live"` above are what the extension itself reads, so the reachable half of
+    // the wiring stays exercised and the tool stays absent.
     for request in [&child_first, &grandchild] {
         let body = request.body_json();
         let tools = body["input"]
@@ -685,8 +724,12 @@ async fn subagents_inherit_spawn_metadata_without_live_parent_updates(
                     .rev()
                     .find(|item| item["type"] == "additional_tools")
             })
-            .unwrap_or(&body);
-        assert!(tools.to_string().contains("### `web__run`"));
+            .unwrap_or(&body)
+            .to_string();
+        assert!(
+            !tools.contains("web__run"),
+            "no provider in this build offers web search, so no agent is given `web__run`: {tools}"
+        );
     }
     // A subagent request carries no identity of its own, so it can neither forward a spoofed
     // thread or turn id nor inherit the parent's live metadata: there is nothing to inherit.

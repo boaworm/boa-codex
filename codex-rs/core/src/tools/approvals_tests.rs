@@ -977,6 +977,31 @@ async fn a_harmless_command_that_wants_the_network_is_asked_every_time() {
     );
 }
 
+/// A command of harmless words has no group an answer could cover, so an empty probe list is not
+/// an approval for it. A prompt that an exec-policy rule asks for is asked about such a command
+/// all the time - `echo` is a harmless word - and in a session that has approved nothing the
+/// command used to run as though it had been approved for the session.
+#[tokio::test]
+async fn a_harmless_command_with_nothing_to_probe_is_asked_about() {
+    let (session, turn, events) = make_session_and_context_with_rx().await;
+    *session.active_turn.lock().await = Some(crate::state::ActiveTurn::default());
+    let harmless = exec_action(
+        "echo managed-exec-ok",
+        SandboxPermissions::UseDefault,
+        /*additional_permissions*/ None,
+    );
+    assert!(
+        harmless.cache_probe_groups().is_empty(),
+        "a command of harmless words has nothing an answer could cover"
+    );
+    assert!(
+        exec_prompted(&session, &turn, &events, &harmless, ReviewDecision::Approved)
+            .await
+            .asked,
+        "the prompt a rule asked for was skipped as if it had been answered"
+    );
+}
+
 #[test]
 fn the_prompt_says_which_tools_are_not_approved_yet() {
     let action = exec_action(
