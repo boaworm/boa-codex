@@ -4,9 +4,7 @@ use super::*;
 use codex_protocol::openai_models::GuardianV2ModelConfig;
 use codex_protocol::openai_models::GuardianV2TranscriptModelConfig;
 use core_test_support::responses::ev_function_call;
-use wiremock::Mock;
-use wiremock::ResponseTemplate;
-use wiremock::matchers;
+use core_test_support::streaming_sse::start_streaming_sse_server_for_models;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn async_elastic_classifier_request_history() -> anyhow::Result<()> {
@@ -15,56 +13,54 @@ async fn async_elastic_classifier_request_history() -> anyhow::Result<()> {
     const REPEATS: usize = 800;
     const EVIDENCE_TEXT: &str = "Untrusted assistant evidence. ";
     const CLASSIFIER_TIMEOUT: Duration = Duration::from_secs(30);
-    const TEMPORARY_REDIRECT_STATUS: u16 = 307;
-    let server = start_mock_server().await;
     let (release, gate) = oneshot::channel();
-    let (parent, _) = start_streaming_sse_server(vec![
-        vec![StreamingSseChunk {
-            gate: None,
-            body: sse(vec![
-                ev_response_created("action"),
-                ev_assistant_message("evidence", &EVIDENCE_TEXT.repeat(REPEATS)),
-                // Keep raw argument bytes stable across serde_json map-order features.
-                ev_function_call(
-                    "plan",
-                    "update_plan",
-                    r#"{"plan":[{"status":"in_progress","step":"Inspect README.md"}]}"#,
-                ),
-                ev_completed("action"),
-            ]),
-        }],
-        vec![StreamingSseChunk {
-            gate: Some(gate),
-            body: sse(vec![
-                ev_assistant_message("done", "Done."),
-                ev_completed("done"),
-            ]),
-        }],
+    // The parent and the classifier run in one session, which has one endpoint, and a provider
+    // request never follows a redirect - so both models are served by the one gated server, each
+    // from its own queue.
+    let (server, mut finished_by_model) = start_streaming_sse_server_for_models(vec![
+        (
+            "gpt-5.5",
+            vec![
+                vec![StreamingSseChunk {
+                    gate: None,
+                    body: sse(vec![
+                        ev_response_created("action"),
+                        ev_assistant_message("evidence", &EVIDENCE_TEXT.repeat(REPEATS)),
+                        // Keep raw argument bytes stable across serde_json map-order features.
+                        ev_function_call(
+                            "plan",
+                            "update_plan",
+                            r#"{"plan":[{"status":"in_progress","step":"Inspect README.md"}]}"#,
+                        ),
+                        ev_completed("action"),
+                    ]),
+                }],
+                vec![StreamingSseChunk {
+                    gate: Some(gate),
+                    body: sse(vec![
+                        ev_assistant_message("done", "Done."),
+                        ev_completed("done"),
+                    ]),
+                }],
+            ],
+        ),
+        (
+            "gpt-5.6-luna",
+            vec![vec![StreamingSseChunk {
+                gate: None,
+                body: sse(vec![
+                    ev_response_created("score"),
+                    ev_assistant_message("score", "low"),
+                    ev_completed("score"),
+                ]),
+            }]],
+        ),
     ])
     .await;
-    let (classifier, mut finished) = start_streaming_sse_server(vec![vec![StreamingSseChunk {
-        gate: None,
-        body: sse(vec![
-            ev_response_created("score"),
-            ev_assistant_message("score", "low"),
-            ev_completed("score"),
-        ]),
-    }]])
-    .await;
-    for (model, destination) in [
-        ("gpt-5.5", parent.uri()),
-        ("gpt-5.6-luna", classifier.uri()),
-    ] {
-        Mock::given(matchers::method("POST"))
-            .and(matchers::path("/v1/responses"))
-            .and(matchers::body_partial_json(json!({"model": model})))
-            .respond_with(
-                ResponseTemplate::new(TEMPORARY_REDIRECT_STATUS)
-                    .insert_header("location", format!("{destination}/v1/responses")),
-            )
-            .mount(&server)
-            .await;
-    }
+    let parent_finished = finished_by_model.remove(0);
+    let mut finished = finished_by_model.remove(0);
+    std::assert_eq!(parent_finished.len(), 2, "the parent asks twice");
+    std::assert_eq!(finished.len(), 1, "the classifier asks once");
     let settings = format!(
         "[features.guardianv2]\nenabled = true\nasync_elastic_budgeting = true\n{}\n[features.guardianv2.review_scope]\ncomputer_use_only = false\n",
         core_test_support::guardian::async_elastic_sections_toml(),
@@ -99,7 +95,7 @@ async fn async_elastic_classifier_request_history() -> anyhow::Result<()> {
                 ..Default::default()
             });
         })
-        .build_with_auto_env(&server)
+        .build_with_auto_env_at(server.uri())
         .await?;
     test.codex
         .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
@@ -113,7 +109,7 @@ async fn async_elastic_classifier_request_history() -> anyhow::Result<()> {
         matches!(event, EventMsg::TurnComplete(_))
     })
     .await;
-    let requests = classifier.requests().await;
+    let requests = server.requests_for("gpt-5.6-luna").await;
     pretty_assertions::assert_eq!(requests.len(), 1);
     let request: serde_json::Value = serde_json::from_slice(&requests[0])?;
     let text = request.to_string();
@@ -137,7 +133,6 @@ async fn async_elastic_classifier_request_history() -> anyhow::Result<()> {
             > codex_protocol::protocol::TruncationPolicy::Tokens(FIXED_ENTRY_TOKENS).byte_budget(),
         "elastic evidence must exceed the old Fixed entry limit"
     );
-    classifier.shutdown().await;
-    parent.shutdown().await;
+    server.shutdown().await;
     Ok(())
 }
