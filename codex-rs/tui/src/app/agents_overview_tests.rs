@@ -1936,7 +1936,12 @@ async fn overview_selection_applies_user_permissions_only_to_unloaded_threads() 
     trust_fixture_folders(&mut app);
     std::fs::write(
         app.config.codex_home.join("config.toml"),
-        "[tui]\nresume_cwd = \"session\"\n",
+        // While the cwd confinement is active nothing may pick the automatic reviewer, so
+        // boa-codex caps `allowed_approvals_reviewers` to `user` and drops the requirement
+        // (`ConfigLayerStack::cap_approvals_reviewer_to_user`, core/src/config/mod.rs). This
+        // test is about a managed requirement that refuses a cold resume, so it lifts the
+        // confinement the way the product's own warning tells a user to.
+        "features.allow_outside_writes = true\n[tui]\nresume_cwd = \"session\"\n",
     )?;
     let mut server_config = app.config.clone();
     server_config
@@ -2009,7 +2014,8 @@ async fn overview_selection_applies_user_permissions_only_to_unloaded_threads() 
             // A session-only /permissions choice must survive subsequent cold resumes.
             std::fs::write(
                 app.config.codex_home.join("config.toml"),
-                "approvals_reviewer = \"auto_review\"\n[tui]\nresume_cwd = \"session\"\n",
+                // The confinement stays lifted for the resumes that follow this rewrite.
+                "approvals_reviewer = \"auto_review\"\nfeatures.allow_outside_writes = true\n[tui]\nresume_cwd = \"session\"\n",
             )?;
             app.harness_overrides.sandbox_mode =
                 Some(codex_protocol::config_types::SandboxMode::WorkspaceWrite);
@@ -2919,6 +2925,10 @@ async fn command_center_handles_resume_failure_and_success() -> Result<()> {
 #[tokio::test]
 async fn command_center_attach_conflict_opens_read_only_and_retries() -> Result<()> {
     let mut app = Box::pin(make_test_app()).await;
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_test_writer()
+        .try_init();
     trust_fixture_folders(&mut app);
     std::fs::write(
         app.config.codex_home.join("config.toml"),
