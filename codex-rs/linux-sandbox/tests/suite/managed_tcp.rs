@@ -85,6 +85,14 @@ fn namespace_skip_reason(step: &str, error: &io::Error) -> String {
     )
 }
 
+/// Whether this kernel restricts unprivileged user-namespace creation right now. Read
+/// here rather than through `apparmor_userns_denial_hint`, so a test compares the skip
+/// reason against the host instead of against the code that produced it.
+fn userns_restriction_is_on() -> bool {
+    std::fs::read_to_string("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
+        .is_ok_and(|value| value.trim() == "1")
+}
+
 /// The report a probe child writes when no step was refused, so the parent always gets
 /// an answer and a silent child is never read as permission to run the tests.
 const PROBE_OK: (u32, i32) = (u32::MAX, 0);
@@ -283,17 +291,19 @@ fn the_namespace_skip_reason_names_the_setting_a_host_restricts() {
         );
         assert_eq!(
             reason.contains("apparmor_restrict_unprivileged_userns"),
-            std::fs::read_to_string("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
-                .is_ok_and(|value| value.trim() == "1"),
+            userns_restriction_is_on(),
             "{reason}"
         );
     }
 }
 
 /// The probe has to name the step it was refused at, which is how the tests skip on the
-/// Ubuntu host where `unshare(2)` is allowed and the `uid_map` write is not. The kernel
-/// rejects a map line it cannot parse whoever writes it, so asking the probe child to
-/// write one checks that report path without needing such a host.
+/// Ubuntu host where `unshare(2)` is allowed and the `uid_map` write is not. Two hosts
+/// answer a map line they cannot parse differently: one that allows the ID map write
+/// rejects the line with `EINVAL`, and one that restricts unprivileged user namespaces
+/// refuses the write itself with `EPERM`, before the kernel looks at the contents. Either
+/// way the report names a step, so both are reported; only the first can be held to an
+/// errno.
 #[test]
 fn the_namespace_probe_names_the_step_it_was_refused_at() {
     let (step, error) = match namespace_probe("not an ID map line\n", "not an ID map line\n") {
@@ -305,9 +315,26 @@ fn the_namespace_probe_names_the_step_it_was_refused_at() {
     };
     let reason = namespace_skip_reason(step, &error);
     if step != USER_NAMESPACE_STEPS[1] {
-        // This host refused the `unshare(2)` call, so the probe never reached the map
-        // write. The reason still names the step the child did get refused at.
-        eprintln!("namespace probe was refused before the ID map write: {reason}");
+        // The child never reached the unparseable `uid_map` line, because this host
+        // refused the step it stopped at. Report the step it did refuse.
+        eprintln!("namespace probe was refused at another step: {reason}");
+        return;
+    }
+    if error.raw_os_error() == Some(libc::EPERM) {
+        // This host refuses the ID map write itself and checks that before it parses the
+        // line, so the malformed line was never read and says nothing about it. That is
+        // the refusal these tests skip on, so report it like the refusals above and leave
+        // the assertions about the line's contents to a host that allows the write.
+        eprintln!("this host refuses the ID map write itself: {reason}");
+        assert!(
+            reason.contains("Operation not permitted (os error 1)"),
+            "{reason}"
+        );
+        assert_eq!(
+            reason.contains("apparmor_restrict_unprivileged_userns"),
+            userns_restriction_is_on(),
+            "{reason}"
+        );
         return;
     }
     eprintln!("namespace skip reason for a refused ID map write: {reason}");
@@ -345,8 +372,7 @@ fn a_foreign_id_map_is_refused_at_the_step_that_names_it() {
     }
     assert_eq!(
         reason.contains("apparmor_restrict_unprivileged_userns"),
-        std::fs::read_to_string("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
-            .is_ok_and(|value| value.trim() == "1"),
+        userns_restriction_is_on(),
         "{reason}"
     );
 }
