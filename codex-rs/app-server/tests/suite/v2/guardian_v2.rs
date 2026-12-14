@@ -905,7 +905,8 @@ async fn guardian_v2_routes_scoped_tool_approvals(
         ))
         // boa-codex: this is the Guardian fixture, and while the cwd confinement is active the
         // server answers `approvals_reviewer = "auto_review" is ignored`, force-disables Guardian
-        // v2 and scores nothing. Lifting it here reaches the 30 tests that call this one.
+        // v2 and scores nothing. Lifting it here reaches the 50 tests that call this one, most of
+        // them `#[test_case]` cases.
         .enable_feature(Feature::GuardianApproval)
         .lift_cwd_confinement();
     if lifecycle.has_user_input() || lifecycle.has_root_user_input() {
