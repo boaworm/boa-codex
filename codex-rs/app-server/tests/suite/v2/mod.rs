@@ -28,6 +28,8 @@ mod connection_handling_websocket_compression;
 #[cfg(unix)]
 mod connection_handling_websocket_unix;
 mod current_time;
+#[path = "cwd_confinement_tests.rs"]
+mod cwd_confinement;
 mod daemon_update_recovery;
 mod dynamic_tools;
 mod environment_add;
