@@ -386,8 +386,16 @@ allow_outside_writes = true
                     "tool_output_token_limit".to_string(),
                     json!(250),
                 )])),
+                // boa-codex: a model on a local endpoint gets 10k tokens of tool output instead
+                // of the 10 KB fallback (`local_model_info` in
+                // `models-manager/src/model_info.rs`), and 10k tokens is more than this
+                // scenario's 40 KiB reference file, so the read would arrive in one page. Pin the
+                // page budget to keep the reference paginated.
                 ExecutorSkillScenario::ExplicitOnly | ExecutorSkillScenario::RestrictedVisible => {
-                    None
+                    Some(HashMap::from([(
+                        "tool_output_token_limit".to_string(),
+                        json!(2_000),
+                    )]))
                 }
             },
             selected_capability_roots: Some(vec![SelectedCapabilityRoot {
