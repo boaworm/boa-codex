@@ -38,7 +38,7 @@ fn tui_mode_picker_applies_only_after_restart() -> Result<()> {
             );
             terminal.ensure_running()?;
         }
-        assert_eq!(terminal.parser.screen().alternate_screen(), current);
+        assert_eq!(terminal.screen().alternate_screen(), current);
         if launch == 2 {
             break;
         }
@@ -53,7 +53,7 @@ fn tui_mode_picker_applies_only_after_restart() -> Result<()> {
         } else {
             "Saved TUI mode: Fullscreen"
         })?;
-        assert_eq!(terminal.parser.screen().alternate_screen(), current);
+        assert_eq!(terminal.screen().alternate_screen(), current);
         let saved: toml::Value = toml::from_str(&std::fs::read_to_string(&path)?)?;
         assert_eq!(
             saved["tui"]["fullscreen_transcript"].as_bool(),

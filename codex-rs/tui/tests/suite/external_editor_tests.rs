@@ -78,9 +78,7 @@ fn external_editors_keep_the_screen_and_return_the_draft() -> Result<()> {
                 ensure!(terminal.screen_contains("Boa-Codex"));
                 ensure!(terminal.screen_contains("GPT-5.6-Terra"));
             }
-            ensure!(
-                terminal.parser.screen().mouse_protocol_mode() == vt100::MouseProtocolMode::None
-            );
+            ensure!(terminal.screen().mouse_protocol_mode() == vt100::MouseProtocolMode::None);
             if fullscreen {
                 visible = Some(
                     terminal
@@ -106,7 +104,7 @@ fn external_editors_keep_the_screen_and_return_the_draft() -> Result<()> {
         // SAFETY: tcgetattr succeeded and initialized mode.
         let mode = unsafe { mode.assume_init() };
         ensure!(mode.c_lflag & (libc::ICANON | libc::ECHO) == 0);
-        ensure!(terminal.parser.screen().alternate_screen() == fullscreen);
+        ensure!(terminal.screen().alternate_screen() == fullscreen);
         terminal.write_input(b"!")?;
         terminal.wait_for_screen("edited draft!")?;
         if let Some(visible) = visible {
