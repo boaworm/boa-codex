@@ -878,10 +878,15 @@ async fn apply_patch_cli_rejects_path_traversal_outside_workspace() -> Result<()
         .await?;
 
     let out = harness.apply_patch_output(call_id).await;
+    // boa-codex: the target is `cwd`'s parent, which is `$TMPDIR` - `/tmp` in a normal run - and
+    // a folder directly below the root can never be granted, so the patch is refused by
+    // `allowed_folder_grant` (`core/src/tools/handlers/apply_patch.rs`) instead of reaching the
+    // approval check that answers "patch rejected: writing outside of the project; rejected by
+    // user approval settings" (`core/src/safety.rs`). Either refusal is fine; the assertion below
+    // that nothing was written is the subject.
     assert!(
-        out.contains(
-            "patch rejected: writing outside of the project; rejected by user approval settings"
-        ),
+        out.contains("patch rejected: writing outside of the project")
+            || out.contains("apply_patch cannot change"),
         "expected rejection message for path traversal: {out}"
     );
     assert!(
@@ -1450,10 +1455,12 @@ async fn apply_patch_cli_rejects_move_path_traversal_outside_workspace() -> Resu
         .await?;
 
     let out = harness.apply_patch_output(call_id).await;
+    // boa-codex: see the note in `apply_patch_cli_rejects_path_traversal_outside_workspace`; a
+    // target folder that can never be granted is refused by `allowed_folder_grant`
+    // (`core/src/tools/handlers/apply_patch.rs`) before the approval check is consulted.
     assert!(
-        out.contains(
-            "patch rejected: writing outside of the project; rejected by user approval settings"
-        ),
+        out.contains("patch rejected: writing outside of the project")
+            || out.contains("apply_patch cannot change"),
         "expected rejection message for path traversal: {out}"
     );
     assert!(
