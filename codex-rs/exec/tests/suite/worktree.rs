@@ -12,6 +12,7 @@ use pretty_assertions::assert_eq;
 use serde_json::Value;
 use std::fs;
 use std::path::Path;
+use std::path::PathBuf;
 use std::process::Command;
 use std::process::Output;
 use std::sync::Arc;
@@ -52,6 +53,35 @@ fn started_thread(output: Output) -> anyhow::Result<String> {
         .and_then(|event| event["thread_id"].as_str())
         .map(str::to_owned)
         .context("exec should report its thread id")
+}
+
+/// The folder the session of a captured request runs in, read from the environment context the
+/// product added to it.
+///
+/// A forked session's history carries the turn it forked from as well, whose context names the
+/// checkout that turn ran in, so the one that belongs to `checkout_root` is the one that says
+/// where this session started. A request that names no folder inside the new checkout is not a
+/// run of the checkout this iteration made, which is the fixture's problem rather than the
+/// product's, and is reported as one.
+fn session_cwd(context: &str, checkout_root: &Path) -> anyhow::Result<PathBuf> {
+    const OPEN: &str = "<cwd>";
+    const CLOSE: &str = "</cwd>";
+    let inside = context
+        .match_indices(OPEN)
+        .filter_map(|(starts_at, _)| {
+            context[starts_at + OPEN.len()..]
+                .split_once(CLOSE)
+                .map(|(cwd, _)| PathBuf::from(cwd))
+        })
+        .filter(|cwd| cwd.starts_with(checkout_root))
+        .last()
+        .with_context(|| {
+            format!(
+                "no environment context names a folder inside {}",
+                checkout_root.display()
+            )
+        })?;
+    fs::canonicalize(&inside).with_context(|| format!("resolve {}", inside.display()))
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -217,8 +247,15 @@ async fn worktree_start_and_fork_use_host_pool_and_preserve_legacy_resume() -> a
         // starts: `-C <source>/extra`, and a fork of the legacy thread whose saved cwd is
         // `extra`, both start one folder below the checkout root, where those instructions are
         // a parent item and have to stay out of the prompt.
+        //
+        // Where the session started is not in the checkout record: `WorktreeManager::list` joins
+        // the *source's* own position inside its repository onto the new root, and the source here
+        // is the repository root, so every checkout it reports has its root as its cwd, forked or
+        // not. The folder the request was made from is what the assertion is about, and the
+        // product writes that into the request's environment context.
         let checkout_root = fs::canonicalize(&checkout.root)?;
-        if checkout_cwd.as_path() == checkout_root.as_path() {
+        let started_in = session_cwd(&context, &checkout.root)?;
+        if started_in == checkout_root {
             assert!(
                 context.contains("managed checkout instructions"),
                 "the cwd's own AGENTS.md must reach the prompt: {context}"
