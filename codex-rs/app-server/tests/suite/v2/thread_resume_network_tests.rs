@@ -124,6 +124,12 @@ allow_local_binding = true
         .with_approval_policy("on-request")
         .with_root_config("default_permissions = \":danger-full-access\"")
         .enable_feature(Feature::UnifiedExec)
+        // boa-codex: this second configuration replaces the first one in the same Codex home,
+        // so the resumed session runs in a process that has to lift the confinement again. Left
+        // installed, it confines the resumed read-only session to its own cwd, and the reused
+        // probe - this test binary in the cargo target dir, outside that cwd - is not readable
+        // there, so `env` cannot exec it and the probe exits 127.
+        .lift_cwd_confinement()
         .write(codex_home.path())?;
     let mut app = TestAppServer::builder()
         .with_codex_home(codex_home.path())
