@@ -1789,6 +1789,126 @@ fn helper_executable_under_a_writable_root_keeps_its_write_access() {
     assert!(!is_read_only_bound(&args.args, &helper), "{:?}", args.args);
 }
 
+/// The rule that keeps a deny mask one bubblewrap can mount, read straight off the predicate, so
+/// it can be checked without a host `/tmp`: `create_filesystem_args` needs one for the daemon
+/// socket directory every sandbox hides.
+#[test]
+fn a_deny_mask_only_goes_where_the_view_has_a_destination_for_it() {
+    let temp_dir = TempDir::new().expect("temp dir");
+    let root = temp_dir.path().canonicalize().expect("canonical temp dir");
+    let view_root = root.join("workspace");
+    let outside = root.join("elsewhere");
+    std::fs::create_dir_all(&view_root).expect("create view root");
+    std::fs::create_dir_all(view_root.join("plain")).expect("create plain dir");
+    std::fs::create_dir_all(outside.join("sessions")).expect("create outside sessions");
+    // A mask on a directory mounts on the location its name opens, not on the name.
+    std::os::unix::fs::symlink(outside.join("sessions"), view_root.join("link-out"))
+        .expect("link out of the view");
+    std::os::unix::fs::symlink(view_root.join("plain"), view_root.join("link-in"))
+        .expect("link inside the view");
+
+    let view = vec![view_root.clone()];
+
+    // The name is inside the mounted root, so the mount has a destination.
+    assert!(masked_path_reaches_the_sandbox_view(
+        view_root.join("secret").as_path(),
+        Some(&view)
+    ));
+    // A name outside every mounted root is not in the sandbox at all: there is nothing to
+    // mount on and nothing to hide.
+    assert!(
+        !masked_path_reaches_the_sandbox_view(outside.join("sessions").as_path(), Some(&view)),
+        "the empty root already hides this"
+    );
+    // A link into that folder has no destination either, because the mount follows the link.
+    assert!(
+        !masked_path_reaches_the_sandbox_view(view_root.join("link-out").as_path(), Some(&view)),
+        "bubblewrap would stop on the location the link opens"
+    );
+    // A link that stays inside the view keeps its mask: the location it opens is mounted.
+    assert!(masked_path_reaches_the_sandbox_view(
+        view_root.join("link-in").as_path(),
+        Some(&view)
+    ));
+    // The view that shows the whole file system has a destination for every name.
+    assert!(masked_path_reaches_the_sandbox_view(
+        outside.join("sessions").as_path(),
+        None
+    ));
+}
+
+/// A `sessions` folder symlinked out of the Codex home put two unreachable masks in every
+/// confined command of the session: the confinement denies the name *and* the location the link
+/// opens (`secret_denial_locations`), and bubblewrap can mount on neither when the location is
+/// outside the sandbox, so it died with `Can't mount tmpfs on <path>: No such file or directory`
+/// before the command ran. A denied name that *is* inside a mounted root must still be masked.
+#[test]
+fn a_denied_name_the_sandbox_view_cannot_reach_is_not_masked() {
+    let temp_dir = TempDir::new().expect("temp dir");
+    let root = temp_dir.path().canonicalize().expect("canonical temp dir");
+    let workspace = root.join("workspace");
+    let secret = workspace.join("secret");
+    let codex_home = root.join("home");
+    let external_sessions = root.join("external").join("sessions");
+    std::fs::create_dir_all(&secret).expect("create secret dir");
+    std::fs::create_dir_all(&codex_home).expect("create codex home");
+    std::fs::create_dir_all(&external_sessions).expect("create external sessions");
+    std::os::unix::fs::symlink(&external_sessions, codex_home.join("sessions"))
+        .expect("link the sessions folder");
+
+    let entry = |path: &std::path::Path, access| FileSystemSandboxEntry {
+        path: AbsolutePathBuf::from_absolute_path(path)
+            .expect("absolute path")
+            .into(),
+        access,
+        missing_path_behavior: None,
+    };
+    let policy = FileSystemSandboxPolicy::restricted(vec![
+        entry(&workspace, FileSystemAccessMode::Write),
+        entry(&secret, FileSystemAccessMode::Deny),
+        entry(&codex_home.join("sessions"), FileSystemAccessMode::Deny),
+        entry(&external_sessions, FileSystemAccessMode::Deny),
+    ]);
+
+    let args = create_filesystem_args(&policy, &workspace, BwrapOptions::default())
+        .expect("filesystem args");
+
+    let masked: Vec<&str> = args
+        .args
+        .windows(2)
+        .filter(|window| window[0] == "--tmpfs")
+        .map(|window| window[1].as_str())
+        .collect();
+
+    let secret_str = path_to_string(&secret);
+    assert!(
+        masked.contains(&secret_str.as_str()),
+        "a denied name inside the mounted root keeps its mask: {:?}",
+        args.args
+    );
+    let sessions_path = codex_home.join("sessions");
+    let sessions_str = path_to_string(&sessions_path);
+    let external_str = path_to_string(&external_sessions);
+    assert!(
+        !masked.contains(&sessions_str.as_str()),
+        "the link has nothing behind it inside the sandbox: {:?}",
+        args.args
+    );
+    assert!(
+        !masked.contains(&external_str.as_str()),
+        "the location the link opens is outside the sandbox: {:?}",
+        args.args
+    );
+    let workspace_str = path_to_string(&workspace);
+    assert!(
+        args.args
+            .windows(3)
+            .any(|window| window == ["--bind", workspace_str.as_str(), workspace_str.as_str()]),
+        "the command still gets its own root: {:?}",
+        args.args
+    );
+}
+
 #[test]
 fn split_policy_reapplies_unreadable_carveouts_after_writable_binds() {
     let temp_dir = TempDir::new().expect("temp dir");
