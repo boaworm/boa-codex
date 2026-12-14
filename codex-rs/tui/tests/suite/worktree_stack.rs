@@ -3,6 +3,7 @@
 //! Uses the CLI binary when available (including Bazel CI) to cover its dispatch frames.
 
 use super::focus_palette::PtyCodex;
+use super::focus_palette::serve_probe_model;
 use super::focus_palette::write_test_config;
 use anyhow::Result;
 use anyhow::ensure;
@@ -61,12 +62,14 @@ async fn picker_side_worktree_fork_and_cd_run_on_the_production_stack() -> Resul
     write_test_config(codex_home.path(), &root)?;
     let server = responses::start_mock_server().await;
     let config_path = codex_home.path().join("config.toml");
-    let config = fs::read_to_string(&config_path)?
-        .replace("model_provider = \"openai\"", "model_provider = \"test\"");
+    // The harness selects `local-test` for the startup probe, so this server answers it and is
+    // declared under that id; a second provider id would be picked over by the selection.
+    serve_probe_model(&server).await;
+    let config = fs::read_to_string(&config_path)?;
     fs::write(
         &config_path,
         format!(
-            "{config}\n[model_providers.test]\nname = \"Mock\"\nbase_url = \"{}/v1\"\nwire_api = \"responses\"\nrequires_openai_auth = false\nsupports_websockets = false\n",
+            "{config}\n[model_providers.local-test]\nname = \"Mock\"\nbase_url = \"{}/v1\"\nwire_api = \"responses\"\nrequires_openai_auth = false\nsupports_websockets = false\n",
             server.uri()
         ),
     )?;

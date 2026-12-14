@@ -1,6 +1,7 @@
 //! Exercises automatic title generation alongside a foreground skill installation prompt.
 
 use super::focus_palette::PtyCodex;
+use super::focus_palette::serve_probe_model;
 use super::focus_palette::write_test_config;
 use anyhow::Result;
 use core_test_support::responses;
@@ -33,6 +34,8 @@ async fn automatic_title_after_continue_anyway() -> Result<()> {
     )?;
 
     let server = responses::start_mock_server().await;
+    // The harness selects `local-test` for the startup probe, so this server has to answer it.
+    serve_probe_model(&server).await;
     responses::mount_response_handler(&server, |request| {
         let (id, message) = if request.body_json()["text"]["format"]["type"] == "json_schema" {
             ("title", r#"{"title":"Check service health"}"#)
@@ -50,7 +53,7 @@ async fn automatic_title_after_continue_anyway() -> Result<()> {
         .open(home.path().join("config.toml"))?;
     writeln!(
         config,
-        "[model_providers.test]
+        "[model_providers.local-test]
 name = 'Mock'
 base_url = '{}/v1'
 wire_api = 'responses'
@@ -63,8 +66,6 @@ status_line = ['thread-title']",
         &cwd,
         home,
         &[
-            "-c",
-            "model_provider='test'",
             "-c",
             "approval_policy='on-request'",
             "$ping the service",

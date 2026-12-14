@@ -7,6 +7,12 @@ use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::process::Child;
 use std::process::Command;
+use std::net::TcpListener;
+use std::net::TcpStream;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::thread;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -180,6 +186,187 @@ fn fullscreen_transcript_can_opt_out_to_terminal_scrollback() -> Result<()> {
     Ok(())
 }
 
+/// Provider id the spawned Codex probes and selects, the same id the in-process test hook
+/// registers (`codex_model_provider_info::TEST_LOCAL_ENDPOINT_ID`).
+pub(super) const PTY_ENDPOINT_PROVIDER: &str = "local-test";
+
+/// Model the fixture endpoint serves: the slug every fixture's `model = "gpt-5.6-terra"` names,
+/// so the header keeps showing "GPT-5.6-Terra" after the endpoint picks the model.
+pub(super) const PTY_SERVED_MODEL: &str = "gpt-5.6-terra";
+
+/// Marks the two blocks this harness writes, so restarting a test with the same `CODEX_HOME`
+/// replaces them instead of appending a second `[model_providers.local-test]` table.
+const SELECTION_BEGIN: &str = "# >>> pty endpoint selection >>>";
+const SELECTION_END: &str = "# <<< pty endpoint selection <<<";
+const PROVIDER_BEGIN: &str = "# >>> pty endpoint <<<";
+const PROVIDER_END: &str = "# <<< pty endpoint <<<";
+
+/// A local OpenAI-compatible endpoint that answers `GET /v1/models`, which is what the startup
+/// probe asks a configured provider before the session can begin.
+///
+/// boa-codex opens the "Select a model endpoint" picker at startup and does not continue until an
+/// endpoint that is *up and serving a model* is picked, and with `oss_provider` naming one
+/// endpoint it still requires that endpoint to answer ("the local endpoint is not serving a
+/// model"). So the port 9 (discard) endpoint that a config-only test can get away with
+/// (`cli/tests/common/mod.rs`) stops a PTY test before its first screen.
+/// `core/tests/common/test_codex_exec.rs::serve_one_model` is the same fixture for `codex exec`.
+pub(super) struct LocalEndpoint {
+    address: std::net::SocketAddr,
+    base_url: String,
+    stop: Arc<AtomicBool>,
+    server: Option<thread::JoinHandle<()>>,
+}
+
+impl LocalEndpoint {
+    fn start() -> Result<Self> {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .context("bind a local model endpoint for the spawned Codex")?;
+        let address = listener.local_addr()?;
+        let base_url = format!("http://{address}/v1");
+        let stop = Arc::new(AtomicBool::new(false));
+        let server = {
+            let stop = Arc::clone(&stop);
+            thread::spawn(move || {
+                let body = format!(
+                    "{{\"data\":[{{\"id\":\"{PTY_SERVED_MODEL}\",\"object\":\"model\"}}],\"models\":[]}}"
+                );
+                let length = body.len();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \
+                     {length}\r\nConnection: close\r\n\r\n{body}"
+                );
+                while !stop.load(Ordering::Relaxed) {
+                    let Ok((mut stream, _)) = listener.accept() else {
+                        return;
+                    };
+                    // Read the request before answering, so the client is not reset mid-request.
+                    let mut byte = [0_u8; 1];
+                    let mut header = Vec::new();
+                    while let Ok(1) = stream.read(&mut byte) {
+                        header.push(byte[0]);
+                        if header.ends_with(b"\r\n\r\n") || header.len() > 8192 {
+                            break;
+                        }
+                    }
+                    let _ = stream.write_all(response.as_bytes());
+                    let _ = stream.flush();
+                }
+            })
+        };
+        Ok(Self {
+            address,
+            base_url,
+            stop,
+            server: Some(server),
+        })
+    }
+
+    /// The provider table the probe reads.
+    fn provider_block(&self) -> String {
+        let base_url = &self.base_url;
+        format!(
+            "{PROVIDER_BEGIN}\n[model_providers.{PTY_ENDPOINT_PROVIDER}]\n\
+             name = \"Local test endpoint\"\nbase_url = \"{base_url}\"\n{PROVIDER_END}\n"
+        )
+    }
+}
+
+impl Drop for LocalEndpoint {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        let _ = TcpStream::connect(self.address); // wake the parked `accept`
+        if let Some(server) = self.server.take() {
+            let _ = server.join();
+        }
+    }
+}
+
+/// Drop a marked block written by an earlier run of this harness.
+fn without_block(config: &str, begin: &str, end: &str) -> String {
+    let mut kept = String::new();
+    let mut inside = false;
+    for line in config.lines() {
+        if line == begin {
+            inside = true;
+        } else if line == end {
+            inside = false;
+        } else if !inside {
+            kept.push_str(line);
+            kept.push('\n');
+        }
+    }
+    kept
+}
+
+/// Point the spawned Codex at an endpoint it may probe, keeping the test's own configuration.
+///
+/// `oss_provider` is what skips the picker (`tui/src/startup_orchestration.rs`), so it has to
+/// name an endpoint that serves a model. A test that brings its own mock model server declares
+/// `local-test` at that server and answers the probe with `serve_probe_model`; everything else
+/// gets the harness endpoint. Root keys are written first and the provider table last, because
+/// a key may not follow a table header and a table header ends whatever preceded it.
+fn startup_endpoint_config(codex_home: &Path) -> Result<Option<LocalEndpoint>> {
+    let path = codex_home.join("config.toml");
+    let written = match std::fs::read_to_string(&path) {
+        Ok(written) => written,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(err) => return Err(err).context("read the Codex home of the spawned Codex"),
+    };
+    let test_owns_endpoint = without_block(&written, PROVIDER_BEGIN, PROVIDER_END)
+        .contains(&format!("[model_providers.{PTY_ENDPOINT_PROVIDER}]"));
+    let endpoint = if test_owns_endpoint {
+        None
+    } else {
+        let endpoint = LocalEndpoint::start()?;
+        std::fs::write(
+            &path,
+            format!(
+                "{}\n{}",
+                without_block(&written, PROVIDER_BEGIN, PROVIDER_END),
+                endpoint.provider_block()
+            ),
+        )
+        .context("append the harness model endpoint to the spawned Codex configuration")?;
+        Some(endpoint)
+    };
+    let written = std::fs::read_to_string(&path)?;
+    let selection = if written.contains("oss_provider") {
+        String::new()
+    } else {
+        format!(
+            "{SELECTION_BEGIN}\nlocal_endpoints = [\"{PTY_ENDPOINT_PROVIDER}\"]\n\
+             oss_provider = \"{PTY_ENDPOINT_PROVIDER}\"\n{SELECTION_END}\n"
+        )
+    };
+    if !selection.is_empty() {
+        std::fs::write(
+            &path,
+            format!(
+                "{selection}{}",
+                without_block(&written, SELECTION_BEGIN, SELECTION_END)
+            ),
+        )
+        .context("select the model endpoint for the spawned Codex")?;
+    }
+    Ok(endpoint)
+}
+
+/// Answer the startup probe from a test's own mock server, so `oss_provider` may name it. The
+/// priority beats the empty `/models` answer `responses::start_mock_server()` mounts by default.
+pub(super) async fn serve_probe_model(server: &wiremock::MockServer) {
+    wiremock::Mock::given(wiremock::matchers::method("GET"))
+        .and(wiremock::matchers::path("/v1/models"))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": [{"id": PTY_SERVED_MODEL, "object": "model"}],
+                "models": [],
+            })),
+        )
+        .with_priority(/*p*/ 1)
+        .mount(server)
+        .await;
+}
+
 pub(super) struct PtyCodex {
     master: File,
     // Held so the pseudo-terminal stays open for as long as the reader does.
@@ -191,6 +378,8 @@ pub(super) struct PtyCodex {
     palette_answered: bool,
     keyboard_answered: bool,
     _codex_home: TempDir,
+    /// Kept for as long as the child, which probes it at startup.
+    _endpoint: Option<LocalEndpoint>,
 }
 
 impl PtyCodex {
@@ -257,15 +446,10 @@ impl PtyCodex {
         let stdin = slave.try_clone().context("clone pseudo-terminal stdin")?;
         let stdout = slave.try_clone().context("clone pseudo-terminal stdout")?;
 
-        // The spawned binary reads its model endpoints from `$CODEX_HOME/config.toml`.
-        // Port 9 (discard) is unroutable on purpose, as in `cli/tests/common/mod.rs`.
-        std::fs::write(
-            codex_home.path().join("config.toml"),
-            "local_endpoints = [\"local-test\"]\n\
-         [model_providers.local-test]\nname = \"Local test endpoint\"\n\
-         base_url = \"http://127.0.0.1:9/v1\"\n",
-        )
-        .context("write config.toml for the spawned Codex")?;
+        // The spawned binary reads its model endpoints from `$CODEX_HOME/config.toml`, which the
+        // test has already written: extend that file, never replace it, or every setting the test
+        // chose (model, project trust, `[tui]`, MCP servers) disappears before startup.
+        let endpoint = startup_endpoint_config(codex_home.path())?;
 
         let mut command = Command::new(codex);
         if let Some(editor) = editor {
@@ -305,6 +489,7 @@ impl PtyCodex {
             palette_answered: false,
             keyboard_answered: false,
             _codex_home: codex_home,
+            _endpoint: endpoint,
         })
     }
 
