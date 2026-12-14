@@ -14,7 +14,7 @@ Settings:
   store: false
   stream: true
   tool_choice: "auto"
-  tools (8; hash=4d983c01a032d61d):
+  tools (7; hash=2ab2974118b8e8e1):
     - function/exec_command: Runs a command in a PTY, returning output or a session ID for ongoing interaction.; args=[additional_permissions, cmd, justification, login, max_output_tokens, prefix_rule, sandbox_permissions, shell, tty, workdir, yield_time_ms]; hash=180ce58e34b0eb1b
     - function/write_stdin: Writes characters to an existing unified exec session and returns recent output.; args=[chars, max_output_tokens, session_id, yield_time_ms]; hash=7fb62d8a3e2df4e2
     - function/terminate_process: Stops a process you started with exec_command (for example a server or watcher running in the bac...; args=[session_id]; hash=3a8e0973808bed8f
@@ -27,7 +27,6 @@ Settings:
       - function/send_input
       - function/spawn_agent
       - function/wait_agent
-    - web_search; hash=8586237e354ee5ed
 -- request 1 (request) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
@@ -41,7 +40,7 @@ Settings:
 ## Window 2 (after request 1: input diverged at item 00)
 Settings: relative to window 1
   prompt_cache_key: "<PROMPT_CACHE_KEY 2>"
-  tools (9; hash=42ba92586466b002):
+  tools (8; hash=40510d56a2e91b80):
     + custom/apply_patch: The `apply_patch` tool can be used to edit files. This is a FREEFORM tool, so do not wrap the pat...; hash=dea9f12b0111a4ba
 -- request 2 (request) --
 00:message/developer:
@@ -56,7 +55,7 @@ Settings: relative to window 1
 ## Window 3 (after request 2: input diverged at item 00)
 Settings: relative to window 2
   prompt_cache_key: "<PROMPT_CACHE_KEY 3>"
-  tools (8; hash=4d983c01a032d61d):
+  tools (7; hash=2ab2974118b8e8e1):
     - removed custom/apply_patch
 -- request 3 (request) --
 00:message/developer:
@@ -84,7 +83,7 @@ Settings: relative to window 3
 ## Window 5 (after request 4: input diverged at item 00)
 Settings: relative to window 4
   prompt_cache_key: "<PROMPT_CACHE_KEY 5>"
-  tools (9; hash=42ba92586466b002):
+  tools (8; hash=40510d56a2e91b80):
     + custom/apply_patch: The `apply_patch` tool can be used to edit files. This is a FREEFORM tool, so do not wrap the pat...; hash=dea9f12b0111a4ba
 -- request 5 (request) --
 00:message/developer:
