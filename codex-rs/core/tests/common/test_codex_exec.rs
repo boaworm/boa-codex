@@ -34,6 +34,11 @@ impl TestCodexExecBuilder {
         // model"), so declare the mock server as a provider and let it serve one model.
         let mut cmd = self.cmd();
         cmd.arg("-c").arg(provider_override(server));
+        // boa-codex (task 16): declaring a block is not permission to dial it. The startup
+        // probe contacts only the ids listed in `local_endpoints`, so the harness lists the
+        // provider it just declared; without this the run stops with "no endpoint may be
+        // probed". A test that names its own provider overrides this with a later `-c`.
+        cmd.arg("-c").arg(LOCAL_ENDPOINTS_OVERRIDE);
         cmd
     }
 
@@ -55,6 +60,12 @@ pub fn provider_override(server: &MockServer) -> String {
         toml_string_literal(&base)
     )
 }
+
+/// The `-c` value that lets the startup probe contact `local-test`, the provider id
+/// [`provider_override`] declares. Send it next to that flag in a test that places the
+/// flags itself; `-c local_endpoints=["<id>"]` again later wins, so a test that declares a
+/// provider of its own names that id instead.
+pub const LOCAL_ENDPOINTS_OVERRIDE: &str = "local_endpoints=[\"local-test\"]";
 
 /// Model id that the mock server reports to the startup probe.
 pub const TEST_EXEC_SERVED_MODEL: &str = "gpt-5.5";

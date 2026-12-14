@@ -98,6 +98,10 @@ async fn ignores_unrelated_turn_completion_before_backfilling_primary_turn() -> 
         .args([
             "-c",
             "model_provider=\"mock_provider\"",
+            // boa-codex: the harness lists `local-test`; this run declares its own provider
+            // id, and only an id named in `local_endpoints` may be probed. A later `-c` wins.
+            "-c",
+            "local_endpoints=[\"mock_provider\"]",
             "-c",
             "features.multi_agent=true",
             "-c",

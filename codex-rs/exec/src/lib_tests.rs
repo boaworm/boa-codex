@@ -527,6 +527,16 @@ async fn thread_start_params_include_review_policy_when_review_policy_is_manual_
 async fn thread_start_params_include_review_policy_when_auto_review_is_enabled() {
     let codex_home = tempdir().expect("create temp codex home");
     let cwd = tempdir().expect("create temp cwd");
+    // boa-codex: while the cwd confinement is active a model never answers an approval
+    // prompt, so the reviewer is pinned to `user` whatever the caller asked for
+    // (`core/src/config/mod.rs`, "while the cwd confinement is active, a model never answers
+    // an approval prompt for you"). Guardian review is reachable only in a session that
+    // lifted the confinement, which is what this fixture has to ask for.
+    std::fs::write(
+        codex_home.path().join("config.toml"),
+        "[features]\nallow_outside_writes = true\n",
+    )
+    .expect("write config with the confinement lifted");
     let config = ConfigBuilder::default()
         .codex_home(codex_home.path().to_path_buf())
         .harness_overrides(ConfigOverrides {
@@ -590,6 +600,11 @@ async fn build_exec_config_retries_without_invalid_headless_policy_for_auto_revi
         r#"
 approval_policy = "on-request"
 approvals_reviewer = "auto_review"
+# boa-codex: `auto_review` survives configuration only when the cwd confinement is lifted
+# (`features.allow_outside_writes`); otherwise the reviewer is pinned to `user` and the
+# retry in `build_exec_config` below has nothing to detect.
+[features]
+allow_outside_writes = true
 "#,
     )
     .expect("write config");

@@ -32,6 +32,13 @@ async fn run_exec_with_auto_review_config(extra_args: &[&str]) -> anyhow::Result
         r#"
 approval_policy = "on-request"
 approvals_reviewer = "auto_review"
+
+# boa-codex: while the cwd confinement is active a model never answers an approval prompt, so
+# the reviewer is pinned to `user` and `codex exec` keeps its headless `approval_policy =
+# "never"`. Auto-review - and the policy it preserves - is reachable only in a session that
+# lifted the confinement.
+[features]
+allow_outside_writes = true
 "#,
         extra_args,
     )
@@ -51,7 +58,13 @@ async fn exec_preserves_on_request_for_auto_review_config() -> anyhow::Result<()
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn exec_approve_for_me_flag_sets_approval_mode_and_sandbox() -> anyhow::Result<()> {
-    let stderr = run_exec_with_config("", &["--approve-for-me"]).await?;
+    // boa-codex: the flag asks for the auto-review reviewer, which the cwd confinement pins
+    // back to `user`, so this run lifts the confinement the way a user would.
+    let stderr = run_exec_with_config(
+        "[features]\nallow_outside_writes = true\n",
+        &["--approve-for-me"],
+    )
+    .await?;
     assert!(
         stderr.contains("approval: on-request"),
         "stderr missing --approve-for-me approval mode: {stderr}"

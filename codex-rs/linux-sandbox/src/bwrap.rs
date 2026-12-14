@@ -308,6 +308,27 @@ pub(crate) struct BwrapArgs {
     pub args: Vec<String>,
     pub preserved_files: Vec<File>,
     pub synthetic_mount_targets: Vec<SyntheticMountTarget>,
+    /// Read-only binds of a protected metadata name whose source was only seen while the
+    /// arguments were built. [`refresh_reread_mount_sources`] re-reads them just before
+    /// bubblewrap starts, while the caller holds the synthetic mount registry lock.
+    pub reread_mount_sources: Vec<RereadMountSource>,
+}
+
+/// A `--ro-bind <path> <path>` mount of a protected metadata name that existed while the
+/// bubblewrap arguments were built.
+///
+/// The name can be gone by the time bubblewrap mounts it: the mount target of a protected name
+/// that was missing is an empty directory, and the sandbox that created it removes that directory
+/// again once its own command exits. Bubblewrap stops on a missing bind source with "Can't find
+/// source path", which fails the session, so every such source is read again before the exec.
+#[derive(Debug)]
+pub(crate) struct RereadMountSource {
+    /// The protected metadata path that was bound read-only.
+    pub path: PathBuf,
+    /// The path sits inside a writable root, so a source that is gone must still carry the
+    /// read-only empty-directory mount the builder uses for a name that never existed: without a
+    /// mount at the name the sandboxed command could create it again.
+    pub mask_when_missing: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -334,6 +355,10 @@ pub(crate) enum SyntheticMountTargetKind {
     /// while the sandbox runs, and for some names an empty one is not harmless: git stops on
     /// an empty `.git/commondir`.
     FileWithContents(&'static [u8]),
+    /// boa-codex: a host path this sandbox binds read-only instead of creating. Nothing is
+    /// removed afterwards: the registration only records that the path is mounted, so the mount
+    /// target cleanup of another sandbox leaves it alone while ours starts and runs.
+    ReadOnlyBind,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -386,6 +411,16 @@ impl SyntheticMountTarget {
         }
     }
 
+    /// boa-codex: hold a host directory that this sandbox mounts read-only without creating it.
+    /// See [`SyntheticMountTargetKind::ReadOnlyBind`].
+    pub(crate) fn read_only_bind(path: &Path, metadata: &Metadata) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            kind: SyntheticMountTargetKind::ReadOnlyBind,
+            pre_existing_path: Some(FileIdentity::from_metadata(metadata)),
+        }
+    }
+
     pub(crate) fn preserves_pre_existing_path(&self) -> bool {
         self.pre_existing_path.is_some()
     }
@@ -415,6 +450,9 @@ impl SyntheticMountTarget {
                     return false;
                 }
             }
+            // The path belongs to somebody else and only carries our mount: cleanup must leave
+            // it alone, and registering it only keeps other sandboxes from removing it too early.
+            SyntheticMountTargetKind::ReadOnlyBind => return false,
         }
 
         match self.pre_existing_path {
@@ -450,6 +488,7 @@ pub(crate) fn create_bwrap_command_args(
                 args: command,
                 preserved_files: Vec::new(),
                 synthetic_mount_targets: Vec::new(),
+                reread_mount_sources: Vec::new(),
             })
         } else {
             Ok(create_bwrap_flags_full_filesystem(command, options))
@@ -508,6 +547,7 @@ fn create_bwrap_flags_full_filesystem(command: Vec<String>, options: BwrapOption
         args,
         preserved_files: Vec::new(),
         synthetic_mount_targets: Vec::new(),
+        reread_mount_sources: Vec::new(),
     }
 }
 
@@ -540,6 +580,7 @@ fn create_bwrap_flags(
         args: filesystem_args,
         preserved_files,
         synthetic_mount_targets,
+        reread_mount_sources,
     } = create_filesystem_args(
         file_system_sandbox_policy,
         sandbox_policy_cwd,
@@ -596,6 +637,7 @@ fn create_bwrap_flags(
         args,
         preserved_files,
         synthetic_mount_targets,
+        reread_mount_sources,
     })
 }
 
@@ -698,6 +740,9 @@ fn create_filesystem_args(
     unreadable_roots.sort();
     unreadable_roots.dedup();
 
+    // Binds of `.git`, `.agents`, `.codex` and `.aws` are decided from a stat done here. Keep
+    // the paths so the source can be read again just before bubblewrap starts.
+    let mut reread_mount_sources: Vec<RereadMountSource> = Vec::new();
     let mut args = if resolved.has_full_disk_read_access {
         // Read-only root, then mount a minimal device tree.
         // In bubblewrap (`bubblewrap.c`, `SETUP_MOUNT_DEV`), `--dev /dev`
@@ -758,13 +803,22 @@ fn create_filesystem_args(
                 }
                 let containing_writable_root = writable_roots
                     .iter()
-                    .map(|writable_root| writable_root.root.as_path())
-                    .filter(|writable_root| root.starts_with(writable_root))
-                    .max_by_key(|writable_root| path_depth(writable_root));
-                let Some(mount_root) = readable_root_mount_root(root, containing_writable_root)
-                else {
+                    .filter(|writable_root| root.starts_with(writable_root.root.as_path()))
+                    .max_by_key(|writable_root| path_depth(writable_root.root.as_path()));
+                let Some(mount_root) = readable_root_mount_root(
+                    root,
+                    containing_writable_root.map(|writable_root| writable_root.root.as_path()),
+                ) else {
                     continue;
                 };
+                // A read grant whose source is gone is not mounted at all, as it is when the path
+                // was already missing here - except for a name a writable root protects, where
+                // losing the mount may not hand the name back to the command inside the sandbox.
+                let protects_the_name =
+                    writable_root_protects_metadata_name(containing_writable_root, &mount_root);
+                if let Some(source) = reread_for_metadata_path(&mount_root, protects_the_name) {
+                    push_reread_mount_source(&mut reread_mount_sources, source);
+                }
                 args.push("--ro-bind".to_string());
                 args.push(path_to_string(&mount_root));
                 args.push(path_to_string(&mount_root));
@@ -790,6 +844,7 @@ fn create_filesystem_args(
         args,
         preserved_files: Vec::new(),
         synthetic_mount_targets: Vec::new(),
+        reread_mount_sources,
     };
     let mut allowed_write_paths = Vec::with_capacity(writable_roots.len());
     for writable_root in &writable_roots {
@@ -1435,6 +1490,11 @@ fn append_read_only_subpath_args(
     }
 
     if is_within_allowed_write_paths(subpath, allowed_write_paths) {
+        // The bind reads a host path that the sandboxed command's own root can write to, so
+        // somebody can remove it before bubblewrap gets to it. Record it for the last read.
+        if let Some(source) = reread_for_metadata_path(subpath, /*mask_when_missing*/ true) {
+            push_reread_mount_source(&mut bwrap_args.reread_mount_sources, source);
+        }
         bwrap_args.args.push("--ro-bind".to_string());
         bwrap_args.args.push(path_to_string(subpath));
         bwrap_args.args.push(path_to_string(subpath));
@@ -1540,6 +1600,164 @@ fn append_existing_empty_directory_args(
         .push(SyntheticMountTarget::existing_empty_directory(
             path, metadata,
         ));
+}
+
+/// Read the recorded mount sources again and rewrite the arguments for the ones that are gone.
+///
+/// A protected metadata name such as `.agents` is bound read-only when it is there and masked
+/// with a read-only empty directory when it is not, and both choices come from a stat done while
+/// the arguments are built. Bubblewrap cannot re-decide: on a missing bind source it stops with
+/// "Can't find source path" and the session never starts. The name is a mount target of its own
+/// once a sandbox mounted over it, and the sandbox that created an empty one removes it again
+/// when its command exits, so a source that was there a moment ago can be gone by the time
+/// bubblewrap mounts it.
+///
+/// Call this with the synthetic mount registry lock held, together with the registrations it
+/// adds: an empty `.agents` can only be removed while nobody holds it. A source that is still
+/// there is held for as long as bubblewrap runs; a source that is gone becomes exactly the mount
+/// the builder would have built for a name that never existed, so a command still cannot create
+/// or write the name inside a writable root.
+pub(crate) fn refresh_reread_mount_sources(bwrap_args: &mut BwrapArgs) -> Result<()> {
+    for source in std::mem::take(&mut bwrap_args.reread_mount_sources) {
+        let already_mounted = bwrap_args
+            .synthetic_mount_targets
+            .iter()
+            .any(|target| target.path() == source.path.as_path());
+        if let Ok(metadata) = fs::metadata(&source.path) {
+            if !already_mounted {
+                bwrap_args
+                    .synthetic_mount_targets
+                    .push(SyntheticMountTarget::read_only_bind(
+                        &source.path,
+                        &metadata,
+                    ));
+            }
+            continue;
+        }
+        let mounts = read_only_bind_positions(&bwrap_args.args, &source.path);
+        if mounts.is_empty() {
+            continue;
+        }
+        // Only the mount that has to keep the "cannot create this name" guarantee is replaced.
+        // A plain read grant of a path that is gone is not mounted at all, exactly as when the
+        // path was already missing while the arguments were built, and a missing component above
+        // the name is the writable root itself going away, which no mount at the name can fix.
+        let stands_in = source.mask_when_missing
+            && find_first_non_existent_component(&source.path).as_deref()
+                == Some(source.path.as_path());
+        let mut stand_in = BwrapArgs {
+            args: Vec::new(),
+            preserved_files: Vec::new(),
+            synthetic_mount_targets: Vec::new(),
+            reread_mount_sources: Vec::new(),
+        };
+        if stands_in {
+            append_missing_read_only_subpath_args(&mut stand_in, &source.path)?;
+        }
+        let BwrapArgs {
+            args,
+            synthetic_mount_targets,
+            ..
+        } = stand_in;
+        replace_read_only_binds(&mut bwrap_args.args, &mounts, &args);
+        bwrap_args
+            .synthetic_mount_targets
+            .extend(synthetic_mount_targets);
+    }
+    Ok(())
+}
+
+/// Start of every `--ro-bind <path> <path>` mount of `path` in the bubblewrap arguments.
+fn read_only_bind_positions(args: &[String], path: &Path) -> Vec<usize> {
+    let path = path_to_string(path);
+    (0..args.len())
+        .filter(|start| {
+            args[*start] == "--ro-bind"
+                && args.get(start + 1).map(String::as_str) == Some(path.as_str())
+                && args.get(start + 2).map(String::as_str) == Some(path.as_str())
+        })
+        .collect()
+}
+
+/// Remove the `--ro-bind` mounts at `mounts` and put `stand_in` where the last one sat.
+///
+/// One policy can mount the same name twice: a read grant of `<root>/.agents` and the protected
+/// name of the writable root that holds it are decided apart, with the writable bind of the root
+/// in between. Only the last mount is what the sandbox sees, so the stand-in goes there; any other
+/// mount of the gone source that stays behind stops bubblewrap with "Can't find source path".
+fn replace_read_only_binds(args: &mut Vec<String>, mounts: &[usize], stand_in: &[String]) {
+    let Some(&last) = mounts.last() else {
+        return;
+    };
+    let mut kept = Vec::with_capacity(args.len());
+    let mut start = 0_usize;
+    for &mount in mounts {
+        kept.extend_from_slice(&args[start..mount]);
+        if mount == last {
+            kept.extend_from_slice(stand_in);
+        }
+        start = mount + 3;
+    }
+    kept.extend_from_slice(&args[start..]);
+    *args = kept;
+}
+
+/// Remember a read-only bind of `.git`, `.agents`, `.codex` or `.aws` so its source is read again
+/// before bubblewrap starts. Ordinary paths are not remembered: only the protected names have a
+/// mount of their own under a writable root, and only for them does a source that comes and goes
+/// say something about what the sandbox may do with the name.
+fn reread_for_metadata_path(path: &Path, mask_when_missing: bool) -> Option<RereadMountSource> {
+    path.file_name()
+        .filter(|name| is_protected_metadata_name(name))
+        .map(|_| RereadMountSource {
+            path: path.to_path_buf(),
+            mask_when_missing,
+        })
+}
+
+/// Record a mount source once per path, keeping the stricter promise when two grants cover it.
+///
+/// A read grant of `<root>/.agents` and the protected name of the writable root that holds it are
+/// decided apart, so the same name can be recorded twice. A name under a writable root must stay
+/// impossible to create whatever else the policy says about it.
+fn push_reread_mount_source(sources: &mut Vec<RereadMountSource>, source: RereadMountSource) {
+    if let Some(existing) = sources
+        .iter_mut()
+        .find(|existing| existing.path == source.path)
+    {
+        existing.mask_when_missing |= source.mask_when_missing;
+        return;
+    }
+    sources.push(source);
+}
+
+/// Whether `mount_root` is a metadata name that `writable_root` keeps out of reach of the command.
+///
+/// The workspace metadata names are protected one level under a writable root, and only while no
+/// rule writes them: that is the set the writable root masks by itself, and the set whose mount
+/// must survive the loss of its source. Anything else is a plain read grant, a mount that may go
+/// away and that must not gain a mask the policy never asked for.
+fn writable_root_protects_metadata_name(
+    writable_root: Option<&WritableRoot>,
+    mount_root: &Path,
+) -> bool {
+    let Some(name) = mount_root
+        .file_name()
+        .filter(|name| is_protected_metadata_name(name))
+    else {
+        return false;
+    };
+    let Some(writable_root) = writable_root else {
+        return false;
+    };
+    let Ok(relative) = mount_root.strip_prefix(writable_root.root.as_path()) else {
+        return false;
+    };
+    relative.components().count() == 1
+        && writable_root
+            .protected_metadata_names
+            .iter()
+            .any(|protected| Path::new(protected.as_str()) == Path::new(name))
 }
 
 fn append_unreadable_root_args(
