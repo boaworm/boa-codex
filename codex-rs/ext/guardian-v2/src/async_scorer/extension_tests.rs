@@ -258,10 +258,7 @@ async fn installed_extension_warms_connections_without_blocking_thread_start() -
     )));
     config.features.enable(Feature::GuardianV2)?;
     let mut builder = ExtensionRegistryBuilder::new();
-    super::install(
-        &mut builder,
-        Arc::downgrade(&test.thread_manager),
-    );
+    super::install(&mut builder, Arc::downgrade(&test.thread_manager));
     let registry = builder.build();
     let session_store = ExtensionData::new("session-1");
     let thread_store = test.codex.thread_extension_data();
@@ -335,10 +332,7 @@ async fn installed_extension_reviews_over_websocket_and_http_without_access_prog
     ));
     config.features.enable(Feature::GuardianV2)?;
     let mut builder = ExtensionRegistryBuilder::new();
-    super::install(
-        &mut builder,
-        Arc::downgrade(&test.thread_manager),
-    );
+    super::install(&mut builder, Arc::downgrade(&test.thread_manager));
     let registry = builder.build();
     let session_store = ExtensionData::new("session-1");
     let thread_store = test.codex.thread_extension_data();
@@ -1194,10 +1188,7 @@ async fn sample_configured_conversation_history_with_delivery(
     config.model_provider = provider_info;
     config.features.enable(Feature::GuardianV2)?;
     let mut builder = ExtensionRegistryBuilder::new();
-    super::install(
-        &mut builder,
-        Arc::downgrade(&test.thread_manager),
-    );
+    super::install(&mut builder, Arc::downgrade(&test.thread_manager));
     let registry = builder.build();
     let session_store = ExtensionData::new("session-1");
     let thread_store = test.codex.thread_extension_data();
@@ -1768,12 +1759,7 @@ classifier_instructions = "Predict future violations.\n# Security Policy\n{{ ten
     let fs = TestEnv::local().await?.environment().get_filesystem();
     let relaxed = LoaderOverrides::without_managed_config_for_tests();
     let load = |overrides, revision| {
-        load_guardian_policy_snapshot(
-            fs.as_ref(),
-            test.codex_home_path(),
-            overrides,
-            revision,
-        )
+        load_guardian_policy_snapshot(fs.as_ref(), test.codex_home_path(), overrides, revision)
     };
     let tightened = loader_overrides_with_system_requirements(
         test.codex_home_path(),
@@ -2540,12 +2526,10 @@ async fn contributor_samples_tool_calls_with_the_existing_luna_pool() -> Result<
     assert_eq!(request["model"], "gpt-5.6-luna");
     // The classifier request carries no identity: not the owning thread or turn, not the
     // classifier's own thread and turn, and no turn metadata blob.
-    assert_eq!(
-        request["client_metadata"],
-        json!({
-            "ws_request_header_x_openai_internal_codex_responses_lite": "true",
-        })
-    );
+    assert_eq!(request.get("client_metadata"), None);
+    // A cache key used to be the owning thread's id, which made a review traceable to the session it
+    // scored. The classifier request is unlinkable, so there is no cache key at all.
+    assert_eq!(request.get("prompt_cache_key"), None);
     let serialized = request.to_string();
     for identifier in [thread_id.to_string().as_str(), "turn-1", "root-turn"] {
         assert!(
@@ -2835,10 +2819,7 @@ async fn contributor_skips_required_models_in_standard_scope() -> Result<()> {
     let mut config = test.config.clone();
     config.model_provider = provider_info;
     let mut builder = ExtensionRegistryBuilder::new();
-    super::install(
-        &mut builder,
-        Arc::downgrade(&test.thread_manager),
-    );
+    super::install(&mut builder, Arc::downgrade(&test.thread_manager));
     let registry = builder.build();
     let session_store = ExtensionData::new("session-1");
     let thread_store = test.codex.thread_extension_data();
@@ -3741,10 +3722,7 @@ async fn assert_parent_compaction_reuse(parent_context_for_review: bool) -> Resu
         .get_model_info(MODEL, &config.to_models_manager_config())
         .await;
     let mut builder = ExtensionRegistryBuilder::new();
-    super::install(
-        &mut builder,
-        Arc::downgrade(&test.thread_manager),
-    );
+    super::install(&mut builder, Arc::downgrade(&test.thread_manager));
     let registry = builder.build();
     let session_store = ExtensionData::new("session-1");
     let thread_store = test.codex.thread_extension_data();

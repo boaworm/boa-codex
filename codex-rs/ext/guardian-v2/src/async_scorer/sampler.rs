@@ -56,8 +56,6 @@ pub struct LunaSamplerConfig {
     pub session_source: SessionSource,
     /// Owning runtime session identifier.
     pub session_id: String,
-    /// Owning thread identifier.
-    pub thread_id: String,
     /// Optional host-resolved request originator.
     pub originator: Option<String>,
     /// Optional inference service tier.
@@ -264,14 +262,13 @@ impl LunaSampler {
             stream_options: None,
             include: Vec::new(),
             service_tier: None,
-            // A cache key is the owning thread's id, so send it only to the service that reads it
-            // for cache affinity. A configured endpoint gets no session identity in the body.
-            prompt_cache_key: self
-                .config
-                .provider
-                .info()
-                .is_first_party_endpoint()
-                .then(|| format!("guardian-v2:{}", self.config.thread_id)),
+            // A classifier request is never linked to the session it scores: the transcript it
+            // reviews is handed to a sampling pool whose records live apart from this session's
+            // rollout, so one judgment must not be traceable back to a thread, a turn or a session.
+            // That is why the request carries no identity at all, and why the cache key that used to
+            // be `guardian-v2:<thread id>` is gone even for the first-party service: cache affinity
+            // was worth less than an unlinkable review. A configured endpoint gets nothing.
+            prompt_cache_key: None,
             prompt_cache_options: None,
             text: None,
             client_metadata: None,

@@ -73,7 +73,6 @@ pub(super) async fn sampler_config(
         },
         session_source: input.session_source.clone(),
         session_id: input.session_store.level_id().to_string(),
-        thread_id: input.thread_store.level_id().to_string(),
         originator: input
             .thread_store
             .get::<ThreadOriginator>()
