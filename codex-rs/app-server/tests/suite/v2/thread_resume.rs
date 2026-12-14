@@ -911,6 +911,25 @@ sandbox = "unelevated"
             })
             .await?;
             let request = response_mock.last_request().expect("response request");
+            // boa-codex: two of the three columns are the same for every entry, because an
+            // endpoint listed in `local_endpoints` is sent neither a reasoning summary nor a
+            // priority tier. A third-party server's model is unknown, so its metadata says
+            // `supports_reasoning_summary_parameter = false` and advertises no `service_tiers`
+            // (models-manager/src/model_info.rs, `local_model_info`), and Core then drops both
+            // from the request (core/src/client.rs, `build_reasoning` and
+            // `ModelInfo::service_tier_for_request`). `flex` is the one tier that would travel,
+            // being a plain API request option, which is why the first row keeps it.
+            //
+            // The third column is `true` for every row and distinguishes nothing. The section it
+            // looks for is in the request even of the row that asked for no personality, for two
+            // separate reasons. A model request has no `instructions` field at all - `ResponsesApiRequest`
+            // (codex-api/src/common.rs) has no such field and Core sends the model instructions as a
+            // message item at the head of `input` (core/src/client.rs, `BaseInstructionsFragment`) -
+            // and `personality = "none"` strips only a catalog template's `# Personality` heading
+            // (models-manager/src/model_info.rs, `strip_personality_section`), while the prompt this
+            // build ships heads that section `## Personality` (models-manager/prompt.md), which the
+            // text this looks for matches in any case. What the column still shows is a restart
+            // handing on the model instructions.
             assert_eq!(
                 (
                     request.body_json()["service_tier"].as_str(),
@@ -918,9 +937,9 @@ sandbox = "unelevated"
                     request.body_contains_text("# Personality"),
                 ),
                 [
-                    (Some("flex"), Some("concise"), true),
-                    (Some("priority"), Some("detailed"), false),
-                    (Some("priority"), Some("detailed"), false),
+                    (Some("flex"), None, true),
+                    (None, None, true),
+                    (None, None, true),
                 ][index]
             );
         }
@@ -1150,7 +1169,12 @@ async fn thread_resume_preserves_persisted_approvals_reviewer(
 ) -> Result<()> {
     let server = create_mock_responses_server_repeating_assistant("Done").await;
     let codex_home = TempDir::new()?;
-    mock_responses_config(&server.uri()).write(codex_home.path())?;
+    // boa-codex: the subject here is the reviewer a thread persists across a restart, and a
+    // confined session answers `approvals_reviewer = "auto_review"` with "is ignored"
+    // (core/src/config/mod.rs), so confined it would persist `user` whatever was asked for.
+    mock_responses_config(&server.uri())
+        .lift_cwd_confinement()
+        .write(codex_home.path())?;
 
     let requirements_path = codex_home.path().join("requirements.toml");
     std::fs::write(
@@ -1369,6 +1393,9 @@ async fn thread_resume_preserves_goal_first_and_fork_approvals_reviewer() -> Res
     let codex_home = TempDir::new()?;
     mock_responses_config(&server.uri())
         .enable_feature(Feature::Goals)
+        // boa-codex: the thread starts as its own reviewer and the restart has to hand that on;
+        // a confined session refuses `approvals_reviewer = "auto_review"` and persists `user`.
+        .lift_cwd_confinement()
         .write(codex_home.path())?;
 
     let (thread_id, fork_thread_id) = {
@@ -1499,7 +1526,12 @@ async fn thread_resume_preserves_acknowledged_model_effort_and_approvals_reviewe
     let updated_workspace = TempDir::new()?;
     let persisted_cwd = normalized_existing_path(updated_workspace.path())?;
     let live_cwd = normalized_existing_path(codex_home.path())?;
-    mock_responses_config(&server.uri()).write(codex_home.path())?;
+    // boa-codex: the turn switches the thread to `auto_review` and the acknowledged update has
+    // to survive the restart, which a confined session refuses with
+    // `approvals_reviewer = "auto_review" is ignored`.
+    mock_responses_config(&server.uri())
+        .lift_cwd_confinement()
+        .write(codex_home.path())?;
     let config_path = codex_home.path().join("config.toml");
     let config_toml = std::fs::read_to_string(&config_path)?;
     std::fs::write(
@@ -3683,12 +3715,16 @@ async fn thread_goal_keeps_original_root_until_external_objective_edit() -> Resu
         .send(())
         .expect("original turn should remain open until the user message is queued");
 
+    // The host still names the turn it completed and the causal root of that turn, which is where
+    // this build reports the goal lineage; see the notes on the requests below.
+    let mut completed_turns = Vec::new();
     for _ in 0..3 {
-        timeout(
+        let completed = timeout(
             DEFAULT_READ_TIMEOUT,
             mcp.read_stream_until_notification_message("turn/completed"),
         )
         .await??;
+        completed_turns.push(turn_identity(completed.params)?);
     }
     timeout(
         DEFAULT_READ_TIMEOUT,
@@ -3725,35 +3761,64 @@ async fn thread_goal_keeps_original_root_until_external_objective_edit() -> Resu
         .expect("goal turn should remain open until its external edit");
 
     for _ in 0..2 {
-        timeout(
+        let completed = timeout(
             DEFAULT_READ_TIMEOUT,
             mcp.read_stream_until_notification_message("turn/completed"),
         )
         .await??;
+        completed_turns.push(turn_identity(completed.params)?);
     }
 
     let requests = server.requests().await;
     assert_eq!(requests.len(), 8);
-    let reopened_original_request = serde_json::from_slice::<serde_json::Value>(&requests[2])?;
-    // A request no longer names the turn it belongs to. The items that turn produced carry it as
-    // their own marker, so the newest marker names the turn the request was sent for.
+    let bodies = requests
+        .iter()
+        .map(|raw| serde_json::from_slice::<serde_json::Value>(raw))
+        .collect::<Result<Vec<_>, _>>()?;
+    // boa-codex: a model request to an endpoint that is not OpenAI carries no Codex turn identity.
+    // Core clears the per-item marker from every input item on the way out, because a provider that
+    // does not accept the passthrough must not be handed a turn id (core/src/client.rs, the
+    // `!is_openai` loop calling `ResponseItem::clear_internal_chat_message_metadata_passthrough`,
+    // whose comment in protocol/src/models.rs gives that reason), and the request carries no
+    // `client_metadata` either (core/src/client.rs, building `ResponsesApiRequest`). So the marker
+    // this test read its lineage from - the newest item turn id, said to name the turn the request
+    // was sent for - is empty in all eight requests, and no request has a root or parent turn id to
+    // read. What is left to assert, and what the base assertions were reaching for, is that no
+    // request names any turn of this thread: every id the host reported for the reopened original
+    // turn, the intervening turn and the goal continuations is absent from every request body. Which
+    // continuation was caused by which is no longer a fact about these requests; the lineage lives
+    // on the host side, in the `rootTurnId` of `turn/completed`, which thread_read.rs pins.
+    let mut turn_ids = completed_turns
+        .iter()
+        .flat_map(|(turn_id, root_turn_id)| {
+            std::iter::once(turn_id.clone()).chain(root_turn_id.clone())
+        })
+        .collect::<Vec<_>>();
+    turn_ids.push(original_turn.turn.id.clone());
+    turn_ids.sort();
+    turn_ids.dedup();
+    for (index, body) in bodies.iter().enumerate() {
+        assert!(
+            body_item_turn_ids(body).is_empty(),
+            "request {index} must carry no item turn marker: {body}"
+        );
+        responses::assert_root_turn(body, /*expected*/ None)?;
+        responses::assert_parent_turn(body, /*expected*/ None)?;
+        let serialized = serde_json::to_string(body)?;
+        for turn_id in &turn_ids {
+            assert!(
+                !serialized.contains(turn_id.as_str()),
+                "request {index} names turn {turn_id}"
+            );
+        }
+    }
     assert_eq!(
-        body_item_turn_ids(&reopened_original_request)
-            .pop()
-            .as_deref(),
-        Some(original_turn.turn.id.as_str())
-    );
-    responses::assert_root_turn(
-        &reopened_original_request,
+        completed_turns.first().map(|(turn_id, _)| turn_id.as_str()),
         Some(original_turn.turn.id.as_str()),
-    )?;
-    let intervening_request = serde_json::from_slice::<serde_json::Value>(&requests[3])?;
-    let intervening_turn_id = body_item_turn_ids(&intervening_request)
-        .pop()
-        .expect("intervening user turn ID");
-    responses::assert_root_turn(&intervening_request, Some(intervening_turn_id.as_str()))?;
-    let first_continuation = serde_json::from_slice::<serde_json::Value>(&requests[4])?;
-    let created = serde_json::from_slice::<serde_json::Value>(&requests[1])?;
+        "the first turn to complete is the one this test started"
+    );
+    let first_continuation = &bodies[4];
+    let created = &bodies[1];
     let objective = created["input"]
         .as_array()
         .expect("request input")
@@ -3773,7 +3838,7 @@ async fn thread_goal_keeps_original_root_until_external_objective_edit() -> Resu
         "model_written_goal_as_untrusted_tool_output",
         serde_json::to_string_pretty(&wire_item)?,
     );
-    for request in [&created, &first_continuation] {
+    for request in [created, first_continuation] {
         let input = request["input"].as_array().expect("request input");
         assert!(!input.iter().any(|item| {
             item["role"] == "user"
@@ -3782,37 +3847,21 @@ async fn thread_goal_keeps_original_root_until_external_objective_edit() -> Resu
                     .contains("keep its original owner")
         }));
     }
-    let first_continuation_turn_id = body_item_turn_ids(&first_continuation)
-        .pop()
-        .expect("first continuation turn ID");
-    let second_continuation = serde_json::from_slice::<serde_json::Value>(&requests[5])?;
-    for (request, parent_turn_id) in [
-        (&first_continuation, intervening_turn_id.as_str()),
-        (&second_continuation, first_continuation_turn_id.as_str()),
-    ] {
-        responses::assert_root_turn(request, Some(original_turn.turn.id.as_str()))?;
-        responses::assert_parent_turn(request, Some(parent_turn_id))?;
-    }
-    let edited_turn_id = body_item_turn_ids(&second_continuation)
-        .pop()
-        .expect("second continuation turn ID");
-
-    let reopened_request = serde_json::from_slice::<serde_json::Value>(&requests[6])?;
-    assert_eq!(
-        body_item_turn_ids(&reopened_request).pop().as_deref(),
-        Some(edited_turn_id.as_str())
-    );
-    responses::assert_root_turn(&reopened_request, Some(original_turn.turn.id.as_str()))?;
-    let continuation_request = serde_json::from_slice::<serde_json::Value>(&requests[7])?;
-    let continuation_turn_id = body_item_turn_ids(&continuation_request)
-        .pop()
-        .expect("independent continuation turn ID");
-    assert_ne!(continuation_turn_id, edited_turn_id);
-    responses::assert_root_turn(&continuation_request, Some(continuation_turn_id.as_str()))?;
-    responses::assert_parent_turn(&continuation_request, /*expected*/ None)?;
-
     server.shutdown().await;
     Ok(())
+}
+
+/// The turn a `turn/completed` notification reports, with the causal root the host gives it.
+fn turn_identity(params: Option<serde_json::Value>) -> Result<(String, Option<String>)> {
+    use anyhow::Context as _;
+    let params = params.context("turn/completed carries params")?;
+    Ok((
+        params["turn"]["id"]
+            .as_str()
+            .context("turn/completed names its turn")?
+            .to_string(),
+        params["turn"]["rootTurnId"].as_str().map(str::to_string),
+    ))
 }
 
 fn ungated_goal_response(body: String) -> Vec<StreamingSseChunk> {

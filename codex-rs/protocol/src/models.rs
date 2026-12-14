@@ -496,6 +496,31 @@ impl PermissionProfile {
         }
     }
 
+    /// boa-codex: read-only in the shape the cwd confinement leaves behind.
+    ///
+    /// A session that ran read-only while confined saves a profile that reads concrete paths -
+    /// the launch directory, the toolchain, the Codex home - plus its own denials, because the
+    /// confinement rewrites symbolic entries into real ones
+    /// (`crate::cwd_confinement::CwdConfinement::apply`). Such a profile never equals
+    /// [`Self::read_only()`], which reads `:`-specials instead. It says read-only all the same:
+    /// it reads paths, writes nothing and asks for no network. Anything that restores a saved
+    /// profile has to recognise that shape, or the thread comes back with whatever the host
+    /// configures today, which is wider than the session the user is resuming.
+    pub fn is_confined_read_only(&self) -> bool {
+        if !matches!(self, Self::Managed { .. }) || self.network_sandbox_policy().is_enabled() {
+            return false;
+        }
+        let file_system = self.file_system_sandbox_policy();
+        let writes_nothing = !file_system
+            .entries
+            .iter()
+            .any(|entry| entry.access.can_write());
+        let reads_a_path = file_system.entries.iter().any(|entry| {
+            entry.access.can_read() && matches!(entry.path, FileSystemPath::Path { .. })
+        });
+        !file_system.has_full_disk_write_access() && writes_nothing && reads_a_path
+    }
+
     /// Intersects managed filesystem permissions with read-only access and restricts network.
     ///
     /// Returns `None` when filesystem enforcement belongs to an external caller.

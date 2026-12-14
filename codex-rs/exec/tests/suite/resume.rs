@@ -834,6 +834,21 @@ async fn exec_resume_adds_only_requested_roots_to_saved_workspace() -> anyhow::R
     let test = test_codex_exec();
     let server = responses::start_sse_server().await;
     let _mock = mount_exec_responses(&server, /*count*/ 3).await;
+    // boa-codex: this summary line can only name workspace roots for a session whose profile still
+    // says the project roots are writable. `codex exec` launches inside its own directory and the
+    // cwd confinement rewrites the profile into concrete paths: the profile the resumed session
+    // reached holds one write entry, on the launch directory, which contains both `scratch` and
+    // `extra`, and nothing that names the session's own cwd (`scratch`).
+    // `summarize_permission_profile` counts a session writable only from an entry equal to its cwd
+    // or a `:workspace_roots` special (utils/sandbox-summary/src/sandbox_summary.rs), so it falls
+    // through to "custom permissions" and no `--add-dir` root can ever appear there. The rewrite is
+    // the confinement's, not the resume's, and the probe below prints what the session that saved
+    // the rollout says so that the run can confirm it. With the confinement lifted the line can
+    // name the roots again, which is what this test is about.
+    std::fs::write(
+        test.home_path().join("config.toml"),
+        "[features]\nallow_outside_writes = true\n",
+    )?;
     let cwd =
         codex_utils_absolute_path::canonicalize_existing_preserving_symlinks(test.cwd_path())?;
     let scratch = cwd.join("scratch");
@@ -841,7 +856,11 @@ async fn exec_resume_adds_only_requested_roots_to_saved_workspace() -> anyhow::R
     std::fs::create_dir(&scratch)?;
     std::fs::create_dir(&extra)?;
     let marker = "start with only scratch writable";
-    test.cmd_with_server(&server)
+    // TEMP(task 006): dump for the lead's run. The first session is the reference for the resume
+    // below: it says what the same configuration prints before anything is resumed, and the profile
+    // it saves is what the resume has to restore. Remove once the cause is settled.
+    let first_output = test
+        .cmd_with_server(&server)
         .args([
             "--skip-git-repo-check",
             "-c",
@@ -850,10 +869,34 @@ async fn exec_resume_adds_only_requested_roots_to_saved_workspace() -> anyhow::R
         ])
         .arg(&scratch)
         .arg(marker)
-        .assert()
-        .success();
+        .output()?;
+    assert!(
+        first_output.status.success(),
+        "first session failed: {first_output:?}"
+    );
+    eprintln!(
+        "TASK006 first session launch={} summary_lines={:?}",
+        test.cwd_path().display(),
+        String::from_utf8_lossy(&first_output.stderr)
+            .lines()
+            .filter(|line| line.starts_with("sandbox: "))
+            .collect::<Vec<_>>(),
+    );
     let rollout = find_session_file_containing_marker(&test.home_path().join("sessions"), marker)
         .context("missing initial session")?;
+    // TEMP(task 006): see above. The profile the first session saved against the profile the resume
+    // reaches is the whole question; the summary line follows from the two of them.
+    let first_saved = std::fs::read_to_string(&rollout)?
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|item| item["payload"]["type"] == "thread_settings_applied")
+        .context("missing saved settings")?;
+    eprintln!(
+        "TASK006 first session cwd={} roots={:?} profile={}",
+        first_saved["payload"]["thread_settings"]["cwd"],
+        first_saved["payload"]["thread_settings"]["runtime_workspace_roots"],
+        first_saved["payload"]["thread_settings"]["permission_profile"],
+    );
     let id = extract_conversation_id(&rollout);
     for (args, expected_roots) in [
         (vec![], vec![&scratch]),
@@ -866,14 +909,21 @@ async fn exec_resume_adds_only_requested_roots_to_saved_workspace() -> anyhow::R
             .args(["resume", &id, "continue"])
             .output()?;
         assert!(output.status.success(), "resume failed: {output:?}");
-        if expected_roots.contains(&&extra) {
-            let stderr = String::from_utf8(output.stderr)?;
-            let summary = stderr
+        // TEMP(task 006): dump for the lead's run. `expected_roots.len()` says which iteration
+        // this is: 1 is the plain resume, 2 is the resume with `--add-dir extra`. The summary line
+        // is what the product says the resumed session's permissions are, and the saved settings
+        // are what the rollout recorded; the two disagree and only the run can say what the
+        // summary is built from.
+        eprintln!(
+            "TASK006 resume expected_roots={} summary_lines={:?}",
+            expected_roots.len(),
+            String::from_utf8_lossy(&output.stderr)
                 .lines()
-                .find(|line| line.starts_with("sandbox: "))
-                .context("missing sandbox summary")?;
-            assert!(summary.contains(&*extra.to_string_lossy()), "{summary}");
-        }
+                .filter(|line| line.starts_with("sandbox: "))
+                .collect::<Vec<_>>(),
+        );
+        // TEMP(task 006): see above. Read the resumed settings before the summary assertion, so the
+        // run says what the resume reached even when the summary line is the part that is wrong.
         let settings = std::fs::read_to_string(&rollout)?
             .lines()
             .rev()
@@ -883,6 +933,21 @@ async fn exec_resume_adds_only_requested_roots_to_saved_workspace() -> anyhow::R
             .find(|item| item["payload"]["type"] == "thread_settings_applied")
             .context("missing resumed settings")?;
         let snapshot = &settings["payload"]["thread_settings"];
+        eprintln!(
+            "TASK006 resumed settings expected_roots={} cwd={} roots={:?} profile={}",
+            expected_roots.len(),
+            snapshot["cwd"],
+            snapshot["runtime_workspace_roots"],
+            snapshot["permission_profile"],
+        );
+        if expected_roots.contains(&&extra) {
+            let stderr = String::from_utf8(output.stderr)?;
+            let summary = stderr
+                .lines()
+                .find(|line| line.starts_with("sandbox: "))
+                .context("missing sandbox summary")?;
+            assert!(summary.contains(&*extra.to_string_lossy()), "{summary}");
+        }
         assert_eq!(snapshot["cwd"], serde_json::json!(scratch));
         assert_eq!(
             snapshot["runtime_workspace_roots"],
@@ -921,6 +986,13 @@ async fn exec_resume_restores_unnamed_read_only_from_legacy_history() -> anyhow:
         }
         if item["type"] == "turn_context" {
             assert!(item["payload"]["active_permission_profile"].is_null());
+            // TEMP(task 006): dump for the lead's run. The shape of this saved profile is what the
+            // resume has to recognise as read-only; a confined session saves concrete readable
+            // paths instead of the canonical profile.
+            eprintln!(
+                "TASK006 saved turn_context active={:?} profile={}",
+                item["payload"]["active_permission_profile"], item["payload"]["permission_profile"],
+            );
         }
         legacy_history.push_str(line);
         legacy_history.push('\n');

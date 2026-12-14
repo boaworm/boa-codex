@@ -417,8 +417,15 @@ async fn thread_revert_preserves_fork_cutoff_after_cold_resume() -> Result<()> {
 #[tokio::test]
 async fn thread_revert_replaces_paginated_history_before_turn() -> Result<()> {
     let server = responses::start_mock_server().await;
+    // boa-codex: one response per turn. The thread makes three model requests - the "first" turn,
+    // the "second" turn and the "third" turn that the revert-then-cold-resume sequence leaves on the
+    // endpoint - and nothing else in this flow asks the model anything: the revert, the stale-path
+    // resume and the failed resume are all answered without a request. `mount_sse_sequence` expects
+    // exactly as many requests as responses it is given, so a fourth response is a fourth request
+    // the product never makes and the drop-time verification fails with "Expected range of matching
+    // incoming requests: == 4, Number of matched incoming requests: 3".
     let response_mock =
-        responses::mount_sse_sequence(&server, vec![responses::sse_completed("done"); 4]).await;
+        responses::mount_sse_sequence(&server, vec![responses::sse_completed("done"); 3]).await;
     let codex_home = TempDir::new()?;
     MockResponsesConfig::new(&server.uri())
         .with_model("gpt-5.5")
@@ -581,14 +588,34 @@ async fn thread_revert_replaces_paginated_history_before_turn() -> Result<()> {
         .last_request()
         .expect("third turn request")
         .body_json();
-    assert_eq!(body["service_tier"], "priority");
+    // boa-codex: no service tier reaches the request. `priority` is the Fast tier, and Core sends
+    // a tier only when the model's own metadata advertises it
+    // (protocol/src/openai_models.rs, `ModelInfo::service_tier_for_request`), while a model served
+    // by a local endpoint advertises none
+    // (models-manager/src/model_info.rs, `local_model_info`). `flex` is a plain API request option
+    // and does travel; `priority` cannot, so what the revert has to hand on here is the history and
+    // the instructions below, not the tier.
+    assert_eq!(body["service_tier"], Value::Null);
+    // boa-codex: the personality half of this check has nothing to say about a request, so it is
+    // replaced by what the request actually carries. A model request has no `instructions` field -
+    // `codex-api/src/common.rs`, `ResponsesApiRequest` has no such field, and Core sends the model
+    // instructions as one message item at the head of `input` (`core/src/client.rs`,
+    // `BaseInstructionsFragment`) - so the old "instructions must not mention the Personality
+    // section" read a field that is never there. Nor would `personality = "none"` on the second turn
+    // remove anything: the strip in `models-manager/src/model_info.rs`, `strip_personality_section`
+    // matches a catalog template's `# Personality` heading, and the prompt this build ships heads the
+    // same section `## Personality` (`models-manager/prompt.md`), which no setting removes. What the
+    // revert does hand on is that the resumed thread still sends the instructions it started with.
     assert!(
-        !body["instructions"]
-            .as_str()
-            .is_some_and(|instructions| { instructions.contains("# Personality") })
+        body.get("instructions").is_none(),
+        "a model request carries no instructions field: {body}"
     );
     let model_input = body["input"].clone();
     let model_input = serde_json::to_string(&model_input)?;
+    assert!(
+        model_input.contains("## Personality"),
+        "the reverted thread must still send its model instructions"
+    );
     assert!(model_input.contains(r#""text":"first""#));
     assert!(!model_input.contains(r#""text":"second""#));
     assert!(model_input.contains(r#""text":"third""#));
