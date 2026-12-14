@@ -1264,11 +1264,35 @@ async fn user_network_approval_once_session_and_denial_semantics(
     .await;
     if finished.is_err() {
         // Naming the unfinished executions is the whole point of this assertion, and returning an
-        // error would let the mock server's drop-time verification hide it.
+        // error would let the mock server's drop-time verification hide it. Each probe reads its
+        // response with a 60 s socket timeout, so waiting one out tells the two possible stalls
+        // apart: an endpoint that never answers the parked connection, and an endpoint that answers
+        // with something this assertion cannot accept.
+        let mut late = Vec::new();
+        let grace = std::time::Instant::now() + Duration::from_secs(75);
+        while !pending.is_empty() {
+            let remaining = grace.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let Ok(Ok(event)) = tokio::time::timeout(remaining, test.codex.next_event()).await
+            else {
+                break;
+            };
+            if let EventMsg::ExecCommandEnd(end) = event.msg
+                && pending.remove(end.call_id.as_str())
+            {
+                late.push(format!(
+                    "{}: exit={} output={:?}",
+                    end.call_id, end.exit_code, end.aggregated_output
+                ));
+            }
+        }
         panic!(
             "matching executions did not finish while port 81 was pending: \
              pending={pending:?}, granted_for_session={granted_for_session}, \
-             first prompt={first_approval_call_id}"
+             first prompt={first_approval_call_id}, after the probe timeout: [{}]",
+            late.join(" | ")
         );
     }
     finished??;
