@@ -3,23 +3,37 @@
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
+use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::Duration;
 use tempfile::TempDir;
 use tokio::io::AsyncBufReadExt;
+use tokio::io::AsyncReadExt;
 use tokio::io::BufReader;
 use tokio::process::Child;
+use tokio::process::ChildStderr;
 use tokio::process::ChildStdout;
 use tokio::process::Command;
+use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio::time::timeout;
 
 const EXEC_SERVER_START_TIMEOUT: Duration = Duration::from_secs(30);
+/// Grace period used to collect the child's last stderr lines before reporting them.
+const STDERR_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
+/// Bound on the stderr kept for startup diagnostics.
+const MAX_CAPTURED_STDERR: usize = 64 * 1024;
 
 pub struct ExecServerProcess {
     _codex_home: TempDir,
     child: Child,
     _stdout: BufReader<ChildStdout>,
+    /// Tail of the child's stderr, kept so a failed startup can report why it exited.
+    _stderr: StderrTranscript,
+    /// Reader that keeps the child's stderr pipe empty while the process runs.
+    stderr_reader: Option<JoinHandle<()>>,
     pub websocket_url: String,
 }
 
@@ -30,7 +44,7 @@ impl ExecServerProcess {
 
     pub async fn start_with_env(env: &[(&str, &str)]) -> Result<Self> {
         let codex_home = TempDir::new()?;
-        let mut command = Command::new(codex_utils_cargo_bin::cargo_bin("codex")?);
+        let mut command = Command::new(exec_server_program()?);
         command.envs(env.iter().copied());
         Self::start_command(command, codex_home).await
     }
@@ -43,11 +57,8 @@ impl ExecServerProcess {
         let package = codex_home.path().join("package");
         let bin = package.join("bin");
         std::fs::create_dir_all(&bin)?;
-        let executable = bin.join(format!("codex{}", std::env::consts::EXE_SUFFIX));
-        codex_utils_cargo_bin::copy_executable(
-            &codex_utils_cargo_bin::cargo_bin("codex")?,
-            &executable,
-        )?;
+        let executable = bin.join(format!("exec-server{}", std::env::consts::EXE_SUFFIX));
+        codex_utils_cargo_bin::copy_executable(&exec_server_program()?, &executable)?;
         std::fs::write(
             package.join("codex-package.json"),
             serde_json::to_vec(&serde_json::json!({"version": version}))?,
@@ -61,14 +72,19 @@ impl ExecServerProcess {
     }
 
     async fn start_command(mut command: Command, codex_home: TempDir) -> Result<Self> {
+        let stderr = StderrTranscript::default();
         let mut child = command
-            .args(["exec-server", "--listen", "ws://127.0.0.1:0"])
             .env("CODEX_HOME", codex_home.path())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
+            .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()?;
+        let child_stderr = child
+            .stderr
+            .take()
+            .context("exec-server stderr should be piped")?;
+        let mut stderr_reader = Some(spawn_stderr_reader(child_stderr, stderr.clone()));
         let stdout = child
             .stdout
             .take()
@@ -80,11 +96,18 @@ impl ExecServerProcess {
                 .checked_duration_since(Instant::now())
                 .context("timed out waiting for exec-server listen URL")?;
             let mut line = String::new();
-            let bytes_read = timeout(remaining, stdout.read_line(&mut line))
-                .await
-                .context("timed out reading exec-server listen URL")??;
+            let bytes_read = match timeout(remaining, stdout.read_line(&mut line)).await {
+                Ok(bytes_read) => bytes_read?,
+                Err(_) => bail!(
+                    "timed out reading exec-server listen URL: {}",
+                    stderr.collected(stderr_reader.take()).await
+                ),
+            };
             if bytes_read == 0 {
-                bail!("exec-server exited before printing its listen URL");
+                bail!(
+                    "exec-server exited before printing its listen URL: {}",
+                    stderr.collected(stderr_reader.take()).await
+                );
             }
             let line = line.trim();
             if line.starts_with("ws://") {
@@ -96,6 +119,8 @@ impl ExecServerProcess {
             _codex_home: codex_home,
             child,
             _stdout: stdout,
+            _stderr: stderr,
+            stderr_reader,
             websocket_url,
         })
     }
@@ -104,5 +129,59 @@ impl ExecServerProcess {
 impl Drop for ExecServerProcess {
     fn drop(&mut self) {
         let _ = self.child.start_kill();
+        if let Some(reader) = self.stderr_reader.take() {
+            reader.abort();
+        }
+    }
+}
+
+/// boa-codex has no `codex exec-server` subcommand, so a test starts the standalone
+/// exec-server fixture, which listens on `ws://127.0.0.1:0` without any arguments.
+fn exec_server_program() -> Result<PathBuf> {
+    codex_utils_cargo_bin::cargo_bin("exec-server").context(
+        "exec-server fixture is not built; run `cargo build -p codex-app-server --bin exec-server` \
+         or test the whole workspace",
+    )
+}
+
+/// Drains the child's stderr so it cannot block, keeping the tail for startup errors.
+fn spawn_stderr_reader(mut stderr: ChildStderr, transcript: StderrTranscript) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut buffer = vec![0_u8; 8 * 1024];
+        loop {
+            match stderr.read(&mut buffer).await {
+                Ok(0) | Err(_) => break,
+                Ok(read) => transcript.record(&buffer[..read]),
+            }
+        }
+    })
+}
+
+#[derive(Clone, Default)]
+struct StderrTranscript(Arc<Mutex<Vec<u8>>>);
+
+impl StderrTranscript {
+    fn record(&self, chunk: &[u8]) {
+        let mut transcript = self.0.lock().expect("exec-server stderr transcript");
+        transcript.extend_from_slice(chunk);
+        let overflow = transcript.len().saturating_sub(MAX_CAPTURED_STDERR);
+        transcript.drain(..overflow);
+    }
+
+    /// Waits briefly for the reader to finish, then reports what the child printed.
+    async fn collected(&self, reader: Option<JoinHandle<()>>) -> String {
+        if let Some(reader) = reader {
+            let _ = timeout(STDERR_DRAIN_TIMEOUT, reader).await;
+        }
+        self.text()
+    }
+
+    fn text(&self) -> String {
+        let transcript = self.0.lock().expect("exec-server stderr transcript");
+        let text = String::from_utf8_lossy(&transcript);
+        match text.trim() {
+            text if text.is_empty() => "<no stderr>".to_string(),
+            text => text.to_string(),
+        }
     }
 }
