@@ -1254,7 +1254,8 @@ impl Run {
 
 /// Runs git with `args` after the hardening options: in the parent, unsandboxed, in the
 /// top of the worktree, with no terminal and no input, in a process group of its own
-/// that is killed on timeout or when the turn is interrupted.
+/// that is killed on timeout or when the turn is interrupted. A deadline that is already
+/// spent when the command finishes is a timeout, never a success.
 async fn run_git(
     plan: &GitRemotePlan,
     args: Vec<String>,
@@ -1290,6 +1291,9 @@ async fn run_git(
     unsafe {
         command.pre_exec(codex_utils_pty::process_group::detach_from_tty);
     }
+    // The budget starts here, so a command that is already over it when it finishes
+    // cannot be reported as one that ran inside it.
+    let budget_started_at = tokio::time::Instant::now();
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(err) => return not_started(err.to_string()),
@@ -1321,6 +1325,14 @@ async fn run_git(
         _ = cancel.cancelled() => RunStatus::Cancelled,
         _ = tokio::time::sleep(timeout) => RunStatus::TimedOut,
         status = child.wait() => RunStatus::Exited(status.ok().and_then(|status| status.code())),
+    };
+    // The timer arms one poll after the deadline is set, so a command that was already
+    // running when the budget ran out can be reaped before the timer branch is eligible.
+    // The deadline wins that tie, which also covers a budget of zero: the command was
+    // never allowed to run.
+    let status = match status {
+        RunStatus::Exited(_) if budget_started_at.elapsed() >= timeout => RunStatus::TimedOut,
+        status => status,
     };
     if !matches!(status, RunStatus::Exited(_)) {
         if let Some(pid) = child.id() {
