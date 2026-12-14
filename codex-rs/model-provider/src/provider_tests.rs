@@ -258,7 +258,6 @@ fn configured_provider_uses_default_approval_review_model_with_chatgpt_auth() {
     );
 }
 
-
 #[test]
 fn create_model_provider_builds_command_auth_manager_without_base_manager() {
     let provider = create_model_provider(
