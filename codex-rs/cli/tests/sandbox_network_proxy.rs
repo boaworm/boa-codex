@@ -54,6 +54,11 @@ default_permissions = "network-test"
 
 [features]
 network_proxy = true
+# boa-codex: while the cwd confinement is active no managed network proxy starts at all
+# (`PreparedNetworkConfig::from_inputs` drops the request: "features.network_proxy is off"), so
+# the command would get no proxy environment and no route to one. Both tests here are about what
+# that proxy lets a sandboxed command reach, so the fixture lifts the confinement.
+allow_outside_writes = true
 
 [permissions.network-test]
 extends = ":workspace"
@@ -122,6 +127,12 @@ default_permissions = "network-test"
 
 [features]
 network_proxy = true
+# boa-codex: the allow-listed loopback request only reaches the server through the managed proxy,
+# and that proxy does not start while the cwd confinement is active
+# (`PreparedNetworkConfig::from_inputs` drops the request: "features.network_proxy is off").
+# Without it the command gets no proxy environment, connects directly, and the sandbox has no
+# route for it - so this fixture lifts the confinement, as the other managed-network fixtures do.
+allow_outside_writes = true
 
 [permissions.network-test]
 extends = ":workspace"
