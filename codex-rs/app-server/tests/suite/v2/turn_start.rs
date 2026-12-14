@@ -1546,6 +1546,11 @@ async fn turn_start_enforces_managed_network_sandbox() -> Result<()> {
     MockResponsesConfig::new(&server.uri())
         .enable_feature(Feature::NetworkProxy)
         .enable_feature(Feature::UnifiedExec)
+        // boa-codex: while the cwd confinement is active Codex does not start the loopback
+        // network proxy at all - it answers the configWarning "features.network_proxy is off"
+        // and gates every command on the per-command network gate - so a test of the managed
+        // sandbox has to lift the confinement, like the Guardian and auto-review fixtures do.
+        .lift_cwd_confinement()
         .write(codex_home.path())?;
     std::fs::write(
         codex_home.path().join("requirements.toml"),

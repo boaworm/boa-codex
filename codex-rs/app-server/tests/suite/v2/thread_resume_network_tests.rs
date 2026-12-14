@@ -49,6 +49,11 @@ async fn cold_resume_restores_live_proxy_grants_and_persists_new_approvals() -> 
     MockResponsesConfig::new(&server.uri())
         .with_approval_policy("on-request")
         .enable_feature(Feature::UnifiedExec)
+        // boa-codex: the live proxy this test resumes is exactly what the cwd confinement turns
+        // off ("features.network_proxy is off: while the cwd confinement is active ..."), and the
+        // reused probe runs this test binary as a sandboxed command, which a confined profile may
+        // not even read. Lift the confinement, as the other managed-network fixtures do.
+        .lift_cwd_confinement()
         .write(codex_home.path())?;
     // Permit loopback destinations to enter the approval flow. The sandbox still
     // isolates direct host access, which the reused probe checks below.
@@ -119,6 +124,12 @@ allow_local_binding = true
         .with_approval_policy("on-request")
         .with_root_config("default_permissions = \":danger-full-access\"")
         .enable_feature(Feature::UnifiedExec)
+        // boa-codex: this second configuration replaces the first one in the same Codex home,
+        // so the resumed session runs in a process that has to lift the confinement again. Left
+        // installed, it confines the resumed read-only session to its own cwd, and the reused
+        // probe - this test binary in the cargo target dir, outside that cwd - is not readable
+        // there, so `env` cannot exec it and the probe exits 127.
+        .lift_cwd_confinement()
         .write(codex_home.path())?;
     let mut app = TestAppServer::builder()
         .with_codex_home(codex_home.path())

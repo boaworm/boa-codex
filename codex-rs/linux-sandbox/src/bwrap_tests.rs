@@ -1562,6 +1562,353 @@ fn restricted_read_only_with_platform_defaults_includes_usr_when_present() {
     }
 }
 
+/// The same rule read straight off the argv, so it can be checked without a host `/tmp`:
+/// `create_filesystem_args` needs one for the daemon socket directory it hides in every sandbox.
+#[test]
+fn the_helper_executable_is_bound_read_only_only_where_nothing_else_reaches_it() {
+    let temp_dir = TempDir::new().expect("temp dir");
+    let covered = temp_dir.path().join("install");
+    let uncovered = temp_dir.path().join("build").join("deps");
+    std::fs::create_dir_all(&covered).expect("create install dir");
+    std::fs::create_dir_all(&uncovered).expect("create deps dir");
+    let in_covered = covered.join("codex");
+    let in_uncovered = uncovered.join("codex");
+    let gone = uncovered.join("codex-gone");
+    for path in [&in_covered, &in_uncovered] {
+        std::fs::write(path, b"#!/bin/sh\n").expect("write helper");
+    }
+    let writable = AbsolutePathBuf::from_absolute_path(temp_dir.path().join("workspace"))
+        .expect("absolute writable root");
+    let writable_roots = vec![WritableRoot {
+        root: writable,
+        read_only_subpaths: Vec::new(),
+        protected_metadata_names: Vec::new(),
+    }];
+
+    // Nothing reaches it: the folders and the file are mounted, and the file read-only.
+    let mut args = Vec::new();
+    append_sandbox_helper_executable_args(
+        &mut args,
+        &in_uncovered,
+        &[temp_dir.path().join("elsewhere").to_path_buf()],
+        &writable_roots,
+    );
+    assert_read_only_bind(&args, &in_uncovered);
+    assert!(
+        args.windows(2)
+            .any(|window| window[0] == "--dir" && window[1] == path_to_string(uncovered.as_path())),
+        "{args:#?}"
+    );
+    assert_eq!(
+        args.iter().filter(|arg| *arg == "--ro-bind").count(),
+        1,
+        "only the executable itself becomes visible: {args:#?}"
+    );
+
+    // A read root already brings it in, so nothing is added.
+    let mut args = Vec::new();
+    append_sandbox_helper_executable_args(&mut args, &in_covered, &[covered.clone()], &[]);
+    assert!(args.is_empty(), "{args:#?}");
+
+    // A writable root reaches it: re-binding it read-only would take access away.
+    let mut args = Vec::new();
+    append_sandbox_helper_executable_args(
+        &mut args,
+        &temp_dir.path().join("workspace").join("codex"),
+        &[],
+        &writable_roots,
+    );
+    assert!(args.is_empty(), "{args:#?}");
+
+    // An executable that is not there cannot be mounted; bubblewrap would stop on the source.
+    let mut args = Vec::new();
+    append_sandbox_helper_executable_args(&mut args, &gone, &[], &writable_roots);
+    assert!(args.is_empty(), "{args:#?}");
+}
+
+/// The Linux helper re-enters itself inside the sandbox to apply seccomp, so an executable
+/// that no read root covers must still be visible there. Without the bind bubblewrap stops
+/// with `execvp <exe>: No such file or directory` before the command runs.
+#[test]
+fn restricted_read_root_binds_the_helper_executable_itself_must_re_enter() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let temp_dir = TempDir::new().expect("temp dir");
+    let workspace = temp_dir.path().join("workspace");
+    std::fs::create_dir(&workspace).expect("create workspace");
+    let helper_dir = temp_dir.path().join("install").join("bin");
+    std::fs::create_dir_all(&helper_dir).expect("create helper dir");
+    let helper = helper_dir.join("codex");
+    std::fs::write(&helper, b"#!/bin/sh\n").expect("write helper");
+    std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755))
+        .expect("make helper executable");
+
+    let policy = FileSystemSandboxPolicy::restricted(vec![
+        FileSystemSandboxEntry {
+            path: FileSystemPath::Special {
+                value: FileSystemSpecialPath::Minimal,
+            },
+            access: FileSystemAccessMode::Read,
+            missing_path_behavior: None,
+        },
+        FileSystemSandboxEntry {
+            path: AbsolutePathBuf::try_from(workspace.as_path())
+                .expect("absolute workspace")
+                .into(),
+            access: FileSystemAccessMode::Write,
+            missing_path_behavior: None,
+        },
+    ]);
+
+    let args = create_filesystem_args(
+        &policy,
+        workspace.as_path(),
+        BwrapOptions {
+            helper_executable: Some(helper.clone()),
+            ..BwrapOptions::default()
+        },
+    )
+    .expect("filesystem args");
+
+    assert_read_only_bind(&args.args, &helper);
+    assert_no_missing_bind_source(&args.args);
+    // Nothing about the helper may become writable: only the file itself is bound, and read-only.
+    let helper_str = path_to_string(&helper);
+    assert!(
+        !args
+            .args
+            .windows(3)
+            .any(|window| window == ["--bind", helper_str.as_str(), helper_str.as_str()]),
+        "the helper must stay read-only: {:?}",
+        args.args
+    );
+    // The bind target has to exist under `--tmpfs /`, so its folders are created for it.
+    let bound_at = args
+        .args
+        .iter()
+        .position(|arg| arg == &helper_str)
+        .expect("helper bind");
+    let helper_parent = path_to_string(helper.parent().expect("helper parent"));
+    let dir_created_at = args
+        .args
+        .windows(2)
+        .rposition(|window| window[0] == "--dir" && window[1] == helper_parent)
+        .map(|position| position + 1)
+        .expect("the helper's folder is created before it is bound");
+    assert!(dir_created_at < bound_at, "{:?}", args.args);
+}
+
+/// The bind is only for an executable nothing else reaches: a read root that already covers
+/// the helper brings it in, and must not be narrowed to the file alone.
+#[test]
+fn helper_executable_under_a_read_root_is_not_bound_again() {
+    let temp_dir = TempDir::new().expect("temp dir");
+    let install = temp_dir.path().join("install");
+    std::fs::create_dir_all(&install).expect("create install dir");
+    let helper = install.join("codex");
+    std::fs::write(&helper, b"#!/bin/sh\n").expect("write helper");
+    let workspace = temp_dir.path().join("workspace");
+    std::fs::create_dir(&workspace).expect("create workspace");
+
+    let policy = FileSystemSandboxPolicy::restricted(vec![
+        FileSystemSandboxEntry {
+            path: AbsolutePathBuf::try_from(install.as_path())
+                .expect("absolute install dir")
+                .into(),
+            access: FileSystemAccessMode::Read,
+            missing_path_behavior: None,
+        },
+        FileSystemSandboxEntry {
+            path: AbsolutePathBuf::try_from(workspace.as_path())
+                .expect("absolute workspace")
+                .into(),
+            access: FileSystemAccessMode::Write,
+            missing_path_behavior: None,
+        },
+    ]);
+
+    let args = create_filesystem_args(
+        &policy,
+        workspace.as_path(),
+        BwrapOptions {
+            helper_executable: Some(helper.clone()),
+            ..BwrapOptions::default()
+        },
+    )
+    .expect("filesystem args");
+
+    assert_read_only_bind(&args.args, install.as_path());
+    assert!(
+        !args.args.iter().any(|arg| arg == "--dir"),
+        "a covered helper needs no folder created for it: {:?}",
+        args.args
+    );
+    assert!(
+        !is_read_only_bound(&args.args, &helper),
+        "the whole folder is already read-only, the file alone must not replace it: {:?}",
+        args.args
+    );
+}
+
+/// A helper inside a writable root is visible through that root. Re-binding it read-only
+/// would take write access away from a policy that has it, so the mount plan leaves it alone.
+#[test]
+fn helper_executable_under_a_writable_root_keeps_its_write_access() {
+    let temp_dir = TempDir::new().expect("temp dir");
+    let workspace = temp_dir.path().join("workspace");
+    std::fs::create_dir_all(&workspace).expect("create workspace");
+    let helper = workspace.join("codex");
+    std::fs::write(&helper, b"#!/bin/sh\n").expect("write helper");
+
+    let policy = FileSystemSandboxPolicy::restricted(vec![FileSystemSandboxEntry {
+        path: AbsolutePathBuf::try_from(workspace.as_path())
+            .expect("absolute workspace")
+            .into(),
+        access: FileSystemAccessMode::Write,
+        missing_path_behavior: None,
+    }]);
+
+    let args = create_filesystem_args(
+        &policy,
+        workspace.as_path(),
+        BwrapOptions {
+            helper_executable: Some(helper.clone()),
+            ..BwrapOptions::default()
+        },
+    )
+    .expect("filesystem args");
+
+    let workspace_str = path_to_string(&workspace);
+    assert!(
+        args.args
+            .windows(3)
+            .any(|window| window == ["--bind", workspace_str.as_str(), workspace_str.as_str()]),
+        "the writable root must stay writable: {:?}",
+        args.args
+    );
+    assert!(!is_read_only_bound(&args.args, &helper), "{:?}", args.args);
+}
+
+/// The rule that keeps a deny mask one bubblewrap can mount, read straight off the predicate, so
+/// it can be checked without a host `/tmp`: `create_filesystem_args` needs one for the daemon
+/// socket directory every sandbox hides.
+#[test]
+fn a_deny_mask_only_goes_where_the_view_has_a_destination_for_it() {
+    let temp_dir = TempDir::new().expect("temp dir");
+    let root = temp_dir.path().canonicalize().expect("canonical temp dir");
+    let view_root = root.join("workspace");
+    let outside = root.join("elsewhere");
+    std::fs::create_dir_all(&view_root).expect("create view root");
+    std::fs::create_dir_all(view_root.join("plain")).expect("create plain dir");
+    std::fs::create_dir_all(outside.join("sessions")).expect("create outside sessions");
+    // A mask on a directory mounts on the location its name opens, not on the name.
+    std::os::unix::fs::symlink(outside.join("sessions"), view_root.join("link-out"))
+        .expect("link out of the view");
+    std::os::unix::fs::symlink(view_root.join("plain"), view_root.join("link-in"))
+        .expect("link inside the view");
+
+    let view = vec![view_root.clone()];
+
+    // The name is inside the mounted root, so the mount has a destination.
+    assert!(masked_path_reaches_the_sandbox_view(
+        view_root.join("secret").as_path(),
+        Some(&view)
+    ));
+    // A name outside every mounted root is not in the sandbox at all: there is nothing to
+    // mount on and nothing to hide.
+    assert!(
+        !masked_path_reaches_the_sandbox_view(outside.join("sessions").as_path(), Some(&view)),
+        "the empty root already hides this"
+    );
+    // A link into that folder has no destination either, because the mount follows the link.
+    assert!(
+        !masked_path_reaches_the_sandbox_view(view_root.join("link-out").as_path(), Some(&view)),
+        "bubblewrap would stop on the location the link opens"
+    );
+    // A link that stays inside the view keeps its mask: the location it opens is mounted.
+    assert!(masked_path_reaches_the_sandbox_view(
+        view_root.join("link-in").as_path(),
+        Some(&view)
+    ));
+    // The view that shows the whole file system has a destination for every name.
+    assert!(masked_path_reaches_the_sandbox_view(
+        outside.join("sessions").as_path(),
+        None
+    ));
+}
+
+/// A `sessions` folder symlinked out of the Codex home put two unreachable masks in every
+/// confined command of the session: the confinement denies the name *and* the location the link
+/// opens (`secret_denial_locations`), and bubblewrap can mount on neither when the location is
+/// outside the sandbox, so it died with `Can't mount tmpfs on <path>: No such file or directory`
+/// before the command ran. A denied name that *is* inside a mounted root must still be masked.
+#[test]
+fn a_denied_name_the_sandbox_view_cannot_reach_is_not_masked() {
+    let temp_dir = TempDir::new().expect("temp dir");
+    let root = temp_dir.path().canonicalize().expect("canonical temp dir");
+    let workspace = root.join("workspace");
+    let secret = workspace.join("secret");
+    let codex_home = root.join("home");
+    let external_sessions = root.join("external").join("sessions");
+    std::fs::create_dir_all(&secret).expect("create secret dir");
+    std::fs::create_dir_all(&codex_home).expect("create codex home");
+    std::fs::create_dir_all(&external_sessions).expect("create external sessions");
+    std::os::unix::fs::symlink(&external_sessions, codex_home.join("sessions"))
+        .expect("link the sessions folder");
+
+    let entry = |path: &std::path::Path, access| FileSystemSandboxEntry {
+        path: AbsolutePathBuf::from_absolute_path(path)
+            .expect("absolute path")
+            .into(),
+        access,
+        missing_path_behavior: None,
+    };
+    let policy = FileSystemSandboxPolicy::restricted(vec![
+        entry(&workspace, FileSystemAccessMode::Write),
+        entry(&secret, FileSystemAccessMode::Deny),
+        entry(&codex_home.join("sessions"), FileSystemAccessMode::Deny),
+        entry(&external_sessions, FileSystemAccessMode::Deny),
+    ]);
+
+    let args = create_filesystem_args(&policy, &workspace, BwrapOptions::default())
+        .expect("filesystem args");
+
+    let masked: Vec<&str> = args
+        .args
+        .windows(2)
+        .filter(|window| window[0] == "--tmpfs")
+        .map(|window| window[1].as_str())
+        .collect();
+
+    let secret_str = path_to_string(&secret);
+    assert!(
+        masked.contains(&secret_str.as_str()),
+        "a denied name inside the mounted root keeps its mask: {:?}",
+        args.args
+    );
+    let sessions_path = codex_home.join("sessions");
+    let sessions_str = path_to_string(&sessions_path);
+    let external_str = path_to_string(&external_sessions);
+    assert!(
+        !masked.contains(&sessions_str.as_str()),
+        "the link has nothing behind it inside the sandbox: {:?}",
+        args.args
+    );
+    assert!(
+        !masked.contains(&external_str.as_str()),
+        "the location the link opens is outside the sandbox: {:?}",
+        args.args
+    );
+    let workspace_str = path_to_string(&workspace);
+    assert!(
+        args.args
+            .windows(3)
+            .any(|window| window == ["--bind", workspace_str.as_str(), workspace_str.as_str()]),
+        "the command still gets its own root: {:?}",
+        args.args
+    );
+}
+
 #[test]
 fn split_policy_reapplies_unreadable_carveouts_after_writable_binds() {
     let temp_dir = TempDir::new().expect("temp dir");

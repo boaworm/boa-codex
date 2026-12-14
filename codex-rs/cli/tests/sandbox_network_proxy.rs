@@ -43,6 +43,10 @@ fn sandbox_with_network_proxy_blocks_direct_loopback_access() -> Result<()> {
     let codex_home = TempDir::new()?;
     let listener = TcpListener::bind((LOOPBACK, 0))?;
     let port = listener.local_addr()?.port();
+    // Both tests here let bubblewrap do the sandboxing. `:workspace` restricts the filesystem,
+    // and `codex-linux-sandbox` refuses a filesystem-restricted policy in legacy Landlock mode
+    // (`ensure_legacy_landlock_mode_supports_policy`, linux-sandbox/src/linux_run_main.rs),
+    // because that mode cannot keep the app-server sockets away from the command.
     std::fs::write(
         codex_home.path().join("config.toml"),
         r#"
@@ -50,7 +54,11 @@ default_permissions = "network-test"
 
 [features]
 network_proxy = true
-use_legacy_landlock = true
+# boa-codex: while the cwd confinement is active no managed network proxy starts at all
+# (`PreparedNetworkConfig::from_inputs` drops the request: "features.network_proxy is off"), so
+# the command would get no proxy environment and no route to one. Both tests here are about what
+# that proxy lets a sandboxed command reach, so the fixture lifts the confinement.
+allow_outside_writes = true
 
 [permissions.network-test]
 extends = ":workspace"
@@ -119,7 +127,12 @@ default_permissions = "network-test"
 
 [features]
 network_proxy = true
-use_legacy_landlock = true
+# boa-codex: the allow-listed loopback request only reaches the server through the managed proxy,
+# and that proxy does not start while the cwd confinement is active
+# (`PreparedNetworkConfig::from_inputs` drops the request: "features.network_proxy is off").
+# Without it the command gets no proxy environment, connects directly, and the sandbox has no
+# route for it - so this fixture lifts the confinement, as the other managed-network fixtures do.
+allow_outside_writes = true
 
 [permissions.network-test]
 extends = ":workspace"
