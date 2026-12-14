@@ -26,6 +26,10 @@ use core_test_support::wait_for_event;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 
+/// The request-shape flag OpenAI's own service used to be told about with a header of its own.
+///
+/// boa-codex never sends it: every endpoint here is the user's own, and the shape of the request
+/// (no `tools`, the tools as an `additional_tools` input item) already says what the flag said.
 const RESPONSES_LITE_HEADER: &str = "x-openai-internal-codex-responses-lite";
 
 fn responses_extensions(auth: &CodexAuth) -> Arc<ExtensionRegistry<Config>> {
@@ -316,8 +320,9 @@ async fn responses_lite_uses_standalone_web_search_and_image_generation() -> Res
 
     let request = response_mock.single_request();
     assert_eq!(
-        request.header(RESPONSES_LITE_HEADER).as_deref(),
-        Some("true")
+        request.header(RESPONSES_LITE_HEADER),
+        None,
+        "a request to an endpoint carries no OpenAI-internal request-shape flag"
     );
     let body = request.body_json();
     assert!(body.get("tools").is_none());
@@ -456,8 +461,9 @@ async fn assert_responses_lite_custom_provider_web_search(
 
     let request = response_mock.single_request();
     assert_eq!(
-        request.header(RESPONSES_LITE_HEADER).as_deref(),
-        Some("true")
+        request.header(RESPONSES_LITE_HEADER),
+        None,
+        "a request to an endpoint carries no OpenAI-internal request-shape flag"
     );
     let body = request.body_json();
     assert!(body.get("tools").is_none());
@@ -515,8 +521,9 @@ async fn responses_lite_compact_request_uses_lite_transport_contract() -> Result
         1
     );
     assert_eq!(
-        compact_request.header(RESPONSES_LITE_HEADER).as_deref(),
-        Some("true")
+        compact_request.header(RESPONSES_LITE_HEADER),
+        None,
+        "a compaction request carries no OpenAI-internal request-shape flag either"
     );
     let compact_body = compact_request.body_json();
     assert_eq!(

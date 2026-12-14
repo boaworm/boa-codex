@@ -156,7 +156,9 @@ async fn guardian_session_inherits_parent_http_fallback(
     response_id_present: bool,
 ) -> Result<()> {
     let credits_enabled = auth.uses_codex_backend() && provider_name == "OpenAI";
-    let requests_parent_credits = credits_enabled && auth.is_chatgpt_auth();
+    // No endpoint is asked to fund a Guardian review: `guardian_credits_requested` was a request to
+    // OpenAI's own service to pay for one, and this build has no such service.
+    let requests_parent_credits = false;
     skip_if_no_network!(Ok(()));
 
     let configured_policy = "Use the task-configured Guardian policy.";
@@ -829,7 +831,8 @@ async fn guardian_session_prewarms_and_is_reused_for_first_review(
     skip_if_no_network!(Ok(()));
 
     let credits_enabled = auth.uses_codex_backend();
-    let requests_parent_credits = credits_enabled && auth.is_chatgpt_auth();
+    // See `guardian_session_inherits_parent_http_fallback`: no endpoint is asked to fund a review.
+    let requests_parent_credits = false;
     let bundled_models = codex_models_manager::bundled_models_response()?.models;
     let catalog_auto_review = bundled_models
         .iter()
@@ -961,11 +964,14 @@ async fn guardian_session_prewarms_and_is_reused_for_first_review(
     if use_responses_lite {
         assert_eq!(guardian_prewarm.get("instructions"), None);
         assert_eq!(guardian_prewarm.get("tools"), None);
-        assert_eq!(
+        // The frame says nothing about the request shape it already shows: the OpenAI-internal
+        // Responses Lite marker is not sent to an endpoint.
+        assert!(
             guardian_prewarm["client_metadata"]
-                ["ws_request_header_x_openai_internal_codex_responses_lite"]
-                .as_str(),
-            Some("true")
+                .get("ws_request_header_x_openai_internal_codex_responses_lite")
+                .is_none(),
+            "a frame must not carry the Responses Lite marker: {}",
+            guardian_prewarm["client_metadata"]
         );
         assert_eq!(guardian_prewarm["input"], json!([]));
     }
