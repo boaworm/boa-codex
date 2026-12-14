@@ -1040,6 +1040,7 @@ impl TestCodexBuilder {
             std::fs::write(&system_config_path, system_config)?;
             loader_overrides.system_config_path = Some(system_config_path);
         }
+        lift_cwd_confinement(&mut loader_overrides, home.path())?;
         let mut config =
             load_default_config_for_test_with_loader_overrides(home, loader_overrides).await;
         // Keep generic tests stable when the bundled catalog default changes. Tests that need a
@@ -1074,6 +1075,63 @@ impl TestCodexBuilder {
 
         Ok((config, cwd))
     }
+}
+
+/// boa-codex narrows every model-driven command to the launch directory until the user approves
+/// another path: `Config::build` treats the session as confined unless
+/// `features.allow_outside_writes` is set, and a confined session gives up three capabilities
+/// (`core/src/config/mod.rs:3954`) - `Feature::GuardianV2` is force-disabled,
+/// `approvals_reviewer` is capped to `User` (so a settings update that asks for `AutoReview` is
+/// refused and `ConfigRequirements::disables_all_guardian_scoring` turns every Guardian score
+/// off), and the loopback network proxy never starts.
+///
+/// Nothing in this suite is about the confinement itself, and all three capabilities are the
+/// subject of upstream tests that predate it. Those tests fail on the missing capability - a
+/// Guardian review that never starts, "`AutoReview` is not in the allowed set [User]",
+/// `assert!(test.session_configured.network_proxy.is_some())`, a credential broker that never
+/// marks the command it protects - and not on the behaviour they mean to check. So the harness
+/// lifts the confinement for every session it builds, which is what the app-server fixtures for
+/// the same features do by hand (`app-server/tests/suite/v2/guardian_v2.rs:2563`).
+///
+/// Only those three caps change. The confinement proper is a process-wide sandbox that
+/// [`Config::install_cwd_confinement`] installs and nothing in `core` calls it, so a test never
+/// had it installed in the first place. The feature goes into the system layer, the lowest layer
+/// the harness owns, so a test that wants a confined session can still write
+/// `allow_outside_writes = false` in its own `config.toml`.
+fn lift_cwd_confinement(loader_overrides: &mut LoaderOverrides, home: &Path) -> Result<()> {
+    const LIFT: &str = "[features]\nallow_outside_writes = true\n";
+    let written_by_the_test = loader_overrides
+        .system_config_path
+        .as_ref()
+        .and_then(|path| std::fs::read_to_string(path).ok());
+    let contents = match written_by_the_test {
+        Some(contents) => with_allow_outside_writes(&contents)?,
+        None => LIFT.to_string(),
+    };
+    let system_config_path = home.join("system_config.toml");
+    std::fs::write(&system_config_path, contents)?;
+    loader_overrides.system_config_path = Some(system_config_path);
+    Ok(())
+}
+
+/// Adds `allow_outside_writes` to the `[features]` table of a system layer a test wrote, leaving
+/// the rest of that layer as it is.
+fn with_allow_outside_writes(contents: &str) -> Result<String> {
+    let mut config: toml::Value = contents.parse().context("test system config is TOML")?;
+    let table = config
+        .as_table_mut()
+        .context("test system config is a TOML table")?;
+    let features = table
+        .entry("features")
+        .or_insert_with(|| toml::Value::Table(toml::map::Map::new()));
+    features
+        .as_table_mut()
+        .context("`features` is a TOML table")?
+        .insert(
+            "allow_outside_writes".to_string(),
+            toml::Value::Boolean(true),
+        );
+    Ok(config.to_string())
 }
 
 pub fn configure_scenario_catalog(config: &mut Config) {
