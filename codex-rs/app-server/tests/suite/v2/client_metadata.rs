@@ -702,6 +702,18 @@ async fn subagents_inherit_spawn_metadata_without_live_parent_updates(
     )
     .await?;
 
+    // boa-codex: this looked for a `### \`web__run\`` entry in the tool catalog a subagent is
+    // sent. That tool can never be there, for a subagent or for the root. It is contributed by
+    // the web-search extension and registered only while `standalone_web_search_enabled` holds
+    // (`core/src/tools/spec_plan.rs`, `append_extension_tool_executors`), and that asks the
+    // provider for `capabilities().web_search`, which every provider answers with `false`: a
+    // hosted-search service belongs to OpenAI's own API and this build talks only to
+    // self-hosted, OpenAI-compatible endpoints (`model-provider/src/capabilities.rs`,
+    // `ProviderCapabilities::default`). The `[model_providers.<id>.capabilities]` table can
+    // override `external_web_access` and `remote_compaction` only, so nothing in a
+    // configuration can turn it on. The `supports_standalone_web_search = true` and
+    // `web_search = "live"` above are what the extension itself reads, so the reachable half of
+    // the wiring stays exercised and the tool stays absent.
     for request in [&child_first, &grandchild] {
         let body = request.body_json();
         let tools = body["input"]
@@ -712,8 +724,12 @@ async fn subagents_inherit_spawn_metadata_without_live_parent_updates(
                     .rev()
                     .find(|item| item["type"] == "additional_tools")
             })
-            .unwrap_or(&body);
-        assert!(tools.to_string().contains("### `web__run`"));
+            .unwrap_or(&body)
+            .to_string();
+        assert!(
+            !tools.contains("web__run"),
+            "no provider in this build offers web search, so no agent is given `web__run`: {tools}"
+        );
     }
     // A subagent request carries no identity of its own, so it can neither forward a spoofed
     // thread or turn id nor inherit the parent's live metadata: there is nothing to inherit.
