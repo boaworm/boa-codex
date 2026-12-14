@@ -1134,6 +1134,55 @@ fn missing_git_commondir_is_masked_as_the_git_dir_itself() {
     );
 }
 
+/// boa-codex: masking a missing `commondir` puts the stand-in on the host for as long as that
+/// sandbox's command runs and takes it away again when the command exits, so the name can be
+/// there while a second sandbox builds its arguments and gone by the time bubblewrap mounts it.
+/// The bind built for it then leaves bubblewrap with "Can't get type of source ...", which is how
+/// `codex exec` in a repository stopped at `thread/start`. The name is one the policy keeps a
+/// confined command from creating, so a source that is gone has to become the stand-in a
+/// `commondir` that never existed gets - and the empty file is not one of them, because git
+/// stops on it.
+#[test]
+fn git_commondir_that_is_gone_before_bwrap_mounts_it_keeps_the_git_stand_in() {
+    let temp_dir = TempDir::new().expect("temp dir");
+    let repo = temp_dir.path().join("repo");
+    let git_dir = repo.join(".git");
+    std::fs::create_dir_all(&git_dir).expect("create .git");
+    let commondir = git_dir.join("commondir");
+    std::fs::write(&commondir, ".\n").expect("write the stand-in another sandbox left behind");
+
+    let mut args = empty_bwrap_args();
+    append_read_only_subpath_args(&mut args, &commondir, &[git_dir.clone()], &BTreeSet::new())
+        .expect("read-only subpath args");
+    assert_read_only_bind(&args.args, &commondir);
+    assert_eq!(
+        args.reread_mount_sources.len(),
+        1,
+        "a name the policy keeps a command from creating is read again before the exec, \
+         like the workspace metadata names: {:#?}",
+        args.reread_mount_sources
+    );
+
+    // That other sandbox's command exits, and takes the file it created with it.
+    std::fs::remove_file(&commondir).expect("remove the stand-in again");
+    refresh_reread_mount_sources(&mut args).expect("refresh mount sources");
+
+    assert!(
+        !is_read_only_bound(&args.args, &commondir),
+        "a source that is gone must not stay a bind: {:#?}",
+        args.args
+    );
+    assert_eq!(
+        bind_data_contents(&args, &commondir),
+        Some(b".\n".to_vec()),
+        "the mount has to say which folder git reads from, as the mask for a missing one does",
+    );
+    let targets = synthetic_mount_target_paths(&args);
+    assert!(targets.contains(&commondir), "{targets:#?}");
+    assert_bind_data_uses_distinct_preserved_fds(&args);
+    assert_no_missing_bind_source(&args.args);
+}
+
 /// The bytes a `--ro-bind-data` mount of `path` carries, read back from the descriptor kept for
 /// the launch.
 fn bind_data_contents(args: &BwrapArgs, path: &Path) -> Option<Vec<u8>> {

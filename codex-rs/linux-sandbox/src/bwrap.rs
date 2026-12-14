@@ -30,6 +30,7 @@ use std::sync::Mutex;
 
 use crate::linux_run_main::synthetic_mount_registry_root;
 use crate::proxy_lifecycle::move_fd_above_stdio;
+use codex_protocol::cwd_confinement::is_git_read_only_name;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result;
 use codex_protocol::permissions::FileSystemPolicyProjection;
@@ -1438,10 +1439,7 @@ fn append_read_only_subpath_args(
     // sandbox; `.` is read as the git directory itself, which is what a repository without a
     // `commondir` means. Only where the file itself is the missing part: when a folder above it
     // is missing, the mask for that folder is both simpler and stricter.
-    if subpath
-        .file_name()
-        .is_some_and(|name| name == GIT_COMMONDIR_NAME)
-        && subpath.parent().is_some_and(|parent| parent.is_dir())
+    if is_maskable_git_commondir(subpath)
         && is_within_allowed_write_paths(subpath, allowed_write_paths)
         && is_absent_or_empty_file(subpath)
     {
@@ -1523,6 +1521,15 @@ const GIT_COMMONDIR_NAME: &str = "commondir";
 /// while a confined command runs, so a broker run at the same time reads it too.
 const GIT_COMMONDIR_SELF: &[u8] = b".\n";
 
+/// Whether `path` is a `.git/commondir` that can be masked at all: the name that says which folder
+/// git reads its configuration, hooks, refs and objects from, inside a git directory that is
+/// there. See [`GIT_COMMONDIR_NAME`] and [`GIT_COMMONDIR_SELF`].
+fn is_maskable_git_commondir(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name == GIT_COMMONDIR_NAME)
+        && path.parent().is_some_and(|parent| parent.is_dir())
+}
+
 /// Whether `path` is absent, or an empty regular file: what a protected name that is not there
 /// yet looks like, and what a concurrent sandbox run can leave behind.
 fn is_absent_or_empty_file(path: &Path) -> bool {
@@ -1558,6 +1565,18 @@ fn append_empty_directory_args(bwrap_args: &mut BwrapArgs, path: &Path) {
 }
 
 fn append_missing_read_only_subpath_args(bwrap_args: &mut BwrapArgs, path: &Path) -> Result<()> {
+    // A `commondir` that is gone when bubblewrap mounts it is the same name that never existed,
+    // and its stand-in is the one git can read: the git directory itself, not the empty file.
+    if is_maskable_git_commondir(path) {
+        append_bind_data_args(bwrap_args, path, GIT_COMMONDIR_SELF)?;
+        bwrap_args
+            .synthetic_mount_targets
+            .push(SyntheticMountTarget::missing_with_contents(
+                path,
+                GIT_COMMONDIR_SELF,
+            ));
+        return Ok(());
+    }
     if path.file_name().is_some_and(is_protected_metadata_name) {
         append_empty_directory_args(bwrap_args, path);
         bwrap_args
@@ -1656,10 +1675,14 @@ pub(crate) fn refresh_reread_mount_sources(bwrap_args: &mut BwrapArgs) -> Result
         }
         let BwrapArgs {
             args,
+            preserved_files,
             synthetic_mount_targets,
             ..
         } = stand_in;
         replace_read_only_binds(&mut bwrap_args.args, &mounts, &args);
+        // A stand-in mounted from a descriptor has to keep the file behind it open for as long
+        // as bubblewrap runs, or the number in the arguments points at nothing.
+        bwrap_args.preserved_files.extend(preserved_files);
         bwrap_args
             .synthetic_mount_targets
             .extend(synthetic_mount_targets);
@@ -1702,13 +1725,19 @@ fn replace_read_only_binds(args: &mut Vec<String>, mounts: &[usize], stand_in: &
     *args = kept;
 }
 
-/// Remember a read-only bind of `.git`, `.agents`, `.codex` or `.aws` so its source is read again
-/// before bubblewrap starts. Ordinary paths are not remembered: only the protected names have a
-/// mount of their own under a writable root, and only for them does a source that comes and goes
-/// say something about what the sandbox may do with the name.
+/// Remember a read-only bind of a name the policy keeps out of the command's reach, so its source
+/// is read again before bubblewrap starts.
+///
+/// The workspace metadata names and the names `cwd_confinement::GIT_READ_ONLY` protects inside a
+/// git directory are each mounted on their own, and a mask for one that is missing puts its
+/// stand-in on the host for the length of that command. A second sandbox can therefore see the
+/// name while it builds its arguments and lose it before bubblewrap mounts it, which leaves
+/// bubblewrap at "Can't get type of source" and the session never starts. Ordinary paths are not
+/// remembered: only for these names does a mount that comes and goes say something about what the
+/// sandbox may do with the name.
 fn reread_for_metadata_path(path: &Path, mask_when_missing: bool) -> Option<RereadMountSource> {
     path.file_name()
-        .filter(|name| is_protected_metadata_name(name))
+        .filter(|name| is_protected_metadata_name(name) || is_git_read_only_name(name))
         .map(|_| RereadMountSource {
             path: path.to_path_buf(),
             mask_when_missing,
