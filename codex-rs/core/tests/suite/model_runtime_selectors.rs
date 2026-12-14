@@ -415,6 +415,13 @@ async fn multi_agent_config_precedence_overrides_remote_model_selector() -> Resu
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "boa-codex: a project's own `.codex/config.toml` keeps only the keys in \
+            `PROJECT_LOCAL_CONFIG_ALLOWLIST` (`config/src/loader/mod.rs`), which names no \
+            feature and no agent setting, so `[agents] enabled` and `[features] multi_agent` \
+            written by a project are dropped before the session sees them and a project can no \
+            longer select the multi-agent runtime; the layers that still can are covered by \
+            `multi_agent_config_precedence_overrides_remote_model_selector` and this file's \
+            cli-override and requirements fixtures."]
 async fn migrating_only_the_project_agent_setting_preserves_v1_tools() -> Result<()> {
     skip_if_no_network!(Ok(()));
     let home = TempDir::new()?;
