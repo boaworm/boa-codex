@@ -13,7 +13,6 @@ use crossterm::event::KeyEvent;
 use crossterm::event::KeyModifiers;
 use pretty_assertions::assert_eq;
 
-
 #[tokio::test]
 async fn widget_replacement_preserves_mention_usage_with_history_disabled() -> Result<()> {
     let (mut app, _events, _ops) = make_test_app_with_channels().await;
@@ -194,7 +193,6 @@ async fn plan_implementation_handles_unavailable_attachment() -> Result<()> {
     Ok(())
 }
 
-
 async fn assert_plan_implementation_with_unavailable_attachment(
     write_fails: bool,
     oversized: bool,
@@ -278,7 +276,6 @@ async fn assert_plan_implementation_with_unavailable_attachment(
     server.shutdown().await?;
     Ok(())
 }
-
 
 #[tokio::test]
 async fn create_statusline_keeps_the_draft_editable() -> Result<()> {

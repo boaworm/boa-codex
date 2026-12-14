@@ -417,7 +417,9 @@ impl StartingExecServer {
             let line = match tokio::time::timeout(remaining, lines.next_line()).await {
                 Err(_) => return Err(self.startup_failure("timed out").await),
                 Ok(Err(err)) => {
-                    return Err(anyhow::Error::new(err).context("failed to read exec-server stdout"));
+                    return Err(
+                        anyhow::Error::new(err).context("failed to read exec-server stdout")
+                    );
                 }
                 Ok(Ok(None)) => return Err(self.startup_failure("stdout closed").await),
                 Ok(Ok(Some(line))) => line,
@@ -440,8 +442,9 @@ impl StartingExecServer {
         };
         let mut stderr = String::new();
         if let Some(stream) = self.stderr.as_mut() {
-            let _ = tokio::time::timeout(Duration::from_secs(5), stream.read_to_string(&mut stderr))
-                .await;
+            let _ =
+                tokio::time::timeout(Duration::from_secs(5), stream.read_to_string(&mut stderr))
+                    .await;
         }
         let lines = stderr.lines().collect::<Vec<_>>();
         let tail = lines
