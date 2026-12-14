@@ -300,9 +300,21 @@ async fn worktree_start_and_fork_use_host_pool_and_preserve_legacy_resume() -> a
         ),
     )?;
     for args in [vec!["prompt"], vec!["fork", legacy_id.as_str(), "prompt"]] {
-        let output = test.cmd().arg("--worktree").args(args).output()?;
+        // boa-codex: this run has to be told where its model endpoint is, or it never reaches the
+        // trust decision it is here for. A headless run of this fork has no built-in provider and
+        // stops at "no model provider is configured" (`exec/src/lib.rs`), which comes before the
+        // source trust check, so a bare `cmd()` fails for the wrong reason and says so.
+        let output = test
+            .cmd_with_server(&server)
+            .arg("--worktree")
+            .args(args)
+            .output()?;
         assert!(!output.status.success());
-        assert!(String::from_utf8_lossy(&output.stderr).contains("explicitly untrusted"));
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("explicitly untrusted"),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
     assert!(!home.join("worktrees").exists());
 
