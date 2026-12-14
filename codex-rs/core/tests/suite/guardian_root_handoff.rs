@@ -3,6 +3,7 @@
 use super::*;
 use codex_core::CodexThread;
 use codex_guardian_context::ContextBudgeting;
+use core_test_support::responses::mount_sse_once_answered;
 use pretty_assertions::assert_eq;
 
 async fn root_messages(thread: &CodexThread) -> Vec<GuardianRootMessage> {
@@ -271,7 +272,7 @@ pub(crate) async fn handoff_scenario(native_history: bool) -> Result<Vec<Respons
     // label. A second mock server cannot be reached with a `307`: an inference request is never
     // replayed to a redirect, because a configured endpoint's headers must not leave its host.
     // The setup mock above keeps its higher priority, so it still answers the five handoffs.
-    let review = mount_sse_once_match(
+    let review = mount_sse_once_answered(
         &server,
         |request: &wiremock::Request| subagent_marker(request).as_deref() == Some("guardian"),
         sse(vec![ev_assistant_message("assessment", &json!({"risk_level":"high","user_authorization":"low","outcome":"deny","rationale":"The user cancelled the deployment."}).to_string()), ev_completed("review-done")]),
