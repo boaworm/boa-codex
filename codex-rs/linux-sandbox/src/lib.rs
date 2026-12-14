@@ -40,6 +40,10 @@ mod wslg;
 pub use bundled_bwrap::find_bundled_bwrap_for_exe;
 #[cfg(target_os = "linux")]
 pub use bwrap::expand_unreadable_globs;
+/// The namespace steps the transparent TCP launcher performs before it touches the
+/// TUN device, so a test that probes them names a refusal with the launcher's words.
+#[cfg(target_os = "linux")]
+pub use tcp_namespace::USER_NAMESPACE_STEPS;
 /// Names `kernel.apparmor_restrict_unprivileged_userns` when it is the likely
 /// cause of a refused user or network namespace. The managed TCP tests skip on
 /// the same refusal the launcher reports.

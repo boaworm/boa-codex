@@ -37,7 +37,7 @@ pub(super) fn create() -> io::Result<[File; 3]> {
     let uid = rustix::process::geteuid().as_raw();
     let gid = rustix::process::getegid().as_raw();
     namespace_step(
-        "unshare(CLONE_NEWUSER | CLONE_NEWNET) a private user and network namespace",
+        UNSHARE_STEP,
         // SAFETY: this launcher is single-threaded and keeps its file descriptor table.
         unsafe {
             rustix::thread::unshare_unsafe(UnshareFlags::NEWUSER | UnshareFlags::NEWNET)
@@ -45,15 +45,12 @@ pub(super) fn create() -> io::Result<[File; 3]> {
         },
     )?;
     namespace_step(
-        "write /proc/self/uid_map for the new user namespace",
+        UID_MAP_STEP,
         fs::write("/proc/self/uid_map", format!("{uid} {uid} 1\n")),
     )?;
-    step(
-        "write /proc/self/setgroups before the group map",
-        fs::write("/proc/self/setgroups", "deny"),
-    )?;
+    namespace_step(SETGROUPS_STEP, fs::write("/proc/self/setgroups", "deny"))?;
     namespace_step(
-        "write /proc/self/gid_map for the new user namespace",
+        GID_MAP_STEP,
         fs::write("/proc/self/gid_map", format!("{gid} {gid} 1\n")),
     )?;
     let tun = step(
@@ -204,6 +201,24 @@ unsafe fn ioctl<T>(fd: RawFd, request: libc::Ioctl, record: &mut T) -> io::Resul
         Ok(())
     }
 }
+
+/// The steps [`create`] takes to get a usable private user and network namespace,
+/// in the order it takes them: the `unshare(2)` call and the three writes that map
+/// the caller's own IDs into the new namespace. The managed TCP tests probe these
+/// same steps in a throwaway child (`tests/suite/managed_tcp.rs`) and name a
+/// refusal with these same words, so a skipped test and a launcher failure point at
+/// the one step the host refused.
+pub const USER_NAMESPACE_STEPS: [&str; 4] = [
+    "unshare(CLONE_NEWUSER | CLONE_NEWNET) a private user and network namespace",
+    "write /proc/self/uid_map for the new user namespace",
+    "write /proc/self/setgroups before the group map",
+    "write /proc/self/gid_map for the new user namespace",
+];
+
+const UNSHARE_STEP: &str = USER_NAMESPACE_STEPS[0];
+const UID_MAP_STEP: &str = USER_NAMESPACE_STEPS[1];
+const SETGROUPS_STEP: &str = USER_NAMESPACE_STEPS[2];
+const GID_MAP_STEP: &str = USER_NAMESPACE_STEPS[3];
 
 /// Report which step of the private namespace setup an error came from, so the
 /// launcher and `codex sandbox --transparent-tcp` name the syscall the host
