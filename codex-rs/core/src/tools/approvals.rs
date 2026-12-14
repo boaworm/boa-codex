@@ -1334,8 +1334,13 @@ impl Session {
                 // approval can name (a script of harmless words only, or an empty one) has
                 // no group to probe, so nothing remembered could be said to cover it: with
                 // the network asked for, it goes to the user every time.
-                let network_without_a_tool =
-                    wants_network(additional_permissions.as_ref()) && probe_groups.is_empty();
+                //
+                // The same holds without the network. An empty probe is the absence of an
+                // answer, not every group satisfied: read the other way, the first harmless
+                // command of a session answered itself, and took with it the prompt that a
+                // `prompt` exec-policy rule or the policy of an untrusted project
+                // (`AskForApproval::UnlessTrusted`) had asked the user for.
+                let nothing_names_this_command = probe_groups.is_empty();
                 // Say why the user is asked although they may have answered "don't ask
                 // again" before: which tools that answer did not cover.
                 let mut already_approved = false;
@@ -1358,7 +1363,7 @@ impl Session {
                             .collect()
                     };
                     already_approved =
-                        unapproved.is_empty() && !new_paths && !network_without_a_tool;
+                        unapproved.is_empty() && !new_paths && !nothing_names_this_command;
                     // Outside the sandbox nothing is added: the prompt says so itself.
                     let why = if sandbox_permissions.requires_escalated_permissions() {
                         None

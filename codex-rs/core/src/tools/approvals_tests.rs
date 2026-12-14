@@ -977,6 +977,29 @@ async fn a_harmless_command_that_wants_the_network_is_asked_every_time() {
     );
 }
 
+/// A command of harmless words names no tool an approval can remember, so its probe has no
+/// group at all. That is not the same as every group being satisfied: nothing has been
+/// answered yet, so the prompt the caller asked for still has to reach the user. This is what
+/// keeps `prefix_rule(pattern = ["echo"], decision = "prompt")`, and the approval policy of an
+/// untrusted project (`AskForApproval::UnlessTrusted`, "approval for every command that is not
+/// explicitly allowed by an exec policy rule"), working for the plain commands on that list.
+#[tokio::test]
+async fn a_harmless_command_is_asked_before_any_answer() {
+    let (session, turn, events) = make_session_and_context_with_rx().await;
+    *session.active_turn.lock().await = Some(crate::state::ActiveTurn::default());
+
+    let action = exec_action(
+        "echo hello",
+        SandboxPermissions::UseDefault,
+        /*additional_permissions*/ None,
+    );
+    let asked = exec_prompted(&session, &turn, &events, &action, ReviewDecision::Approved).await;
+    assert!(
+        asked.asked,
+        "a command nothing has answered yet was approved without asking"
+    );
+}
+
 #[test]
 fn the_prompt_says_which_tools_are_not_approved_yet() {
     let action = exec_action(
