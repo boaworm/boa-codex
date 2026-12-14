@@ -56,6 +56,12 @@ async fn reviewer_thread_ids(
     // - `thread/loaded/list`, which answers from what is in memory and so does show a live reviewer;
     //   `thread/read` then says what each of those ids is, which is how the app server itself says a
     //   live reviewer is inspected ("cannot resume a live Guardian reviewer; use thread/read").
+    // - the reviewed thread's own subscription, whose `threadId` names the reviewer for every
+    //   notification the reviewer produces. This is the only route to a reviewer that has nothing
+    //   to preview yet: it is in neither listing above, and its id is on no request it sends.
+    //
+    // A reviewer counted from the stream is checked with `thread/read` first, so that an unrelated
+    // internal thread cannot take a reviewer's place.
     //
     // `parentThreadId` is not a way to a reviewer: that query resolves the relation through
     // `thread_spawn_edges` (`state/src/runtime/threads.rs`), and a Guardian reviewer is attached to
@@ -64,13 +70,101 @@ async fn reviewer_thread_ids(
     // `expected` lets a reviewer that is still being registered appear; the wait is short because a
     // review that reaches this point is already running.
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    let mut reviewers = Vec::new();
     loop {
-        let ids = listed_reviewer_ids(app, parent_id).await?;
-        if ids.len() >= expected || tokio::time::Instant::now() >= deadline {
-            return Ok(ids);
+        for id in listed_reviewer_ids(app, parent_id).await? {
+            if !reviewers.iter().any(|seen| seen == &id) {
+                reviewers.push(id);
+            }
         }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        // A reviewer whose review is still running has nothing to preview and so is in none of
+        // those listings, but the reviewed thread's subscription carries the reviewer's own
+        // notifications, and each of those names the thread it came from. Everything a wait like
+        // this skips stays buffered for the caller, so nothing the scenario still has to read is
+        // consumed here.
+        while reviewers.len() < expected {
+            let found = match timeout(
+                std::time::Duration::from_millis(/*secs*/ 250),
+                app.read_stream_until_matching_notification(
+                    "a notification that names a thread other than the reviewed one",
+                    |notification| foreign_thread_id(notification, parent_id).is_some(),
+                ),
+            )
+            .await
+            {
+                Ok(Ok(notification)) => foreign_thread_id(&notification, parent_id),
+                // A stream that goes quiet is an answer, not a failure: report the reviewers that
+                // were seen and let the caller's assertion say what is missing.
+                Ok(Err(err)) => return Err(err),
+                Err(_) => None,
+            };
+            let Some(id) = found else { break };
+            if reviewers.iter().any(|seen| seen == &id) || !is_reviewer_thread(app, &id).await? {
+                continue;
+            }
+            reviewers.push(id);
+        }
+        if reviewers.len() >= expected || tokio::time::Instant::now() >= deadline {
+            reviewers.sort();
+            reviewers.dedup();
+            // R3-003 DIAGNOSTIC (to be reverted): what each candidate turned out to be.
+            for id in &reviewers {
+                match read_reviewer(app, id).await {
+                    Ok(thread) => eprintln!(
+                        "R3-003-DIAG REVIEWER {id} name={:?} preview={:?} parent={:?} source={:?}",
+                        thread.name, thread.preview, thread.parent_thread_id, thread.source
+                    ),
+                    Err(err) => {
+                        eprintln!("R3-003-DIAG REVIEWER {id} unreadable {err:#}");
+                    }
+                }
+            }
+            eprintln!(
+                "R3-003-DIAG REVIEWERS parent={parent_id} expected={expected} found={reviewers:?}"
+            );
+            return Ok(reviewers);
+        }
     }
+}
+
+/// The thread a notification came from, when that is not the thread being reviewed.
+fn foreign_thread_id(
+    notification: &codex_app_server_protocol::JSONRPCNotification,
+    parent_id: &str,
+) -> Option<String> {
+    let thread_id = notification.params.as_ref()?.get("threadId")?.as_str()?;
+    (thread_id != parent_id).then(|| thread_id.to_owned())
+}
+
+/// Ask the app server what a thread is, which is how a live reviewer is inspected.
+async fn read_reviewer(
+    app: &mut TestAppServer,
+    thread_id: &str,
+) -> Result<codex_app_server_protocol::Thread> {
+    let read: ThreadReadResponse = app
+        .request(|request_id| ClientRequest::ThreadRead {
+            request_id,
+            params: ThreadReadParams {
+                thread_id: thread_id.to_owned(),
+                include_turns: false,
+            },
+        })
+        .await?;
+    Ok(read.thread)
+}
+
+/// A thread that arrived on the stream counts only if the app server files it as a reviewer, so
+/// that an unrelated internal thread cannot take a reviewer's place in the count.
+async fn is_reviewer_thread(app: &mut TestAppServer, thread_id: &str) -> Result<bool> {
+    let thread = match read_reviewer(app, thread_id).await {
+        Ok(thread) => thread,
+        Err(err) => {
+            eprintln!("R3-003-DIAG REVIEWER {thread_id} unreadable {err:#}");
+            return Ok(false);
+        }
+    };
+    Ok(thread.name.as_deref() == Some("Guardian review")
+        || matches!(thread.source, SessionSource::SubAgent(_)))
 }
 
 async fn listed_reviewer_ids(app: &mut TestAppServer, parent_id: &str) -> Result<Vec<String>> {
