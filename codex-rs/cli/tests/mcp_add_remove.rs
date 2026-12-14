@@ -356,7 +356,9 @@ async fn add_streamable_http_without_manual_token() -> Result<()> {
 async fn add_rejects_blank_client_credentials_before_saving() -> Result<()> {
     let mut errors = Vec::new();
     for (client_id, client_secret) in [("registered-client", "   "), ("   ", "cli-secret-marker")] {
-        let codex_home = TempDir::new()?;
+        // Not TempDir::new(): the snapshot holds each command's stderr verbatim, and a home
+        // inside the process temp dir adds a PATH-alias warning in front of it.
+        let codex_home = common::test_codex_home()?;
         let output = codex_command(codex_home.path())?
             .args([
                 "mcp",

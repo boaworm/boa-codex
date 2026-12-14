@@ -36,7 +36,9 @@ fn strict_config_rejects_unknown_config_override() -> Result<()> {
 #[test]
 fn mcp_list_reports_invalid_keybinding_reason() -> Result<()> {
     for bindings in ["'backslash'", "['backslash']"] {
-        let codex_home = TempDir::new()?;
+        // Not TempDir::new(): the snapshot is the command's stderr verbatim, and a home
+        // inside the process temp dir adds a PATH-alias warning to it.
+        let codex_home = common::test_codex_home()?;
         std::fs::write(
             codex_home.path().join("config.toml"),
             format!("[tui.keymap.editor]\ninsert_newline = {bindings}\n"),
