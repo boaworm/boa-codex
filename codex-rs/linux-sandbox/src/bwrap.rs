@@ -92,6 +92,11 @@ pub(crate) struct BwrapOptions {
     /// fake host tree for tests that have no `/dev` of their own. Only ever
     /// joined with names Codex owns, never taken from configuration.
     pub gpu_host_root: PathBuf,
+    /// The sandbox helper's own executable, when this sandbox re-enters it after
+    /// bubblewrap. The Linux helper runs its inner stage by exec-ing itself inside
+    /// the sandbox, so a restricted-read root built from `--tmpfs /` must leave this
+    /// file visible or bubblewrap cannot start the command at all.
+    pub helper_executable: Option<PathBuf>,
 }
 
 impl Default for BwrapOptions {
@@ -105,6 +110,7 @@ impl Default for BwrapOptions {
             glob_scan_max_depth: None,
             gpu_families: Vec::new(),
             gpu_host_root: PathBuf::from("/"),
+            helper_executable: None,
         }
     }
 }
@@ -798,6 +804,7 @@ fn create_filesystem_args(
                 "/dev".to_string(),
             ];
         } else {
+            let mut mounted_read_roots: Vec<PathBuf> = Vec::new();
             for root in readable_roots {
                 if !root.exists() {
                     continue;
@@ -824,6 +831,17 @@ fn create_filesystem_args(
                 args.push(path_to_string(&mount_root));
                 args.push(path_to_string(&mount_root));
                 append_daemon_socket_masks(&mut args, &mount_root, &daemon_directories)?;
+                mounted_read_roots.push(mount_root);
+            }
+            // The inner seccomp stage re-enters this helper inside the sandbox, so its
+            // executable has to survive the empty root built above.
+            if let Some(helper_executable) = options.helper_executable.as_deref() {
+                append_sandbox_helper_executable_args(
+                    &mut args,
+                    helper_executable,
+                    &mounted_read_roots,
+                    &writable_roots,
+                );
             }
         }
 
@@ -1423,6 +1441,45 @@ fn append_mount_target_parent_dir_args(args: &mut Vec<String>, mount_target: &Pa
         args.push("--dir".to_string());
         args.push(path_to_string(&mount_target_dir));
     }
+}
+
+/// Keep the sandbox helper's own executable readable inside a restricted-read sandbox.
+///
+/// The Linux helper sandboxes a command in two stages: bubblewrap first, then it execs
+/// *itself* again inside that sandbox to apply seccomp and run the command. A policy that
+/// does not read `/` starts from `--tmpfs /` and mounts only the approved roots, so when the
+/// helper lives outside every one of them - a `codex` in `~/.local/bin`, a test binary in the
+/// cargo target dir, the executable a `--sandbox-state-json` caller names - the inner stage
+/// dies with `bwrap: execvp <exe>: No such file or directory` and the command never starts.
+///
+/// Only the executable itself is bound, read-only, and only when no mounted root already
+/// covers it: nothing else becomes visible, an executable inside a writable root keeps the
+/// write access it had (and is not re-bound read-only), and a deny rule above it still wins,
+/// because unreadable roots are masked after the read roots.
+fn append_sandbox_helper_executable_args(
+    args: &mut Vec<String>,
+    helper_executable: &Path,
+    mounted_read_roots: &[PathBuf],
+    writable_roots: &[WritableRoot],
+) {
+    if !helper_executable.is_file() {
+        return;
+    }
+    let already_mounted = mounted_read_roots
+        .iter()
+        .any(|root| helper_executable.starts_with(root))
+        || writable_roots
+            .iter()
+            .any(|root| helper_executable.starts_with(root.root.as_path()));
+    if already_mounted {
+        return;
+    }
+    // The bind target has to exist, and under `--tmpfs /` nothing of the executable's own
+    // folder chain does until the folders below it are created here.
+    append_mount_target_parent_dir_args(args, helper_executable, Path::new("/"));
+    args.push("--ro-bind".to_string());
+    args.push(path_to_string(helper_executable));
+    args.push(path_to_string(helper_executable));
 }
 
 /// Append mounts for a read-only path after writable-symlink validation.

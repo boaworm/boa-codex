@@ -363,6 +363,15 @@ pub fn run_main() -> ! {
         } else {
             (None, Vec::new())
         };
+        // The inner stage re-enters this executable inside the sandbox, so the mount plan
+        // has to keep it visible; see `append_sandbox_helper_executable_args`.
+        let helper_executable = match std::env::current_exe() {
+            Ok(path) => Some(path),
+            Err(err) => {
+                eprintln!("failed to resolve current executable path: {err}");
+                None
+            }
+        };
         let options = BwrapOptions {
             mount_proc: !no_proc && !inherit_pid_namespace,
             inherit_pid_namespace,
@@ -380,6 +389,7 @@ pub fn run_main() -> ! {
                 && crate::wslg::is_duplicate_root(Path::new(WSLG_DISTRO_ROOT))
                     .unwrap_or_else(|err| exit_with_bwrap_build_error(err.into())),
             gpu_families: gpu.clone(),
+            helper_executable,
             ..Default::default()
         };
         if options.mask_wslg_distro
@@ -696,6 +706,9 @@ fn build_preflight_bwrap_argv(options: BwrapOptions) -> CodexResult<crate::bwrap
         BwrapOptions {
             mount_proc: true,
             // The alias check must see the same WSL masks as the main sandbox.
+            // The preflight runs `/bin/true`, not the inner stage, so it has no executable
+            // of its own to keep visible.
+            helper_executable: None,
             ..options
         },
     )
