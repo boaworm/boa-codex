@@ -253,18 +253,18 @@ async fn a_model_request_carries_only_the_allowed_metadata() -> Result<()> {
 
     // A websocket session: the handshake, the startup prewarm frame, and the turn frame that reuses
     // the socket. This is the shape an MCP-prewarm turn sends, the same prewarm frame with the first
-    // turn on the same socket.
-    let server = responses::start_websocket_server(vec![vec![
-        vec![
-            responses::ev_response_created("warm-1"),
-            responses::ev_completed("warm-1"),
-        ],
-        vec![
-            responses::ev_response_created("turn-1"),
-            responses::ev_completed("turn-1"),
-        ],
-    ]])
-    .await;
+    // turn on the same socket. The pair is scripted twice because a session may end up with more
+    // than one socket; the assertions below cover every socket and every frame either way, so the
+    // test does not depend on how many the session happens to open.
+    let warm = vec![
+        responses::ev_response_created("warm-1"),
+        responses::ev_completed("warm-1"),
+    ];
+    let turn = vec![
+        responses::ev_response_created("turn-1"),
+        responses::ev_completed("turn-1"),
+    ];
+    let server = responses::start_websocket_server(vec![vec![warm, turn]; 2]).await;
     let test = test_codex()
         .with_model_info_override("gpt-5.4", |model_info| {
             model_info.use_responses_lite = true;
@@ -274,35 +274,41 @@ async fn a_model_request_carries_only_the_allowed_metadata() -> Result<()> {
         .await?;
     test.submit_turn("hello again").await?;
 
-    let handshake = server.single_handshake();
-    assert_recorded_request(
-        "websocket handshake",
-        &handshake.header_names(),
-        /*client_metadata*/ None,
+    let handshakes = server.handshakes();
+    assert!(
+        !handshakes.is_empty(),
+        "the session opened no websocket connection at all"
     );
-    let frames = server.connections();
-    let frames = frames
-        .first()
-        .expect("the session opened no websocket connection");
-    assert!(frames.len() >= 2, "expected a prewarm and a turn frame");
-    let mut saw_prewarm = false;
-    for (index, frame) in frames.iter().enumerate() {
-        let body = frame.body_json();
-        let prewarm = body.get("generate").and_then(Value::as_bool) == Some(false);
-        saw_prewarm |= prewarm;
+    for (index, handshake) in handshakes.iter().enumerate() {
         assert_recorded_request(
-            &format!(
-                "websocket frame {index} ({})",
-                if prewarm { "prewarm" } else { "turn" }
-            ),
-            // A frame has no headers of its own; the handshake carried them.
-            &[],
-            body.get("client_metadata"),
+            &format!("websocket handshake {index} {}", handshake.uri()),
+            &handshake.header_names(),
+            /*client_metadata*/ None,
         );
     }
+
+    let mut saw_prewarm = false;
+    let mut saw_turn = false;
+    for (connection, frames) in server.connections().iter().enumerate() {
+        for (index, frame) in frames.iter().enumerate() {
+            let body = frame.body_json();
+            let prewarm = body.get("generate").and_then(Value::as_bool) == Some(false);
+            saw_prewarm |= prewarm;
+            saw_turn |= !prewarm;
+            assert_recorded_request(
+                &format!(
+                    "websocket frame {connection}.{index} ({})",
+                    if prewarm { "prewarm" } else { "turn" }
+                ),
+                // A frame has no headers of its own; the handshake carried them.
+                &[],
+                body.get("client_metadata"),
+            );
+        }
+    }
     assert!(
-        saw_prewarm,
-        "no prewarm frame was recorded: the session did not prewarm its socket"
+        saw_prewarm && saw_turn,
+        "expected a prewarm frame and a turn frame: prewarm={saw_prewarm} turn={saw_turn}"
     );
 
     Ok(())
