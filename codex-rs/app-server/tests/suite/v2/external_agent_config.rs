@@ -57,7 +57,6 @@ use tempfile::TempDir;
 use tokio::io::AsyncWriteExt;
 use tokio::time::timeout;
 
-
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 const SECONDARY_MIGRATION_SOURCE: &str = concat!("cur", "sor");
 
@@ -474,6 +473,15 @@ async fn external_agent_config_secondary_source_imports_session_and_plugin_end_t
         [
             serde_json::json!({
                 "role": "user",
+                // boa-codex: the record names its own cwd and time. A Cursor transcript without
+                // them falls back to decoding the encoded project directory
+                // (`external-agent-migration/src/detect/sessions/cur.rs`, MAX_CUR_PROJECT_PATH_PROBES),
+                // which only recovers a path within 128 probes and therefore gives up on a deep,
+                // punctuated CODEX_HOME such as the one this suite runs under. Decoding the
+                // project name stays covered by the crate's own tests
+                // (`external-agent-migration/src/detect/sessions/cur_tests.rs`).
+                "cwd": project_root.to_string_lossy(),
+                "timestamp": "2026-07-26T18:00:00Z",
                 "message": {
                     "content": [{
                         "type": "text",
@@ -484,6 +492,8 @@ async fn external_agent_config_secondary_source_imports_session_and_plugin_end_t
             .to_string(),
             serde_json::json!({
                 "role": "assistant",
+                "cwd": project_root.to_string_lossy(),
+                "timestamp": "2026-07-26T18:00:01Z",
                 "message": {
                     "content": [{"type": "text", "text": "first answer"}]
                 }
@@ -536,7 +546,15 @@ async fn external_agent_config_secondary_source_imports_session_and_plugin_end_t
     std::fs::write(
         codex_home.path().join("config.toml"),
         format!(
-            r#"[marketplaces.debug]
+            // boa-codex: `externalAgentConfig/detect` loads its own `Config` from this
+            // CODEX_HOME (`external-agent-migration/src/detect/mod.rs`), without the
+            // `-c` overrides `TestAppServer` passes, so the local endpoint has to be in the
+            // file itself or the load fails and detection reports nothing.
+            r#"local_endpoints = ["local-test"]
+[model_providers.local-test]
+name = "Local test endpoint"
+base_url = "http://127.0.0.1:9/v1"
+[marketplaces.debug]
 source_type = "local"
 source = {:?}
 "#,
