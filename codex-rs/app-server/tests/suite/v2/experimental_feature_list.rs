@@ -105,6 +105,14 @@ async fn experimental_feature_list_ignores_a_projects_feature_switch() -> Result
             "[projects.\"{codex_home_key}\"]\ntrust_level = \"trusted\"\n\
              [projects.\"{workspace_key}\"]\ntrust_level = \"trusted\""
         ))
+        // boa-codex: this test moves the Codex home out from under the running server and deletes
+        // it, which takes the server's own working directory with it - and while the cwd
+        // confinement is on, that directory is the root every confined command is held to. The
+        // confined AGENTS.md probe of the thread's environment then fails with a plain
+        // `No such file or directory (os error 2)` (core/src/agents_md.rs turns a sandboxed read
+        // error into a session error), which is what this test used to die on. The test is about
+        // which config layer may set `features`; nothing in it needs the confinement.
+        .lift_cwd_confinement()
         .write(codex_home.path())?;
     #[cfg(unix)]
     let config_toml = std::fs::read(codex_home.path().join("config.toml"))?;
