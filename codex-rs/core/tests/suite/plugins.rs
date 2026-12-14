@@ -968,11 +968,18 @@ enabled = true
     Ok(())
 }
 
-#[test_case(TrustLevel::Trusted, true, true, false, &[]; "trusted project disables the plugin")]
+// boa-codex: what a project's own `.codex/config.toml` may say is exactly
+// `PROJECT_LOCAL_CONFIG_ALLOWLIST` (`config/src/loader/mod.rs`), and that list names no plugin,
+// no MCP server and no tool policy; a project-named `mcp_servers` entry would in any case start
+// only with a matching `[mcp_server_approvals.<name>]` in the user layer
+// (`gate_project_mcp_servers`). The trust level therefore changes nothing for these keys: the
+// `trusted` rows below expect what the system and user layers say, which is the same answer the
+// `untrusted` row beside each one expects.
+#[test_case(TrustLevel::Trusted, true, true, false, &["echo_tool"]; "trusted project cannot disable the plugin")]
 #[test_case(TrustLevel::Untrusted, true, true, false, &["echo_tool"]; "untrusted project cannot disable the plugin")]
-#[test_case(TrustLevel::Trusted, false, true, true, &["echo"]; "trusted project enables system-disabled server and overrides user tool policy")]
+#[test_case(TrustLevel::Trusted, false, true, true, &[]; "trusted project cannot enable a system-disabled server")]
 #[test_case(TrustLevel::Untrusted, false, true, true, &[]; "untrusted project cannot enable system-disabled server")]
-#[test_case(TrustLevel::Trusted, true, false, true, &[]; "trusted project disables system-enabled server")]
+#[test_case(TrustLevel::Trusted, true, false, true, &["echo_tool"]; "trusted project cannot disable a system-enabled server")]
 #[test_case(TrustLevel::Untrusted, true, false, true, &["echo_tool"]; "untrusted project preserves system startup and user tool policy")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn system_marketplace_plugin_honors_layered_activation_and_mcp_policy(
