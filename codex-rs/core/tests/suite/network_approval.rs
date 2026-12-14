@@ -1225,6 +1225,10 @@ async fn user_network_approval_once_session_and_denial_semantics(
     // The first execution may finish before or after the next manual prompt arrives.
     let mut pending = HashSet::from(matching_calls);
     let mut granted_for_session = false;
+    // The loop below answers three message types and drops every other event, which is exactly
+    // what a test that stalls for 30 s cannot afford: an `Error`, an `ExecCommandBegin` that never
+    // got an end, or the prompt this case does not expect all disappear without a trace.
+    let mut swallowed = Vec::new();
     let finished = tokio::time::timeout(Duration::from_secs(30), async {
         while !pending.is_empty() {
             match test.codex.next_event().await?.msg {
@@ -1256,7 +1260,11 @@ async fn user_network_approval_once_session_and_denial_semantics(
                 EventMsg::TurnComplete(_) => {
                     anyhow::bail!("turn completed with port 81 still pending")
                 }
-                _ => {}
+                other => {
+                    if swallowed.len() < 40 {
+                        swallowed.push(format!("{other:?}").chars().take(240).collect::<String>());
+                    }
+                }
             }
         }
         anyhow::Ok(())
@@ -1269,6 +1277,7 @@ async fn user_network_approval_once_session_and_denial_semantics(
         // apart: an endpoint that never answers the parked connection, and an endpoint that answers
         // with something this assertion cannot accept.
         let mut late = Vec::new();
+        let mut late_events = Vec::new();
         let grace = std::time::Instant::now() + Duration::from_secs(75);
         while !pending.is_empty() {
             let remaining = grace.saturating_duration_since(std::time::Instant::now());
@@ -1279,20 +1288,29 @@ async fn user_network_approval_once_session_and_denial_semantics(
             else {
                 break;
             };
-            if let EventMsg::ExecCommandEnd(end) = event.msg
+            let msg = event.msg;
+            if let EventMsg::ExecCommandEnd(end) = &msg
                 && pending.remove(end.call_id.as_str())
             {
                 late.push(format!(
                     "{}: exit={} output={:?}",
                     end.call_id, end.exit_code, end.aggregated_output
                 ));
+            } else if !matches!(msg, EventMsg::ExecCommandOutputDelta(_)) && late_events.len() < 40
+            {
+                late_events.push(format!("{msg:?}").chars().take(240).collect::<String>());
             }
         }
         panic!(
             "matching executions did not finish while port 81 was pending: \
              pending={pending:?}, granted_for_session={granted_for_session}, \
-             first prompt={first_approval_call_id}, after the probe timeout: [{}]",
-            late.join(" | ")
+             first prompt={first_approval_call_id}, after the probe timeout: [{}], \
+             events while waiting: [{}], events while waiting out the probe: [{}], \
+             product trace: [{}]",
+            late.join(" | "),
+            swallowed.join(" | "),
+            late_events.join(" | "),
+            queued.observed().join(" | "),
         );
     }
     finished??;
