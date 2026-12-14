@@ -481,9 +481,16 @@ fn bind_local_loopback_listener() -> io::Result<TcpListener> {
 }
 
 pub(super) fn ensure_loopback_interface_up() -> io::Result<()> {
+    // Name the syscall that refused, so the transparent TCP setup can say more
+    // than a bare errno.
+    use crate::tcp_namespace::named;
+
     let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0) };
     if fd < 0 {
-        return Err(io::Error::last_os_error());
+        return Err(named(
+            "socket(AF_INET) for the loopback interface",
+            io::Error::last_os_error(),
+        ));
     }
 
     let mut ifreq = unsafe { std::mem::zeroed::<libc::ifreq>() };
@@ -496,7 +503,7 @@ pub(super) fn ensure_loopback_interface_up() -> io::Result<()> {
     if read_flags_result < 0 {
         let err = io::Error::last_os_error();
         let _ = close_fd(fd);
-        return Err(err);
+        return Err(named("ioctl(SIOCGIFFLAGS) for lo", err));
     }
 
     let current_flags = unsafe { ifreq.ifr_ifru.ifru_flags };
@@ -508,7 +515,7 @@ pub(super) fn ensure_loopback_interface_up() -> io::Result<()> {
         if set_flags_result < 0 {
             let err = io::Error::last_os_error();
             let _ = close_fd(fd);
-            return Err(err);
+            return Err(named("ioctl(SIOCSIFFLAGS) to bring lo up", err));
         }
     }
 
@@ -535,7 +542,7 @@ pub(super) fn ensure_loopback_interface_up() -> io::Result<()> {
             matches!(err.raw_os_error(), Some(libc::EEXIST | libc::EPERM));
         if !allow_existing_or_immutable_addr {
             let _ = close_fd(fd);
-            return Err(err);
+            return Err(named("ioctl(SIOCSIFADDR) for the lo address", err));
         }
     }
 
