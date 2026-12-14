@@ -169,7 +169,11 @@ async fn interactive_startup_honors_codex_home_symlink_opt_out() -> Result<()> {
 fn fullscreen_transcript_can_opt_out_to_terminal_scrollback() -> Result<()> {
     let repo_root = codex_utils_cargo_bin::repo_root()?;
     let codex_home = tempfile::tempdir()?;
-    write_test_config(codex_home.path(), &repo_root)?;
+    // The header shows the model's display name, which only the model catalogue carries: the
+    // harness endpoint answers `GET /v1/models` with bare ids, so without the catalogue below the
+    // footer keeps the slug and the wait below can never be satisfied. `external_editor` reads the
+    // same name for the same reason.
+    write_test_config_with_bundled_models(codex_home.path(), &repo_root)?;
     let mut terminal = PtyCodex::start(
         &repo_root,
         codex_home,
