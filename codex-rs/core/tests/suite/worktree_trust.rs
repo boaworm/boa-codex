@@ -93,26 +93,27 @@ async fn forged_worktree_project_config_cannot_start_host_mcp() -> Result<()> {
             })
             .build()
             .await?;
-        let registered = scenario == "registered";
-        assert_eq!(
-            loaded.mcp_servers.get().contains_key("worktree_probe"),
-            registered
+        // boa-codex: what a project's own `.codex/config.toml` may say is exactly
+        // `PROJECT_LOCAL_CONFIG_ALLOWLIST` (`config/src/loader/mod.rs`), and that list keeps no
+        // key that names a program or moves an approval boundary. `mcp_servers` is taken out and
+        // handed back only for a server the user approved (`gate_project_mcp_servers`), and
+        // `approval_policy` and `sandbox_mode` are dropped with it. So no checkout in this loop -
+        // forged or registered - reaches any of the three, and the registered checkout is no
+        // longer a control that the mechanism works. The path that does start a project-named
+        // server is a user-layer approval, which `core/tests/suite/mcp_ema_config.rs` covers.
+        assert!(
+            !loaded.mcp_servers.get().contains_key("worktree_probe"),
+            "{scenario}: a project layer cannot start an MCP server without the user's approval"
         );
         assert_eq!(
             loaded.permissions.approval_policy.value(),
-            if registered {
-                AskForApproval::Never
-            } else {
-                AskForApproval::OnRequest
-            }
+            AskForApproval::OnRequest,
+            "{scenario}: a project layer cannot loosen the approval policy"
         );
         assert_eq!(
             loaded.permissions.effective_permission_profile(),
-            if registered {
-                PermissionProfile::Disabled
-            } else {
-                PermissionProfile::read_only()
-            }
+            PermissionProfile::read_only(),
+            "{scenario}: a project layer cannot loosen the sandbox"
         );
 
         let mock = responses::mount_sse_once(
@@ -143,14 +144,16 @@ async fn forged_worktree_project_config_cannot_start_host_mcp() -> Result<()> {
         let EventMsg::McpStartupComplete(startup) = startup else {
             unreachable!()
         };
-        assert_eq!(
-            startup.ready.iter().any(|name| name == "worktree_probe"),
-            registered,
+        assert!(
+            !startup.ready.iter().any(|name| name == "worktree_probe"),
             "{scenario}: {startup:?}"
         );
         fixture.submit_turn("Reply with done").await?;
         mock.single_request();
-        assert_eq!(marker.exists(), registered, "{scenario}");
+        assert!(
+            !marker.exists(),
+            "{scenario}: the worktree's MCP server must never start"
+        );
     }
     Ok(())
 }

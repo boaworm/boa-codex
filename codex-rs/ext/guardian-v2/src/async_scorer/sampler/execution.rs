@@ -30,8 +30,6 @@ use std::sync::Arc;
 use tokio::sync::oneshot;
 
 const MAX_SAMPLING_RETRIES: usize = 2;
-const RESPONSES_LITE_METADATA_KEY: &str =
-    "ws_request_header_x_openai_internal_codex_responses_lite";
 
 pub(super) struct SamplingExecution {
     pub(super) auth_owner: Option<AuthOwner>,
@@ -246,16 +244,20 @@ impl SamplingExecution {
                 self.config.service_tier.clone()
             };
             // A reviewer request carries no Codex identity: no session, thread, turn, window or
-            // root-turn id and no turn metadata blob. Only the first-party classifier is given the
-            // response id it was asked about, because that id came from the same service.
-            let mut client_metadata = HashMap::new();
-            client_metadata.insert(RESPONSES_LITE_METADATA_KEY.to_owned(), "true".to_owned());
-            if lease.request_kind == RequestMode::GuardianClassifier
-                && let Some(parent_response_id) = &self.parent_response_id
-            {
-                client_metadata.insert("parent_response_id".to_owned(), parent_response_id.clone());
-            }
-            self.request.client_metadata = Some(client_metadata);
+            // root-turn id, no turn metadata blob, and no request-shape flag either - the shape of
+            // the request already says that. Only the first-party classifier is given the response
+            // id it was asked about, because that id came from the same service, and it is the only
+            // entry a classifier `client_metadata` ever holds.
+            self.request.client_metadata = match (
+                lease.request_kind == RequestMode::GuardianClassifier,
+                &self.parent_response_id,
+            ) {
+                (true, Some(parent_response_id)) => Some(HashMap::from([(
+                    "parent_response_id".to_owned(),
+                    parent_response_id.clone(),
+                )])),
+                _ => None,
+            };
             let stream = match tokio::select! {
                 biased;
                 _ = &mut owner_changed => return Err(account_changed_error()),

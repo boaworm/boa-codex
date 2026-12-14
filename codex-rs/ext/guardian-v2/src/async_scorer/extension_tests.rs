@@ -113,6 +113,30 @@ const TEST_THREAD_REVIEWER_POLICY: &str = "Policy from the thread reviewer.";
 const ASYNC_TEST_TIMEOUT: Duration = Duration::from_secs(30);
 const PREWARM_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// boa-codex installs the cwd confinement at startup unless the user's own configuration lifts
+/// it with `features.allow_outside_writes = true` (`core/src/config/mod.rs`). A confined session
+/// force-disables `Feature::GuardianV2` and caps the `approvals_reviewer` requirement to `User`,
+/// and a requirement that refuses `AutoReview` disables all Guardian scoring
+/// (`ConfigRequirements::disables_all_guardian_scoring`). Nothing is then scored and no socket is
+/// ever warmed, so every wait in this file would run to its deadline. Enabling the feature after
+/// the load cannot undo either half, because both happen while the configuration is read.
+const CONFINEMENT_LIFTED: &str = "[features]\nallow_outside_writes = true\n";
+
+/// A fixture's `config.toml`: the confinement-lifting piece plus the fragment the test needs.
+/// A fragment that opens its own `[features]` table gets the key added there, because TOML
+/// refuses to define one table twice.
+fn guardian_config_toml(guardian_config: &str) -> String {
+    const ALLOW_OUTSIDE_WRITES: &str = "allow_outside_writes = true\n";
+    match guardian_config.find("[features]\n") {
+        Some(header) => {
+            let split = header + "[features]\n".len();
+            let (before, after) = guardian_config.split_at(split);
+            format!("{before}{ALLOW_OUTSIDE_WRITES}{after}")
+        }
+        None => format!("{CONFINEMENT_LIFTED}\n{guardian_config}"),
+    }
+}
+
 struct RefreshableAuth(std::sync::Mutex<&'static str>);
 
 impl ExternalAuth for RefreshableAuth {
@@ -209,6 +233,10 @@ async fn installed_extension_warms_connections_without_blocking_thread_start() -
 
     let thread_server = responses::start_mock_server().await;
     let test = test_codex()
+        .with_pre_build_hook(|home| {
+            std::fs::write(home.join("config.toml"), guardian_config_toml(""))
+                .expect("Guardian v2 configuration should be written");
+        })
         .with_config(|config| config.approvals_reviewer = ApprovalsReviewer::AutoReview)
         .build_with_auto_env(&thread_server)
         .await?;
@@ -230,10 +258,7 @@ async fn installed_extension_warms_connections_without_blocking_thread_start() -
     )));
     config.features.enable(Feature::GuardianV2)?;
     let mut builder = ExtensionRegistryBuilder::new();
-    super::install(
-        &mut builder,
-        Arc::downgrade(&test.thread_manager),
-    );
+    super::install(&mut builder, Arc::downgrade(&test.thread_manager));
     let registry = builder.build();
     let session_store = ExtensionData::new("session-1");
     let thread_store = test.codex.thread_extension_data();
@@ -278,6 +303,10 @@ async fn installed_extension_reviews_over_websocket_and_http_without_access_prog
     let thread_server = responses::start_mock_server().await;
     let test = test_codex()
         .with_auth_manager(Arc::clone(&auth_manager))
+        .with_pre_build_hook(|home| {
+            std::fs::write(home.join("config.toml"), guardian_config_toml(""))
+                .expect("Guardian v2 configuration should be written");
+        })
         .with_config(|config| config.approvals_reviewer = ApprovalsReviewer::AutoReview)
         .build_with_auto_env(&thread_server)
         .await?;
@@ -303,10 +332,7 @@ async fn installed_extension_reviews_over_websocket_and_http_without_access_prog
     ));
     config.features.enable(Feature::GuardianV2)?;
     let mut builder = ExtensionRegistryBuilder::new();
-    super::install(
-        &mut builder,
-        Arc::downgrade(&test.thread_manager),
-    );
+    super::install(&mut builder, Arc::downgrade(&test.thread_manager));
     let registry = builder.build();
     let session_store = ExtensionData::new("session-1");
     let thread_store = test.codex.thread_extension_data();
@@ -1079,9 +1105,9 @@ async fn sample_configured_conversation_history_with_delivery(
 )> {
     let thread_server = responses::start_mock_server().await;
     let guardian_policy = guardian_policy.map(str::to_owned);
-    let guardian_config = format!(
+    let guardian_config = guardian_config_toml(&format!(
         "{guardian_config}\n[features.guardianv2.review_scope]\ncomputer_use_only = false\n"
-    );
+    ));
     let has_model_defaults = model_defaults.is_some();
     let mut extensions = ExtensionRegistryBuilder::new();
     extensions.thread_lifecycle_contributor(Arc::new(ThreadIdle));
@@ -1162,10 +1188,7 @@ async fn sample_configured_conversation_history_with_delivery(
     config.model_provider = provider_info;
     config.features.enable(Feature::GuardianV2)?;
     let mut builder = ExtensionRegistryBuilder::new();
-    super::install(
-        &mut builder,
-        Arc::downgrade(&test.thread_manager),
-    );
+    super::install(&mut builder, Arc::downgrade(&test.thread_manager));
     let registry = builder.build();
     let session_store = ExtensionData::new("session-1");
     let thread_store = test.codex.thread_extension_data();
@@ -1736,12 +1759,7 @@ classifier_instructions = "Predict future violations.\n# Security Policy\n{{ ten
     let fs = TestEnv::local().await?.environment().get_filesystem();
     let relaxed = LoaderOverrides::without_managed_config_for_tests();
     let load = |overrides, revision| {
-        load_guardian_policy_snapshot(
-            fs.as_ref(),
-            test.codex_home_path(),
-            overrides,
-            revision,
-        )
+        load_guardian_policy_snapshot(fs.as_ref(), test.codex_home_path(), overrides, revision)
     };
     let tightened = loader_overrides_with_system_requirements(
         test.codex_home_path(),
@@ -2508,12 +2526,10 @@ async fn contributor_samples_tool_calls_with_the_existing_luna_pool() -> Result<
     assert_eq!(request["model"], "gpt-5.6-luna");
     // The classifier request carries no identity: not the owning thread or turn, not the
     // classifier's own thread and turn, and no turn metadata blob.
-    assert_eq!(
-        request["client_metadata"],
-        json!({
-            "ws_request_header_x_openai_internal_codex_responses_lite": "true",
-        })
-    );
+    assert_eq!(request.get("client_metadata"), None);
+    // A cache key used to be the owning thread's id, which made a review traceable to the session it
+    // scored. The classifier request is unlinkable, so there is no cache key at all.
+    assert_eq!(request.get("prompt_cache_key"), None);
     let serialized = request.to_string();
     for identifier in [thread_id.to_string().as_str(), "turn-1", "root-turn"] {
         assert!(
@@ -2803,10 +2819,7 @@ async fn contributor_skips_required_models_in_standard_scope() -> Result<()> {
     let mut config = test.config.clone();
     config.model_provider = provider_info;
     let mut builder = ExtensionRegistryBuilder::new();
-    super::install(
-        &mut builder,
-        Arc::downgrade(&test.thread_manager),
-    );
+    super::install(&mut builder, Arc::downgrade(&test.thread_manager));
     let registry = builder.build();
     let session_store = ExtensionData::new("session-1");
     let thread_store = test.codex.thread_extension_data();
@@ -3681,7 +3694,9 @@ async fn assert_parent_compaction_reuse(parent_context_for_review: bool) -> Resu
         .with_pre_build_hook(|home| {
             std::fs::write(
                 home.join("config.toml"),
-                "[features.guardianv2]\nenabled = true\nmax_parent_compaction_tokens = 256\n\n[features.guardianv2.review_scope]\ncomputer_use_only = false\n",
+                guardian_config_toml(
+                    "[features.guardianv2]\nenabled = true\nmax_parent_compaction_tokens = 256\n\n[features.guardianv2.review_scope]\ncomputer_use_only = false\n",
+                ),
             )
             .expect("Guardian v2 parent compaction configuration should be written");
         })
@@ -3707,10 +3722,7 @@ async fn assert_parent_compaction_reuse(parent_context_for_review: bool) -> Resu
         .get_model_info(MODEL, &config.to_models_manager_config())
         .await;
     let mut builder = ExtensionRegistryBuilder::new();
-    super::install(
-        &mut builder,
-        Arc::downgrade(&test.thread_manager),
-    );
+    super::install(&mut builder, Arc::downgrade(&test.thread_manager));
     let registry = builder.build();
     let session_store = ExtensionData::new("session-1");
     let thread_store = test.codex.thread_extension_data();
@@ -4323,5 +4335,69 @@ async fn cached_score_publication_rejects_delayed_results_without_changing_cover
     expected.sampled_at = delayed_score.sampled_at.map(std::time::SystemTime::from);
     expected.has_unscored_failure = true;
     assert_eq!(progress.inspect(/*call_id*/ None), expected);
+    Ok(())
+}
+
+/// Every test here waits for the classifier to answer, so every fixture lifts the cwd
+/// confinement. This walks the real `on_thread_start` with the fixture's configuration and
+/// asserts it reaches the scoring branch. No mock server and no socket are involved, so the
+/// dependency fails here rather than as 44 deadlines where those tests cannot run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn thread_start_with_the_fixture_configuration_scores() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    std::fs::write(
+        home.path().join("config.toml"),
+        guardian_config_toml("[features.guardianv2]\nenabled = true\n"),
+    )?;
+    let mut config = core_test_support::load_default_config_for_test(&home).await;
+    config.approvals_reviewer = ApprovalsReviewer::AutoReview;
+    // Nothing in this test may dial anywhere but this machine; port 9 is discard.
+    config.model_provider.base_url = Some("http://127.0.0.1:9/v1".to_string());
+    assert!(
+        !config.cwd_confinement_is_active(),
+        "the fixture must lift the cwd confinement, or the session force-disables Guardian v2 \
+         and caps the approvals reviewer requirement"
+    );
+    assert!(config.features.enabled(Feature::GuardianV2));
+    assert!(
+        !config
+            .config_layer_stack
+            .requirements()
+            .disables_all_guardian_scoring(),
+        "a confined session caps the approvals reviewer requirement, which disables all \
+         Guardian scoring"
+    );
+
+    let mut registry = ExtensionRegistryBuilder::new();
+    super::install(&mut registry, std::sync::Weak::new());
+    let registry = registry.build();
+    let session_store = ExtensionData::new("session-1");
+    let thread_store = ExtensionData::new("thread-1");
+    thread_store.insert(config.clone());
+    thread_store.insert(codex_model_provider::ProviderAuthContext {
+        credentials: AuthManager::from_auth_for_testing(CodexAuth::from_api_key("test-api-key")),
+        runtime_auth: None,
+    });
+    registry.thread_lifecycle_contributors()[0]
+        .on_thread_start(ThreadStartInput {
+            config: &config,
+            session_source: &SessionSource::Exec,
+            persistent_thread_state_available: false,
+            environments: &[],
+            mcp_resource_client: None,
+            extension_metrics: None,
+            session_store: &session_store,
+            thread_store: &thread_store,
+        })
+        .await;
+
+    // Both of these are inserted only on the branch that scores and warms the pool.
+    assert!(thread_store.get::<LunaSampler>().is_some());
+    assert!(
+        thread_store
+            .get::<codex_extension_api::GuardianV2Enabled>()
+            .is_some(),
+        "a confined session must not be able to start a thread that reviews nothing"
+    );
     Ok(())
 }

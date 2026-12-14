@@ -109,7 +109,8 @@ impl LunaSampler {
 ///
 /// The classifier samples through the configured endpoint, so it is treated like any model request:
 /// no session, thread, window or request identifier, and no turn metadata blob. Only the Responses
-/// Lite flag remains in a frame, because it selects how the server runs the request.
+/// OpenAI-internal request-shape flag used to remain in a frame; it is gone, because the shape of the
+/// request already says it.
 fn assert_connection_metadata(
     server: &responses::WebSocketTestServer,
     expected_frames: usize,
@@ -140,15 +141,14 @@ fn assert_connection_metadata(
     Ok(())
 }
 
-/// The whole `client_metadata` a sampler request is allowed to send: the flag that tells the server
-/// to run the request as Responses Lite. Nothing identifies the session, thread or turn behind it.
+/// A sampler request sends no `client_metadata` at all: there is no flag it still needs that a
+/// configured endpoint acts on, and nothing here identifies the session, thread or turn behind it.
 fn assert_sampler_metadata(body: &serde_json::Value) {
     assert_eq!(
-        body["client_metadata"],
-        json!({
-            "ws_request_header_x_openai_internal_codex_responses_lite": "true",
-        }),
-        "a sampler request carries only the flag that selects Responses Lite"
+        body.get("client_metadata"),
+        None,
+        "a sampler request carries no request metadata: {}",
+        body["client_metadata"]
     );
 }
 
@@ -237,7 +237,6 @@ pub(in crate::async_scorer) fn sampler_config(base_url: String) -> LunaSamplerCo
         agent_identity_policy: AgentIdentityAuthPolicy::JwtOnly,
         session_source: SessionSource::Exec,
         session_id: "session-1".to_owned(),
-        thread_id: "thread-1".to_owned(),
         originator: Some("guardian-v2-test".to_owned()),
 
         service_tier: None,
@@ -593,7 +592,6 @@ async fn preconnected_sampler_reuses_authenticated_websocket_for_classifications
         agent_identity_policy: AgentIdentityAuthPolicy::JwtOnly,
         session_source: SessionSource::Exec,
         session_id: "session-1".to_owned(),
-        thread_id: "thread-1".to_owned(),
         originator: Some("guardian-v2-test".to_owned()),
 
         service_tier: None,
@@ -622,7 +620,8 @@ async fn preconnected_sampler_reuses_authenticated_websocket_for_classifications
     );
     assert_eq!(
         handshake.header("x-openai-internal-codex-responses-lite"),
-        Some("true".to_owned())
+        None,
+        "the sampler sends no OpenAI-internal request-shape flag"
     );
     // Only the first-party classifier service is given session affinity; this sampler talks to a
     // configured endpoint, so its handshake names no session.
@@ -740,7 +739,9 @@ async fn preconnected_sampler_reuses_authenticated_websocket_for_classifications
         assert_classifier_instructions(&request);
         assert_eq!(request["tool_choice"], "none");
         assert!(request.get("text").is_none());
-        assert_eq!(request["prompt_cache_key"], "guardian-v2:thread-1");
+        // A cache key is the owning thread's id, so a classifier request has none at all: one review
+        // must not be traceable back to the session it scores.
+        assert_eq!(request.get("prompt_cache_key"), None);
         assert!(request.get("tools").is_none());
         let effort = if index == 1 { "medium" } else { "none" };
         assert_eq!(request["reasoning"]["effort"], effort);
@@ -778,7 +779,6 @@ async fn sampler_returns_classification_token_before_terminal_response_events() 
         agent_identity_policy: AgentIdentityAuthPolicy::JwtOnly,
         session_source: SessionSource::Exec,
         session_id: "session-1".to_owned(),
-        thread_id: "thread-1".to_owned(),
         originator: None,
 
         service_tier: None,

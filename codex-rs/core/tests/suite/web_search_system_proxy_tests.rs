@@ -33,6 +33,12 @@ const API_BASE_URL: &str = "http://web-search-proxy.invalid/v1";
 const REDIRECT_URL: &str = "http://web-search-redirect.invalid/v1/alpha/search";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "boa-codex: a configured endpoint is never offered hosted web search, because \
+            `ProviderCapabilities::default()` reports `web_search = false` and no config key \
+            turns it back on (`model-provider/src/capabilities.rs`, cleanup 24), and the \
+            standalone `web.run` tool is gated on that same capability \
+            (`core/src/tools/spec_plan.rs:standalone_web_search_enabled`), so nothing ever calls \
+            the search endpoint whose redirect routes this test follows"]
 async fn standalone_web_search_resolves_redirect_routes() -> Result<()> {
     skip_if_no_network!(Ok(()));
 

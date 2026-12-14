@@ -74,18 +74,16 @@ remote_compaction = "v2"
     let requests = mock.requests();
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[1].inputs_of_type("compaction_trigger").len(), 1);
-    let body = requests[0].body_json();
-    let tools = body["tools"].as_array().expect("request tools");
     assert!(
         requests[0]
             .tool_by_name("collaboration", "list_agents")
             .is_some()
     );
-    let web_search = tools
-        .iter()
-        .find(|tool| tool["type"] == "web_search")
-        .expect("cached search");
-    assert_eq!(web_search["external_web_access"], false);
+    // boa-codex used to show the provider's `external_web_access` override on the hosted
+    // `web_search` tool spec. That spec is never built - `ProviderCapabilities::default()`
+    // reports `web_search = false` for every configured endpoint
+    // (model-provider/src/capabilities.rs, cleanup 24) - so only the retained overrides (the
+    // collaboration tool and the V2 compaction trigger above) are observable here.
     insta::assert_snapshot!(
         "custom_provider_capabilities",
         context_snapshot::format_request_history_snapshot(

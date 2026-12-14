@@ -139,21 +139,19 @@ pub fn scrubbed_body_for_identity_scan(body: &Value) -> String {
 /// The `client_metadata` entries a request may still carry: markers that change how the endpoint runs
 /// the request, none of which names a user, a machine, a session or a repository.
 ///
-/// `guardian_credits_requested` asks the first-party backend to fund a Guardian review, and
-/// `parent_response_id` names a response that same service issued and is asked about.
-/// `x-openai-subagent` says which kind of agent is asking (guardian, compact, review, collab_spawn)
-/// and travels as a header too, because a configured endpoint is sent no `client_metadata` at all.
-/// `misalignment_override` carries back the acknowledgement the first-party endpoint handed out for a
-/// block the user chose to continue past; it is opaque and never sent to a configured endpoint.
-/// Everything else that used to be in `client_metadata` - the installation id, the session, thread,
-/// turn and window ids and the whole `x-codex-turn-metadata` blob - is identity.
+/// `parent_response_id` names a response the reviewer endpoint itself issued and is being asked
+/// about. `x-openai-subagent` says which kind of agent is asking (guardian, compact, review,
+/// collab_spawn) and travels as a header too, because a configured endpoint is sent no
+/// `client_metadata` at all. `misalignment_override` carries back the acknowledgement the endpoint
+/// handed out for a block the user chose to continue past; it is opaque and never sent to a
+/// configured endpoint. Everything else that used to be in `client_metadata` is gone: the
+/// installation id, the session, thread, turn and window ids and the whole `x-codex-turn-metadata`
+/// blob are identity, `guardian_credits_requested` asked OpenAI's service to pay for a Guardian
+/// review, and `x-codex-ws-stream-request-start-ms` was a send-time stamp for OpenAI's servers.
 pub const ALLOWED_CLIENT_METADATA_KEYS: &[&str] = &[
-    "guardian_credits_requested",
     "misalignment_override",
     "parent_response_id",
     "x-openai-subagent",
-    // A send-time stamp the first-party websocket transport reads; it names no one.
-    "x-codex-ws-stream-request-start-ms",
 ];
 
 /// Asserts that a recorded request carries none of Codex's own identifiers, in any shape.
@@ -241,12 +239,13 @@ pub fn assert_request_has_no_identity(request: &ResponsesRequest, secrets: &[&st
 
 /// Asserts that a recorded websocket frame carries no Codex identity.
 ///
-/// A websocket frame has no headers, so `client_metadata` is where its transport markers travel: the
-/// Responses Lite flag, the subagent role label, the server-issued turn routing token, the W3C trace
-/// pair and the request timestamp. Those are the keys a frame may keep; every key in
-/// [`FRAME_IDENTITY_KEYS`] fails the check instead - in particular `session_id` and `thread_id`, the
-/// websocket form of the affinity headers, which no test endpoint is given affinity for. None of
-/// `secrets` may appear in the frame either.
+/// A websocket frame has no headers, so `client_metadata` is where the markers a frame needs travel:
+/// the subagent role label, the server-issued turn routing token and, when tracing is on, the W3C
+/// trace pair. Those are the keys a frame may keep; every key in [`FRAME_IDENTITY_KEYS`] fails the
+/// check instead - in particular `session_id` and `thread_id`, the websocket form of the affinity
+/// headers, which no test endpoint is given affinity for. The Responses Lite flag and the send-time
+/// stamp are gone: the first is said by the shape of the frame, and the second was timing telemetry
+/// for OpenAI's servers. None of `secrets` may appear in the frame either.
 pub fn assert_frame_has_no_identity(request: &WebSocketRequest, secrets: &[&str]) -> Result<()> {
     let body = request.body_json();
     if let Some(metadata) = body.get("client_metadata") {
@@ -834,6 +833,11 @@ pub struct WebSocketHandshake {
 impl WebSocketHandshake {
     pub fn uri(&self) -> &str {
         &self.uri
+    }
+
+    /// The names of every header the websocket handshake sent, for assertions that one is absent.
+    pub fn header_names(&self) -> Vec<String> {
+        self.headers.iter().map(|(name, _)| name.clone()).collect()
     }
 
     pub fn header(&self, name: &str) -> Option<String> {

@@ -442,10 +442,6 @@ impl ConnectionPool {
             headers.insert("x-codex-guardian", HeaderValue::from_static("classifier"));
         }
         headers.insert("x-openai-subagent", HeaderValue::from_static("guardian"));
-        headers.insert(
-            "x-openai-internal-codex-responses-lite",
-            HeaderValue::from_static("true"),
-        );
         if let Some(originator) = self.config.originator.as_deref() {
             add_originator_header(&mut headers, originator);
         }

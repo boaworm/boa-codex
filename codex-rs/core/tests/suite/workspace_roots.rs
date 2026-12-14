@@ -402,10 +402,18 @@ async fn workspace_roots_allow_patches_but_protect_metadata_directories() -> Res
             .custom_tool_call_output_content_and_success(&call_id)
             .with_context(|| format!("{directory} patch result should be present"))?;
         assert_ne!(success, Some(true));
+        // boa-codex refuses a patch whose target is not writable in two ways, and which one a
+        // run sees depends on where `TMPDIR` is. The approval check answers "patch rejected:
+        // writing outside of the project; rejected by user approval settings"
+        // (`core/src/safety.rs`). A target folder that can never be granted - a protected
+        // metadata folder such as `.git`, or `$TMPDIR` itself when that is `/tmp` - is answered
+        // earlier by `allowed_folder_grant` (`core/src/tools/handlers/apply_patch.rs`). Both
+        // answers are refusals; the assertion below that no file was written is the subject.
         assert!(
             output
                 .as_deref()
-                .is_some_and(|output| output.contains("outside of the project")),
+                .is_some_and(|output| output.contains("outside of the project")
+                    || output.contains("apply_patch cannot change")),
             "{directory} patch should be denied, got {output:?}"
         );
         let protected_path = cwd.join(directory)?.join("protected.txt")?;
@@ -458,9 +466,11 @@ async fn workspace_roots_deny_file_and_command_writes_outside_roots() -> Result<
         .context("denied patch result should be present")?;
     assert_ne!(patch_success, Some(true));
     assert!(
-        patch_output
-            .as_deref()
-            .is_some_and(|output| output.contains("outside of the project")),
+        patch_output.as_deref().is_some_and(|output| {
+            // See the note above on the two refusal messages.
+            output.contains("outside of the project")
+                || output.contains("apply_patch cannot change")
+        }),
         "patch should be denied outside the workspace roots, got {patch_output:?}"
     );
 

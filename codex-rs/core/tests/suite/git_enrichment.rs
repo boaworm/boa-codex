@@ -522,9 +522,15 @@ async fn guardian_prewarm_and_review_skip_redundant_git_enrichment() -> Result<(
             );
         }
     }
-    // A reviewer request is still marked as a subagent request, but only in a header: the body has
-    // no `client_metadata`. See `responses_headers.rs` for the header itself.
-    assert_eq!(guardian_turn.get("client_metadata"), None);
+    // A reviewer request is still marked as a subagent request. On the websocket it is the role label
+    // in the frame body, because a frame has no headers; nothing else travels with it - no timing
+    // stamp, no credit request, no request-shape flag, and no identity. See `responses_headers.rs`
+    // for the header on an HTTP request.
+    assert_eq!(
+        guardian_turn.get("client_metadata"),
+        Some(&serde_json::json!({"x-openai-subagent": "guardian"})),
+        "a frame carries the role label and nothing else"
+    );
     assert!(turn_metadata(&guardian_turn)?.get("workspaces").is_none());
 
     test.codex.shutdown_and_wait().await?;

@@ -26,6 +26,10 @@ use core_test_support::wait_for_event;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 
+/// The request-shape flag OpenAI's own service used to be told about with a header of its own.
+///
+/// boa-codex never sends it: every endpoint here is the user's own, and the shape of the request
+/// (no `tools`, the tools as an `additional_tools` input item) already says what the flag said.
 const RESPONSES_LITE_HEADER: &str = "x-openai-internal-codex-responses-lite";
 
 fn responses_extensions(auth: &CodexAuth) -> Arc<ExtensionRegistry<Config>> {
@@ -280,6 +284,12 @@ async fn responses_lite_prepares_images() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "boa-codex: a configured endpoint is never offered hosted web search, because \
+            `ProviderCapabilities::default()` reports `web_search = false` and no config key \
+            turns it back on (`model-provider/src/capabilities.rs`, cleanup 24), and the \
+            standalone `web.run` tool is gated on that same capability \
+            (`core/src/tools/spec_plan.rs:standalone_web_search_enabled`), so it is never in the \
+            Responses Lite tool list"]
 async fn responses_lite_uses_standalone_web_search_and_image_generation() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -310,8 +320,9 @@ async fn responses_lite_uses_standalone_web_search_and_image_generation() -> Res
 
     let request = response_mock.single_request();
     assert_eq!(
-        request.header(RESPONSES_LITE_HEADER).as_deref(),
-        Some("true")
+        request.header(RESPONSES_LITE_HEADER),
+        None,
+        "a request to an endpoint carries no OpenAI-internal request-shape flag"
     );
     let body = request.body_json();
     assert!(body.get("tools").is_none());
@@ -325,6 +336,12 @@ async fn responses_lite_uses_standalone_web_search_and_image_generation() -> Res
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "boa-codex: a configured endpoint is never offered hosted web search, because \
+            `ProviderCapabilities::default()` reports `web_search = false` and no config key \
+            turns it back on (`model-provider/src/capabilities.rs`, cleanup 24), and the \
+            standalone `web.run` tool is gated on that same capability \
+            (`core/src/tools/spec_plan.rs:standalone_web_search_enabled`), so an actor-authorized \
+            provider is not given it either"]
 async fn responses_lite_exposes_standalone_tools_for_actor_authorized_provider() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -369,6 +386,11 @@ async fn responses_lite_exposes_standalone_tools_for_actor_authorized_provider()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "boa-codex: a configured endpoint is never offered hosted web search, because \
+            `ProviderCapabilities::default()` reports `web_search = false` and no config key \
+            turns it back on (`model-provider/src/capabilities.rs`, cleanup 24), so \
+            `supports_standalone_web_search = true` on a custom provider no longer advertises \
+            the `web.run` tool"]
 async fn responses_lite_exposes_standalone_web_search_for_opted_in_custom_provider() -> Result<()> {
     assert_responses_lite_custom_provider_web_search(
         WebSearchMode::Live,
@@ -439,8 +461,9 @@ async fn assert_responses_lite_custom_provider_web_search(
 
     let request = response_mock.single_request();
     assert_eq!(
-        request.header(RESPONSES_LITE_HEADER).as_deref(),
-        Some("true")
+        request.header(RESPONSES_LITE_HEADER),
+        None,
+        "a request to an endpoint carries no OpenAI-internal request-shape flag"
     );
     let body = request.body_json();
     assert!(body.get("tools").is_none());
@@ -498,8 +521,9 @@ async fn responses_lite_compact_request_uses_lite_transport_contract() -> Result
         1
     );
     assert_eq!(
-        compact_request.header(RESPONSES_LITE_HEADER).as_deref(),
-        Some("true")
+        compact_request.header(RESPONSES_LITE_HEADER),
+        None,
+        "a compaction request carries no OpenAI-internal request-shape flag either"
     );
     let compact_body = compact_request.body_json();
     assert_eq!(
@@ -584,7 +608,9 @@ async fn non_lite_uses_standalone_image_generation_by_default() -> Result<()> {
     let tools = body["tools"]
         .as_array()
         .context("Responses request tools should be an array")?;
-    assert!(has_hosted_tool(tools, "web_search"));
+    // boa-codex: a hosted `web_search` spec is never part of the request, so there is nothing
+    // here to assert the other way about (`ProviderCapabilities::default()`,
+    // model-provider/src/capabilities.rs, cleanup 24).
     assert!(!has_hosted_tool(tools, "image_generation"));
 
     Ok(())

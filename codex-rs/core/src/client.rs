@@ -170,13 +170,7 @@ pub const X_OPENAI_MEMGEN_REQUEST_HEADER: &str = "x-openai-memgen-request";
 pub const X_OPENAI_SUBAGENT_HEADER: &str = "x-openai-subagent";
 pub const X_RESPONSESAPI_INCLUDE_TIMING_METRICS_HEADER: &str =
     "x-responsesapi-include-timing-metrics";
-const X_CODEX_WS_STREAM_REQUEST_START_MS_CLIENT_METADATA_KEY: &str =
-    "x-codex-ws-stream-request-start-ms";
-const WS_REQUEST_HEADER_RESPONSES_LITE_CLIENT_METADATA_KEY: &str =
-    "ws_request_header_x_openai_internal_codex_responses_lite";
 const RESPONSES_WEBSOCKETS_V2_BETA_HEADER_VALUE: &str = "responses_websockets=2026-02-06";
-const X_OPENAI_INTERNAL_CODEX_RESPONSES_LITE_HEADER: &str =
-    "x-openai-internal-codex-responses-lite";
 const MEMORIES_SUMMARIZE_ENDPOINT: &str = "/memories/trace_summarize";
 #[cfg(test)]
 pub(crate) const WEBSOCKET_CONNECT_TIMEOUT: Duration =
@@ -963,21 +957,15 @@ impl ModelClient {
     /// A websocket connection is opened once per session, so the handshake already carries the
     /// `session-id`/`thread-id` affinity pair for the one endpoint that reads it, and each frame keeps
     /// the `prompt_cache_key` derived from it. The per-frame copies of the session, thread, turn and
-    /// window ids and the `x-codex-turn-metadata` blob are therefore gone, for every endpoint; what a
-    /// frame carries is the Responses Lite transport flag and the subagent role label, which a frame
-    /// has to hold in its body because a frame has no headers.
+    /// window ids and the `x-codex-turn-metadata` blob are therefore gone, for every endpoint. What a
+    /// frame still carries is the subagent role label, which it has to hold in its body because a
+    /// frame has no headers; the Responses Lite request-shape flag is gone, because a frame has no
+    /// headers to project a header into and the shape of the frame already says it.
     fn build_ws_client_metadata(
         &self,
-        use_responses_lite: bool,
         responses_metadata: &CodexResponsesMetadata,
     ) -> HashMap<String, String> {
         let mut client_metadata = HashMap::new();
-        if use_responses_lite {
-            client_metadata.insert(
-                WS_REQUEST_HEADER_RESPONSES_LITE_CLIENT_METADATA_KEY.to_string(),
-                "true".to_string(),
-            );
-        }
         if let Some(subagent) = self.subagent_role(responses_metadata) {
             client_metadata.insert(X_OPENAI_SUBAGENT_HEADER.to_string(), subagent);
         }
@@ -1309,21 +1297,23 @@ impl ModelClient {
             && provider.auth.is_none()
     }
 
-    /// The request markers an endpoint acts on: the subagent role label and the two Guardian flags.
+    /// The request markers an endpoint acts on: the subagent role label and the Guardian review
+    /// reference.
     ///
     /// None of these names a user, a machine, a session or a repository. The role label says which kind
-    /// of agent is asking (guardian, compact, review, collab_spawn); `guardian_credits_requested` asks
-    /// the first-party backend to fund a Guardian review, and `parent_response_id` tells it which
-    /// response that review is about, an id the same service issued. The same label travels as the
-    /// `x-openai-subagent` header, because a configured endpoint is sent no `client_metadata` at all
-    /// and must still be able to act on the role. What is gone for every endpoint is the identity that
-    /// used to sit next to it: the installation id, the session, thread, turn and window ids and the
-    /// whole `x-codex-turn-metadata` blob.
+    /// of agent is asking (guardian, compact, review, collab_spawn), and `parent_response_id` tells a
+    /// reviewer which response its review is about, an id that same endpoint issued. The same label
+    /// travels as the `x-openai-subagent` header, because a configured endpoint is sent no
+    /// `client_metadata` at all and must still be able to act on the role. What is gone for every
+    /// endpoint is the identity that used to sit next to it: the installation id, the session, thread,
+    /// turn and window ids and the whole `x-codex-turn-metadata` blob. So is
+    /// `guardian_credits_requested`: it asked OpenAI's service to pay for a Guardian review, and this
+    /// build has no such service - every endpoint is the user's own, and a review there costs the
+    /// user nothing that a header could fund.
     fn set_request_markers(
         &self,
         metadata: &mut Option<HashMap<String, String>>,
         parent_response_id: Option<&str>,
-        auth: Option<&CodexAuth>,
         responses_headers: &ApiHeaderMap,
         responses_metadata: &CodexResponsesMetadata,
     ) {
@@ -1359,18 +1349,6 @@ impl ModelClient {
                 "parent_response_id".to_owned(),
                 parent_response_id.to_owned(),
             );
-        }
-        if !guardian_reviewer
-            && !crate::guardian::is_basic_session_source(&self.state.session_source)
-            && matches!(
-                auth,
-                Some(CodexAuth::Chatgpt(_) | CodexAuth::ChatgptAuthTokens(_))
-            )
-            && self.uses_codex_backend(auth)
-        {
-            metadata
-                .get_or_insert_with(HashMap::new)
-                .insert("guardian_credits_requested".to_owned(), "true".to_owned());
         }
     }
 
@@ -1587,7 +1565,6 @@ impl<'a> ResponsesHttpExecutor<'a> {
         turn_state: &Arc<OnceLock<String>>,
         responses_metadata: &CodexResponsesMetadata,
         compression: Compression,
-        use_responses_lite: bool,
     ) -> ApiResponsesOptions {
         ApiResponsesOptions {
             // `session-id`/`thread-id` are the same session identity the first-party service uses
@@ -1607,11 +1584,13 @@ impl<'a> ResponsesHttpExecutor<'a> {
                     Some(turn_state),
                 );
                 add_originator_header(&mut headers, self.client.state.originator.as_str());
-                headers.extend(self.client.build_responses_marker_headers(responses_metadata));
+                headers.extend(
+                    self.client
+                        .build_responses_marker_headers(responses_metadata),
+                );
                 if let Some(header_value) = self.client.generate_attestation_header_for().await {
                     headers.insert(X_OAI_ATTESTATION_HEADER, header_value);
                 }
-                add_responses_lite_header(&mut headers, use_responses_lite);
                 headers
             },
             compression,
@@ -1984,12 +1963,7 @@ impl ResponsesHttpExecutor<'_> {
             );
             let compression = self.responses_request_compression(client_setup.auth.as_ref());
             let mut options = self
-                .build_responses_options(
-                    turn_state,
-                    responses_metadata,
-                    compression,
-                    model_info.use_responses_lite,
-                )
+                .build_responses_options(turn_state, responses_metadata, compression)
                 .await;
 
             let mut request = self.client.build_responses_request(
@@ -2007,7 +1981,6 @@ impl ResponsesHttpExecutor<'_> {
             self.client.set_request_markers(
                 &mut request.client_metadata,
                 responses_metadata.parent_response_id.as_deref(),
-                client_setup.auth.as_ref(),
                 &responses_headers,
                 responses_metadata,
             );
@@ -2298,9 +2271,7 @@ impl ModelClientSession {
                 }
             }
 
-            let mut client_metadata = self
-                .client
-                .build_ws_client_metadata(model_info.use_responses_lite, responses_metadata);
+            let mut client_metadata = self.client.build_ws_client_metadata(responses_metadata);
             if let Some(turn_state) = self.turn_state.get() {
                 client_metadata.insert(X_CODEX_TURN_STATE_HEADER.to_string(), turn_state.clone());
             }
@@ -2392,7 +2363,6 @@ impl ModelClientSession {
             self.client.set_request_markers(
                 &mut ws_payload.client_metadata,
                 responses_metadata.parent_response_id.as_deref(),
-                client_setup.auth.as_ref(),
                 &responses_headers,
                 responses_metadata,
             );
@@ -2407,11 +2377,6 @@ impl ModelClientSession {
                 &mut ws_payload.client_metadata,
             );
             let mut ws_request = ResponsesWsRequest::ResponseCreate(ws_payload);
-            // boa-codex (task 15): the start stamp is transport telemetry for the first-party
-            // service; a configured endpoint's frame carries only the behavior flags.
-            if self.client.sends_provider_affinity() {
-                stamp_ws_stream_request_start_ms(&mut ws_request);
-            }
             let ResponsesWsRequest::ResponseCreate(payload) = &ws_request;
             let bounded_input = tool_metadata::bounded_input(&ws_request, payload.input);
             if let Some(input) = bounded_input.as_deref() {
@@ -2747,21 +2712,6 @@ impl ModelClientSession {
     }
 }
 
-/// Stamp a ResponsesWsRequest with the current time.
-///
-/// Meant to be called just before sending the request over the socket, to capture realistic
-/// transport timing.
-fn stamp_ws_stream_request_start_ms(request: &mut ResponsesWsRequest<'_>) {
-    let ResponsesWsRequest::ResponseCreate(payload) = request;
-    payload
-        .client_metadata
-        .get_or_insert_with(HashMap::new)
-        .insert(
-            X_CODEX_WS_STREAM_REQUEST_START_MS_CLIENT_METADATA_KEY.to_string(),
-            crate::turn_timing::now_unix_timestamp_ms().to_string(),
-        );
-}
-
 fn is_guardian_reviewer(responses_headers: &ApiHeaderMap) -> bool {
     responses_headers
         .get("x-codex-guardian")
@@ -2792,15 +2742,6 @@ fn build_responses_headers(
         headers.insert(X_CODEX_TURN_STATE_HEADER, header_value);
     }
     headers
-}
-
-fn add_responses_lite_header(headers: &mut ApiHeaderMap, use_responses_lite: bool) {
-    if use_responses_lite {
-        headers.insert(
-            X_OPENAI_INTERNAL_CODEX_RESPONSES_LITE_HEADER,
-            HeaderValue::from_static("true"),
-        );
-    }
 }
 
 const RESPONSE_STREAM_CHANNEL_CAPACITY: usize = 1600;

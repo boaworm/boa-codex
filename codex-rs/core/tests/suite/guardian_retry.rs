@@ -338,8 +338,19 @@ async fn guardian_retry_executes_only_after_a_completed_approval() -> Result<()>
     let mut reviews = Vec::new();
     let mut warnings = Vec::new();
     let mut command_started_at_ms = None;
+    // A review that never resolves must fail this test, not stall the test binary: give each
+    // event a budget and report the events that did arrive.
+    let event_budget = Duration::from_secs(120);
+    let mut events = Vec::new();
     loop {
-        match test.codex.next_event().await?.msg {
+        let msg = match tokio::time::timeout(event_budget, test.codex.next_event()).await {
+            Ok(event) => event?.msg,
+            Err(_) => anyhow::bail!(
+                "no turn completion event within {event_budget:?}; events so far: {events:?}"
+            ),
+        };
+        events.push(msg.to_string());
+        match msg {
             EventMsg::GuardianAssessment(review) => reviews.push(review),
             EventMsg::ItemCompleted(event) if event.item.id() == "write-marker" => {
                 command_started_at_ms = event.started_at_ms;

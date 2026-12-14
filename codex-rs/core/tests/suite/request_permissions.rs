@@ -2334,9 +2334,15 @@ async fn denied_child_permissions_require_fresh_approval(
     test.codex.submit(decision).await?;
     wait_for_completion(test).await;
 
-    assert_eq!(
-        reason, None,
-        "the first attempt must require approval, not only a retry after sandbox denial"
+    // boa-codex explains every prompt it sends: `why_asked` (`core/src/tools/approvals.rs`) names
+    // what the command asks for that no answer covers yet, so a first attempt no longer arrives
+    // with an empty reason. The distinction this test is about survives in the text itself: only a
+    // retry after the sandbox refused the command carries that refusal, which
+    // `build_denial_reason_from_output` (`core/src/tools/orchestrator.rs`) supplies.
+    assert_ne!(
+        reason,
+        Some("command failed; retry without sandbox?".to_string()),
+        "the first attempt must require approval, not only a retry after sandbox denial: {reason:?}"
     );
     assert_eq!(content_before_denial, SENTINEL_CONTENT);
     assert_eq!(

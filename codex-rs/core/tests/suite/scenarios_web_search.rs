@@ -10,6 +10,12 @@ use wiremock::matchers::method;
 use wiremock::matchers::path;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "boa-codex: a configured endpoint is never offered hosted web search, because \
+            `ProviderCapabilities::default()` reports `web_search = false` and no config key \
+            turns it back on (`model-provider/src/capabilities.rs`, cleanup 24), and the \
+            standalone `web.run` tool is gated on that same capability \
+            (`core/src/tools/spec_plan.rs:standalone_web_search_enabled`), so the scenario's \
+            `web.run` call is never advertised to the model"]
 async fn literature_search_and_open() -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = start_mock_server().await;

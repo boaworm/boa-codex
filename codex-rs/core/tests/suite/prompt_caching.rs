@@ -269,7 +269,9 @@ async fn prompt_tools_are_consistent_across_requests(
 
     // boa-codex: `terminate_process` is a fork tool (core/src/tools/handlers/shell_spec.rs,
     // "Local patch (M1.7)") and `request_permissions` is enabled by default
-    // (features/src/lib.rs, `Feature::RequestPermissionsTool`).
+    // (features/src/lib.rs, `Feature::RequestPermissionsTool`). There is no hosted `web_search`
+    // tool: `ProviderCapabilities::default()` reports `web_search = false` for every provider
+    // (model-provider/src/capabilities.rs, cleanup 24).
     let mut expected_tools_names = vec!["exec_command", "write_stdin", "terminate_process"];
     if expected_update_plan_enabled {
         expected_tools_names.push("update_plan");
@@ -280,7 +282,6 @@ async fn prompt_tools_are_consistent_across_requests(
         "apply_patch",
         "view_image",
         "tool_search",
-        "web_search",
     ]);
     let body0 = req1.single_request().body_json();
 

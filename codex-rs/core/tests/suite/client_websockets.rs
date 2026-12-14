@@ -89,8 +89,6 @@ const OPENAI_BETA_HEADER: &str = "OpenAI-Beta";
 const USER_AGENT_HEADER: &str = "user-agent";
 const WS_V2_BETA_HEADER_VALUE: &str = "responses_websockets=2026-02-06";
 const X_CLIENT_REQUEST_ID_HEADER: &str = "x-client-request-id";
-const WS_REQUEST_HEADER_RESPONSES_LITE_CLIENT_METADATA_KEY: &str =
-    "ws_request_header_x_openai_internal_codex_responses_lite";
 const TEST_INSTALLATION_ID: &str = "11111111-1111-4111-8111-111111111111";
 const TEST_WINDOW_ID: &str = "test-thread:0";
 const X_CODEX_WS_STREAM_REQUEST_START_MS_CLIENT_METADATA_KEY: &str =
@@ -327,13 +325,14 @@ async fn responses_websocket_streams_request() {
         &[TEST_INSTALLATION_ID, TEST_WINDOW_ID],
     )
     .expect("a frame must carry no Codex identity");
-    let stream_request_start_ms = body["client_metadata"]
-        [X_CODEX_WS_STREAM_REQUEST_START_MS_CLIENT_METADATA_KEY]
-        .as_str()
-        .expect("missing websocket stream request start timestamp")
-        .parse::<i64>()
-        .expect("websocket stream request start timestamp should be an integer");
-    assert!(stream_request_start_ms > 0);
+    // The send-time stamp was transport telemetry for OpenAI's own service. A frame to an endpoint
+    // carries no timing header of any kind.
+    assert_eq!(
+        body["client_metadata"].get(X_CODEX_WS_STREAM_REQUEST_START_MS_CLIENT_METADATA_KEY),
+        None,
+        "a frame must not carry a send-time stamp: {}",
+        body["client_metadata"]
+    );
 
     server.shutdown().await;
 }
@@ -1194,8 +1193,9 @@ async fn responses_websocket_sends_responses_lite_metadata_per_request() {
             .map(|request| {
                 let body = request.body_json();
                 json!({
-                    "responses_lite": body["client_metadata"]
-                        .get(WS_REQUEST_HEADER_RESPONSES_LITE_CLIENT_METADATA_KEY),
+                    // A frame's metadata holds no flag about the request shape: the shape itself
+                    // says whether the frame is Responses Lite.
+                    "frame_metadata": body["client_metadata"],
                     "reasoning_context": body["reasoning"].get("context"),
                     "parallel_tool_calls": body["parallel_tool_calls"],
                 })
@@ -1203,17 +1203,17 @@ async fn responses_websocket_sends_responses_lite_metadata_per_request() {
             .collect::<Vec<_>>(),
         vec![
             json!({
-                "responses_lite": null,
+                "frame_metadata": null,
                 "reasoning_context": null,
                 "parallel_tool_calls": false,
             }),
             json!({
-                "responses_lite": "true",
+                "frame_metadata": null,
                 "reasoning_context": "all_turns",
                 "parallel_tool_calls": false,
             }),
             json!({
-                "responses_lite": null,
+                "frame_metadata": null,
                 "reasoning_context": null,
                 "parallel_tool_calls": false,
             }),

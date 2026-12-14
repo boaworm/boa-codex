@@ -22,6 +22,10 @@ fn find_web_search_tool(body: &Value) -> &Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "boa-codex: a configured endpoint is never offered hosted web search, because \
+            `ProviderCapabilities::default()` reports `web_search = false` and no config key \
+            turns it back on (`model-provider/src/capabilities.rs`, cleanup 24), so the sampling \
+            request carries no `web_search` tool to inspect"]
 async fn web_search_mode_cached_sets_external_web_access_false() {
     skip_if_no_network!();
 
@@ -60,6 +64,10 @@ async fn web_search_mode_cached_sets_external_web_access_false() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "boa-codex: a configured endpoint is never offered hosted web search, because \
+            `ProviderCapabilities::default()` reports `web_search = false` and no config key \
+            turns it back on (`model-provider/src/capabilities.rs`, cleanup 24), so the sampling \
+            request carries no `web_search` tool to inspect"]
 async fn web_search_mode_takes_precedence_over_legacy_flags() {
     skip_if_no_network!();
 
@@ -102,6 +110,10 @@ async fn web_search_mode_takes_precedence_over_legacy_flags() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "boa-codex: a configured endpoint is never offered hosted web search, because \
+            `ProviderCapabilities::default()` reports `web_search = false` and no config key \
+            turns it back on (`model-provider/src/capabilities.rs`, cleanup 24), so the sampling \
+            request carries no `web_search` tool to inspect"]
 async fn web_search_mode_defaults_to_cached_when_features_disabled() {
     skip_if_no_network!();
 
@@ -148,6 +160,10 @@ async fn web_search_mode_defaults_to_cached_when_features_disabled() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "boa-codex: a configured endpoint is never offered hosted web search, because \
+            `ProviderCapabilities::default()` reports `web_search = false` and no config key \
+            turns it back on (`model-provider/src/capabilities.rs`, cleanup 24), so the sampling \
+            request carries no `web_search` tool that could change between turns"]
 async fn web_search_mode_updates_between_turns_with_permission_profile() {
     skip_if_no_network!();
 
@@ -218,6 +234,10 @@ async fn web_search_mode_updates_between_turns_with_permission_profile() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "boa-codex: a configured endpoint is never offered hosted web search, because \
+            `ProviderCapabilities::default()` reports `web_search = false` and no config key \
+            turns it back on (`model-provider/src/capabilities.rs`, cleanup 24), so the search \
+            config from `config.toml` never reaches a tool in the request"]
 async fn web_search_tool_config_from_config_toml_is_forwarded_to_request() {
     skip_if_no_network!();
 
@@ -276,6 +296,10 @@ location = { country = "US", city = "New York", timezone = "America/New_York" }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "boa-codex: a configured endpoint is never offered hosted web search, because \
+            `ProviderCapabilities::default()` reports `web_search = false` and no config key \
+            turns it back on (`model-provider/src/capabilities.rs`, cleanup 24), so the indexed \
+            access mode has no `web_search` tool to carry it"]
 async fn indexed_web_search_mode_sets_indexed_access() {
     skip_if_no_network!();
 

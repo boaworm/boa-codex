@@ -1910,6 +1910,11 @@ async fn chatgpt_auth_sends_correct_request() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "boa-codex: OpenAI account (ChatGPT) authentication was removed from this build \
+            (`login/src/auth/manager.rs`), and `ignore_stored_account_auth` in the same file \
+            never loads a stored credential in any mode, task 16 included the API key, so the \
+            `auth.json` this fixture writes yields no `CodexAuth` at all and there is no \
+            API-key-over-ChatGPT preference left to test."]
 async fn prefers_apikey_when_config_prefers_apikey_even_with_chatgpt_tokens() {
     skip_if_no_network!();
 

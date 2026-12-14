@@ -1,5 +1,6 @@
 //! Real stdio callbacks retain each execution's context after it yields.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -74,6 +75,22 @@ impl CodeModeSessionDelegate for RecordingDelegate {
     }
 }
 
+/// The code-mode host program, or `None` when this build has none.
+///
+/// boa-codex dropped the `code-mode-host` package, which used to build the
+/// `codex-code-mode-host` binary, in `fb4a67a` ("drop unused components"); an installed Codex
+/// package carries the host as a bundled resource instead. A cargo test tree therefore has no
+/// host to start, and only a run that has one can exercise real stdio callbacks.
+fn code_mode_host_program() -> Option<PathBuf> {
+    match codex_utils_cargo_bin::cargo_bin("codex-code-mode-host") {
+        Ok(program) => Some(program),
+        Err(error) => {
+            println!("Skipping test because no codex-code-mode-host is available: {error}");
+            None
+        }
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn stdio_callbacks_preserve_context_across_overlapping_yielded_cells() {
     let exported = InMemorySpanExporter::default();
@@ -84,9 +101,10 @@ async fn stdio_callbacks_preserve_context_across_overlapping_yielded_cells() {
     let subscriber = tracing_subscriber::registry()
         .with(tracing_opentelemetry::layer().with_tracer(telemetry.tracer("code-mode-test")));
     let _subscriber = tracing::subscriber::set_default(subscriber);
-    let provider = ProcessOwnedGrpcCodeModeSessionProvider::with_host_program(
-        codex_utils_cargo_bin::cargo_bin("codex-code-mode-host").unwrap(),
-    );
+    let Some(host_program) = code_mode_host_program() else {
+        return;
+    };
+    let provider = ProcessOwnedGrpcCodeModeSessionProvider::with_host_program(host_program);
     let session = provider.create_session().await.unwrap();
     let mut pending = Vec::new();
 

@@ -750,6 +750,11 @@ async fn web_search_marks_thread_memory_mode_polluted_when_configured() -> Resul
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "boa-codex: a configured endpoint is never offered hosted web search, because \
+            `ProviderCapabilities::default()` reports `web_search = false` and no config key \
+            turns it back on (`model-provider/src/capabilities.rs`, cleanup 24), and the \
+            standalone `web.run` tool is gated on that same capability, so the turn never reaches \
+            the search endpoint and nothing marks the thread polluted"]
 async fn standalone_web_search_marks_thread_memory_mode_polluted_when_configured() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
