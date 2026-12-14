@@ -1124,9 +1124,27 @@ async fn mcp_server_status_list_uses_thread_project_local_config() -> Result<()>
         start_mcp_server("project_lookup", /*tools_error*/ None).await?;
     let codex_home = TempDir::new()?;
     let workspace = TempDir::new()?;
-    mock_responses_config(&server.uri()).write(codex_home.path())?;
+    // The project's declaration and the user's answer to it. A file inside the project may name
+    // an MCP server, but only a `[mcp_server_approvals]` entry in the user's own configuration
+    // lets that exact declaration start (`config/src/loader/mod.rs`,
+    // `gate_project_mcp_servers`); without it the declaration is dropped on the way in.
+    let declaration = format!("url = \"{mcp_server_url}/mcp\"");
+    mock_responses_config(&server.uri())
+        .with_extra_config(&core_test_support::mcp_approvals::approval_entry(
+            "project-server",
+            &declaration,
+        )?)
+        .write(codex_home.path())?;
     std::fs::create_dir_all(workspace.path().join(".git"))?;
     set_project_trust_level(codex_home.path(), workspace.path(), TrustLevel::Trusted)?;
+    // The thread reads the project configuration once, when it starts, so the folder has to be
+    // there before `thread/start` and not afterwards.
+    let project_config_dir = workspace.path().join(".codex");
+    std::fs::create_dir_all(&project_config_dir)?;
+    std::fs::write(
+        project_config_dir.join("config.toml"),
+        format!("[mcp_servers.project-server]\n{declaration}\n"),
+    )?;
 
     let mut mcp = TestAppServer::builder()
         .with_codex_home(codex_home.path())
@@ -1138,18 +1156,19 @@ async fn mcp_server_status_list_uses_thread_project_local_config() -> Result<()>
             ..Default::default()
         })
         .await?;
-
-    let project_config_dir = workspace.path().join(".codex");
-    std::fs::create_dir_all(&project_config_dir)?;
-    std::fs::write(
-        project_config_dir.join("config.toml"),
-        format!(
-            r#"
-[mcp_servers.project-server]
-url = "{mcp_server_url}/mcp"
-"#
-        ),
-    )?;
+    // An approved declaration starts with the thread, so wait for the handshake before asking
+    // for the list - the way `mcp_server_status_list_reports_thread_runtime_connections` does -
+    // instead of racing the list against the client's startup.
+    timeout(
+        DEFAULT_READ_TIMEOUT,
+        mcp.read_stream_until_matching_notification("project MCP server ready", |notification| {
+            notification.method == "mcpServer/startupStatus/updated"
+                && notification.params.as_ref().is_some_and(|params| {
+                    params["name"] == "project-server" && params["status"] == "ready"
+                })
+        }),
+    )
+    .await??;
 
     let threadless_response: ListMcpServerStatusResponse = mcp
         .request(|request_id| ClientRequest::McpServerStatusList {
@@ -1184,7 +1203,10 @@ url = "{mcp_server_url}/mcp"
     assert_eq!(thread_response.data.len(), 1);
     let status = &thread_response.data[0];
     assert_eq!(status.name, "project-server");
-    assert_eq!(status.runtime_status, None);
+    assert_eq!(
+        status.runtime_status,
+        Some(McpServerConnectionStatus::Connected)
+    );
     assert_eq!(
         status.tools.keys().cloned().collect::<BTreeSet<_>>(),
         BTreeSet::from(["project_lookup".to_string()])

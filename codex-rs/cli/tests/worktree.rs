@@ -1,6 +1,7 @@
 //! Exercises interactive destination policy, startup and fork, and ownership before the first turn.
 
 use anyhow::Context as _;
+use core_test_support::parent_items::ParentItems;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -78,6 +79,9 @@ async fn rejected_start(
     args: &[String],
     cwd: &Path,
     env: &HashMap<String, String>,
+    // Items under this folder belong to the test and are loaded; items the machine put above the
+    // launch folder are refused, so the run does not depend on the host (`parent_items`).
+    tree: &Path,
     expected: &str,
 ) -> anyhow::Result<String> {
     let spawned = codex_utils_pty::spawn_pty_process(
@@ -97,6 +101,7 @@ async fn rejected_start(
     let mut exit = spawned.exit_rx;
     let mut output = String::new();
     let mut queries = TerminalQueries::default();
+    let mut parent_items = ParentItems::for_tree(tree, /*rows*/ 40, /*cols*/ 120);
     let result = tokio::time::timeout(Duration::from_secs(/*secs*/ 45), async {
         loop {
             tokio::select! {
@@ -107,7 +112,12 @@ async fn rejected_start(
                         return Ok(exit.await?);
                     };
                     output.push_str(&String::from_utf8_lossy(&bytes));
-                    let replies = queries.feed(&bytes);
+                    let mut replies = queries.feed(&bytes);
+                    replies.extend(parent_items.observe(&bytes));
+                    if !replies.is_empty() { spawned.session.writer_sender().send(replies).await?; }
+                }
+                _ = tokio::time::sleep(Duration::from_millis(/*millis*/ 50)) => {
+                    let replies = parent_items.poll();
                     if !replies.is_empty() { spawned.session.writer_sender().send(replies).await?; }
                 }
             }
@@ -409,6 +419,7 @@ trust_level = "trusted"
                 &untrusted_args,
                 &launcher,
                 &env,
+                &root,
                 "cannot create a checkout from an explicitly untrusted source",
             )
             .await?;
@@ -431,6 +442,7 @@ trust_level = "trusted"
         let mut stdout = spawned.stdout_rx;
         let mut output = String::new();
         let mut queries = TerminalQueries::default();
+        let mut parent_items = ParentItems::for_tree(&root, /*rows*/ 40, /*cols*/ 120);
         let observed = tokio::time::timeout(Duration::from_secs(/*secs*/ 45), async {
             loop {
                 tokio::select! {
@@ -458,7 +470,12 @@ trust_level = "trusted"
                         if auth_failure && output.contains("API key login is required") && output.contains("Do not use --force.") {
                             anyhow::bail!("observed required API login rejection");
                         }
-                        let replies = queries.feed(&bytes);
+                        let mut replies = queries.feed(&bytes);
+                        replies.extend(parent_items.observe(&bytes));
+                        if !replies.is_empty() { session.writer_sender().send(replies).await?; }
+                    }
+                    _ = tokio::time::sleep(Duration::from_millis(/*millis*/ 50)) => {
+                        let replies = parent_items.poll();
                         if !replies.is_empty() { session.writer_sender().send(replies).await?; }
                     }
                 }
@@ -495,10 +512,14 @@ trust_level = "trusted"
                         bytes = stdout.recv() => {
                             let bytes = bytes.context("TUI exited before rename confirmation")?;
                             output.push_str(&String::from_utf8_lossy(&bytes));
-                            let replies = queries.feed(&bytes);
+                            let mut replies = queries.feed(&bytes);
+                            replies.extend(parent_items.observe(&bytes));
                             if !replies.is_empty() { session.writer_sender().send(replies).await?; }
                         }
-                        _ = tokio::time::sleep(Duration::from_millis(/*millis*/ 25)) => {}
+                        _ = tokio::time::sleep(Duration::from_millis(/*millis*/ 25)) => {
+                            let replies = parent_items.poll();
+                            if !replies.is_empty() { session.writer_sender().send(replies).await?; }
+                        }
                     }
                 }
             })
@@ -768,6 +789,7 @@ trust_level = "trusted"
                 ],
                 &launcher,
                 &env,
+                &root,
                 "cannot create a checkout from an explicitly untrusted source",
             )
             .await?;
@@ -803,6 +825,7 @@ trust_level = "trusted"
                 ],
                 &launcher,
                 &env,
+                &root,
                 "cannot create a checkout from an explicitly untrusted source",
             )
             .await?;
@@ -866,6 +889,7 @@ trust_level = "trusted"
         ],
         &launcher,
         &env,
+        &root,
         "Do not use --force.",
     )
     .await?;

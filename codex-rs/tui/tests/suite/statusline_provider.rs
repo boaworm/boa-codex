@@ -84,9 +84,25 @@ async fn statusline_reads_the_selected_stdio_resource_on_the_displayed_thread() 
         }
         fs::write(&barrier, "")?;
         if mode == Setup::ProjectShadow {
-            terminal.wait_for_screen("Status line unavailable · /statusline")?;
-            assert!(!receipt.exists());
-            assert!(!shadow.exists());
+            // boa-codex: a `.codex` folder inside the project may name an MCP server, but the
+            // declaration starts nothing until the user has approved that exact text, and the gate
+            // takes it out of the project's own layer (`config/src/loader/mod.rs`,
+            // `gate_project_mcp_servers`). Nothing here approves the second declaration, so it
+            // never reaches the merged configuration and shadows nothing: the status line keeps the
+            // server the user's own configuration named, and the program the project named never
+            // runs. A status line that went "unavailable" here would mean a folder could disable a
+            // server its owner had already approved, which is the other way round.
+            terminal
+                .wait_for_screen("Provider thread ")
+                .with_context(|| format!("{mode:?} provider behind the status line"))?;
+            assert!(
+                receipt.exists(),
+                "the server the user's configuration names answers the status line"
+            );
+            assert!(
+                !shadow.exists(),
+                "a server a project declares without an approval never starts"
+            );
         } else {
             terminal
                 .wait_for_screen("Provider thread ")
@@ -137,7 +153,9 @@ async fn statusline_reads_the_selected_stdio_resource_on_the_displayed_thread() 
                     toml::Value::String("replacement".into());
                 fs::write(&local_config, toml::to_string(&config)?)?;
                 terminal.write_input(b"/new\r")?;
-                terminal.wait_for_screen("Status line unavailable · /statusline")?;
+                terminal
+                    .wait_for_screen("Status line unavailable · /statusline")
+                    .with_context(|| format!("{mode:?} missing tool after /new"))?;
             }
             assert_eq!(state["thread"]["workspace"], json!({"cwd": cwd}));
         }

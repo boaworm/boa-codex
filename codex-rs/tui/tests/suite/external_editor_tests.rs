@@ -1,4 +1,12 @@
 //! Exercise editor handoff through a terminal, including editors that switch screens.
+//!
+//! Codex never takes the alternate screen in this build: `determine_alt_screen_mode` in
+//! `codex-rs/tui/src/lib.rs` answers `false` whatever `tui.alternate_screen` or
+//! `tui.fullscreen_transcript` says, which `alternate_screen_is_never_used_whatever_the_config_says`
+//! in `codex-rs/tui/src/lib_tests.rs` pins. So every case below runs in the terminal's own
+//! scrollback. What the loop varies is what the editor does while it owns the terminal, taking
+//! the alternate screen for itself included, and whether it restores canonical mode on the way
+//! out.
 
 use super::PtyCodex;
 use super::write_test_config_with_bundled_models;
@@ -11,12 +19,12 @@ use std::time::Instant;
 #[test]
 fn external_editors_keep_the_screen_and_return_the_draft() -> Result<()> {
     let repo_root = codex_utils_cargo_bin::repo_root()?;
-    for (editor_output, fullscreen) in [
-        ("", true),
-        ("printf '\\033[?1049h\\033[2J\\033[Hterminal editor'", true),
-        ("printf '\\033[2J\\033[Hterminal editor'", true),
-        ("printf '\\033[?1049l\\033[2J\\033[Hterminal editor'", true),
+    for (editor_output, opt_out_of_fullscreen) in [
         ("", false),
+        ("printf '\\033[?1049h\\033[2J\\033[Hterminal editor'", false),
+        ("printf '\\033[2J\\033[Hterminal editor'", false),
+        ("printf '\\033[?1049l\\033[2J\\033[Hterminal editor'", false),
+        ("", true),
     ] {
         let home = tempfile::tempdir()?;
         write_test_config_with_bundled_models(home.path(), &repo_root)?;
@@ -26,11 +34,12 @@ fn external_editors_keep_the_screen_and_return_the_draft() -> Result<()> {
             &format!(
                 "#!/bin/sh\n{editor_output}\n: > \"$0.ready\"\nIFS= read -r ignored\n\
                  {reset_mode}{exit_screen}\nprintf 'edited draft' > \"$1\"\n",
-                // Simulate an editor restoring canonical mode after suspend/resume.
-                reset_mode = if fullscreen {
-                    ""
-                } else {
+                // The opt-out case is also the one editor that restores canonical mode, the way
+                // an editor does after suspending and resuming its shell.
+                reset_mode = if opt_out_of_fullscreen {
                     "stty sane || exit 1\n"
+                } else {
+                    ""
                 },
                 exit_screen = if editor_output.contains("1049h") {
                     "printf '\\033[?1049l'"
@@ -40,15 +49,15 @@ fn external_editors_keep_the_screen_and_return_the_draft() -> Result<()> {
             ),
         )?;
         // Give each editor its own app server and wait for the thread before sending Ctrl+G.
-        let args = if fullscreen {
-            vec!["-c", "sandbox_mode=\"read-only\""]
-        } else {
+        let args = if opt_out_of_fullscreen {
             vec![
                 "-c",
                 "sandbox_mode=\"read-only\"",
                 "-c",
                 "tui.fullscreen_transcript=false",
             ]
+        } else {
+            vec!["-c", "sandbox_mode=\"read-only\""]
         };
         let codex = codex_utils_cargo_bin::cargo_bin("codex-tui")
             .or_else(|_| codex_utils_cargo_bin::cargo_bin("codex"))?;
@@ -66,7 +75,8 @@ fn external_editors_keep_the_screen_and_return_the_draft() -> Result<()> {
         }
         ensure!(
             editor.with_extension("sh.ready").exists(),
-            "editor did not start (fullscreen={fullscreen}, output={editor_output:?}); screen:\n{}",
+            "editor did not start (opt_out_of_fullscreen={opt_out_of_fullscreen}, \
+             output={editor_output:?}); screen:\n{}",
             terminal.screen_contents()
         );
 
@@ -74,14 +84,12 @@ fn external_editors_keep_the_screen_and_return_the_draft() -> Result<()> {
         if editor_output.is_empty() {
             terminal.wait_for_screen("Save and close external editor to continue.")?;
             ensure!(terminal.screen_contains("initial draft"));
-            if fullscreen {
+            if !opt_out_of_fullscreen {
                 ensure!(terminal.screen_contains("Boa-Codex"));
                 ensure!(terminal.screen_contains("GPT-5.6-Terra"));
             }
-            ensure!(
-                terminal.parser.screen().mouse_protocol_mode() == vt100::MouseProtocolMode::None
-            );
-            if fullscreen {
+            ensure!(terminal.screen().mouse_protocol_mode() == vt100::MouseProtocolMode::None);
+            if !opt_out_of_fullscreen {
                 visible = Some(
                     terminal
                         .screen_contents()
@@ -106,7 +114,14 @@ fn external_editors_keep_the_screen_and_return_the_draft() -> Result<()> {
         // SAFETY: tcgetattr succeeded and initialized mode.
         let mode = unsafe { mode.assume_init() };
         ensure!(mode.c_lflag & (libc::ICANON | libc::ECHO) == 0);
-        ensure!(terminal.parser.screen().alternate_screen() == fullscreen);
+        // Whatever the editor did to the screen, and whatever the two settings say, Codex is
+        // back inline when the editor is gone: it never holds the alternate screen itself, and
+        // an editor that took it has given it back.
+        ensure!(
+            !terminal.screen().alternate_screen(),
+            "Codex left the terminal in the alternate screen (editor output \
+             {editor_output:?}, opt out {opt_out_of_fullscreen})"
+        );
         terminal.write_input(b"!")?;
         terminal.wait_for_screen("edited draft!")?;
         if let Some(visible) = visible {

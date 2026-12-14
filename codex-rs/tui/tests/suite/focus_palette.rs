@@ -20,6 +20,7 @@ use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
 use anyhow::ensure;
+use core_test_support::parent_items::ParentItems;
 use pretty_assertions::assert_eq;
 use tempfile::TempDir;
 
@@ -168,7 +169,11 @@ async fn interactive_startup_honors_codex_home_symlink_opt_out() -> Result<()> {
 fn fullscreen_transcript_can_opt_out_to_terminal_scrollback() -> Result<()> {
     let repo_root = codex_utils_cargo_bin::repo_root()?;
     let codex_home = tempfile::tempdir()?;
-    write_test_config(codex_home.path(), &repo_root)?;
+    // The header shows the model's display name, which only the model catalogue carries: the
+    // harness endpoint answers `GET /v1/models` with bare ids, so without the catalogue below the
+    // footer keeps the slug and the wait below can never be satisfied. `external_editor` reads the
+    // same name for the same reason.
+    write_test_config_with_bundled_models(codex_home.path(), &repo_root)?;
     let mut terminal = PtyCodex::start(
         &repo_root,
         codex_home,
@@ -372,7 +377,11 @@ pub(super) struct PtyCodex {
     // Held so the pseudo-terminal stays open for as long as the reader does.
     _slave: File,
     child: Child,
-    parser: vt100::Parser,
+    /// The screen, and the answer to a parent-folder question drawn on it. boa-codex asks before
+    /// it loads a `.codex` folder or an `AGENTS.md` found above the cwd, and every test here runs
+    /// in temp folders that sit under ones the machine owns, so the harness answers for the user
+    /// who is not there (`core_test_support::parent_items`).
+    parent_items: ParentItems,
     output: Vec<u8>,
     cursor_answered: bool,
     palette_answered: bool,
@@ -481,9 +490,7 @@ impl PtyCodex {
             master,
             _slave: slave,
             child,
-            parser: vt100::Parser::new(
-                /*rows*/ 32, /*cols*/ 120, /*scrollback_len*/ 0,
-            ),
+            parent_items: ParentItems::new(/*rows*/ 32, /*cols*/ 120),
             output: Vec::new(),
             cursor_answered: false,
             palette_answered: false,
@@ -570,7 +577,21 @@ impl PtyCodex {
         Ok(())
     }
 
+    /// Reads what the child has drawn and answers the parent-folder question it may have drawn.
+    ///
+    /// Every wait in every test comes through here, so the question is answered however the test
+    /// reads the terminal. An answer can be due without new output: a child that is waiting for a
+    /// keystroke draws nothing, and the question stays up until someone answers it.
     pub(super) fn read_output(&mut self, timeout: Duration) -> Result<()> {
+        let drawn = self.read_terminal_output(timeout)?;
+        let answers = self.parent_items.observe(&drawn);
+        if !answers.is_empty() {
+            self.write_input(&answers)?;
+        }
+        Ok(())
+    }
+
+    fn read_terminal_output(&mut self, timeout: Duration) -> Result<Vec<u8>> {
         let timeout_ms = timeout.as_millis().min(libc::c_int::MAX as u128) as libc::c_int;
         let mut descriptor = libc::pollfd {
             fd: self.master.as_raw_fd(),
@@ -585,19 +606,18 @@ impl PtyCodex {
         if ready == -1 {
             let error = std::io::Error::last_os_error();
             if error.kind() == std::io::ErrorKind::Interrupted {
-                return Ok(());
+                return Ok(Vec::new());
             }
             return Err(error).context("poll focus-test pseudo-terminal");
         }
         if ready == 0 || descriptor.revents & libc::POLLIN == 0 {
-            return Ok(());
+            return Ok(Vec::new());
         }
 
         let mut chunk = [0_u8; 8192];
         let count = self.master.read(&mut chunk)?;
         self.output.extend_from_slice(&chunk[..count]);
-        self.parser.process(&chunk[..count]);
-        Ok(())
+        Ok(chunk[..count].to_vec())
     }
 
     pub(super) fn write_input(&mut self, bytes: &[u8]) -> Result<()> {
@@ -607,11 +627,16 @@ impl PtyCodex {
     }
 
     pub(super) fn screen_contains(&self, text: &str) -> bool {
-        self.parser.screen().contents().contains(text)
+        self.parent_items.screen_contents().contains(text)
+    }
+
+    /// The parsed terminal, for the assertions about modes rather than text.
+    pub(super) fn screen(&self) -> &vt100::Screen {
+        self.parent_items.screen()
     }
 
     pub(super) fn screen_contents(&self) -> String {
-        self.parser.screen().contents()
+        self.parent_items.screen_contents()
     }
 
     pub(super) fn wait_for_screen(&mut self, text: &str) -> Result<()> {
@@ -649,6 +674,7 @@ impl Drop for PtyCodex {
 fn contains_bytes(buffer: &[u8], needle: &[u8]) -> bool {
     buffer.windows(needle.len()).any(|window| window == needle)
 }
+
 
 pub(super) fn write_test_config_with_bundled_models(
     codex_home: &Path,

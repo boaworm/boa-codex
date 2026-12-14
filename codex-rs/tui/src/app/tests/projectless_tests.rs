@@ -27,6 +27,15 @@ async fn projectless_permissions_survive_session_transitions_without_trust() -> 
         format!(
             r#"model = "gpt-5.2"
 model_provider = "test"
+# boa-codex: starting a session asks before it loads a `.codex` or an `AGENTS.md` found above
+# the cwd (`tui/src/parent_items.rs`), and a headless test cannot answer that: opening the
+# question installs a terminal input reader, which there is none of here, so the question fails
+# and the session is never started. Whether the host has such a folder above the folder the
+# test runs in is not what this test is about, so the test declines to be asked - here for the
+# configuration it reloads, and in `decline_the_parent_item_question` for the widget's own.
+# Only outside *reads* are lifted; writes stay confined, which is what the profiles below are
+# made of.
+features.allow_outside_reads = true
 [model_providers.test]
 name = "test"
 base_url = "{}/v1"
@@ -40,6 +49,9 @@ sandbox = "unelevated"
     app.config = app
         .rebuild_config_for_cwd(source.path().to_path_buf())
         .await?;
+    // The question is asked of the widget's configuration, which is the one the fixture built
+    // before this file existed, so lifting it in `config.toml` above cannot reach it.
+    crate::chatwidget::tests::helpers::decline_the_parent_item_question(&mut app.chat_widget);
     app.chat_widget
         .handle_thread_session_quiet(test_thread_session(
             ThreadId::new(),

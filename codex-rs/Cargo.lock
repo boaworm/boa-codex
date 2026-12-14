@@ -1795,7 +1795,6 @@ dependencies = [
  "toml 0.9.11+spec-1.1.0",
  "tracing",
  "url",
- "vt100",
  "wiremock",
 ]
 
@@ -4614,6 +4613,7 @@ dependencies = [
  "tracing",
  "tracing-opentelemetry",
  "tracing-subscriber",
+ "vt100",
  "walkdir",
  "wiremock",
  "zstd 0.13.3",

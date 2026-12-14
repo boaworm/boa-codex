@@ -16,6 +16,23 @@ async fn automatic_title_after_continue_anyway() -> Result<()> {
     let cwd = workspace.path().canonicalize()?;
     let home = tempfile::tempdir()?;
     write_test_config(home.path(), &cwd)?;
+    // boa-codex: the prompt this test answers offers to install an MCP server into the global
+    // config, where it starts outside the sandbox in every later session, so this fork ships
+    // `skill_mcp_dependency_install` off and `features/src/tests.rs` pins it off. Asked of a machine
+    // that never turned it on, there is no prompt to answer: the foreground turn runs straight
+    // through and the title lands on a screen that never asked. Every other test that walks this
+    // prompt switches it on itself.
+    //
+    // It has to be a dotted key above the first table header, and not a `[features]` block of its
+    // own: the configuration this starts from already says `features.daemon_auto_start = false`, and
+    // a header for a table the dotted key made is a duplicate key - which stops the child with
+    // `Error loading config.toml` before it draws anything at all.
+    let config_path = home.path().join("config.toml");
+    let written = std::fs::read_to_string(&config_path)?;
+    std::fs::write(
+        &config_path,
+        format!("features.skill_mcp_dependency_install = true\n{written}"),
+    )?;
     let skill = home.path().join("skills/ping");
     std::fs::create_dir_all(skill.join("agents"))?;
     std::fs::write(
@@ -50,7 +67,7 @@ async fn automatic_title_after_continue_anyway() -> Result<()> {
     .await;
     let mut config = std::fs::OpenOptions::new()
         .append(true)
-        .open(home.path().join("config.toml"))?;
+        .open(&config_path)?;
     writeln!(
         config,
         "[model_providers.local-test]

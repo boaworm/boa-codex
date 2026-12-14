@@ -249,6 +249,18 @@ pub fn codex_home_secret_paths(root: &AbsolutePathBuf) -> Vec<AbsolutePathBuf> {
 /// get one planted).
 const GIT_READ_ONLY: &[&str] = &["config", "config.worktree", "hooks", "commondir", "gitdir"];
 
+/// Whether `name` is one of the files [`GIT_READ_ONLY`] keeps read-only inside a git directory.
+///
+/// Each of them gets a mount of its own, so a name a confined command must not create is a mount
+/// target: when the source is gone by the time bubblewrap mounts it, the mount has to become the
+/// mask that a name which never existed gets, rather than a bind bubblewrap stops on. See
+/// `refresh_reread_mount_sources` in the Linux sandbox.
+pub fn is_git_read_only_name(name: &std::ffi::OsStr) -> bool {
+    GIT_READ_ONLY
+        .iter()
+        .any(|git_name| name == std::ffi::OsStr::new(git_name))
+}
+
 /// Cargo's download caches that exist, for a command that was approved to use them.
 pub fn cargo_cache_write_roots() -> Vec<AbsolutePathBuf> {
     // With a cargo home in the launch directory, nothing is downloaded anywhere else.
