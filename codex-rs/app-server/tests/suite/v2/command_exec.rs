@@ -1554,6 +1554,10 @@ fn insert_networked_permission_profile_config(
     let inserted_config = format!(
         r#"{default_permissions}[features]
 network_proxy = true
+# boa-codex: while the cwd confinement is active Codex never starts the loopback network proxy
+# (`core/src/config/mod.rs`, where the confinement force-disables `Feature::NetworkProxy`), so a
+# test that selects a networked permission profile has to lift the confinement itself.
+allow_outside_writes = true
 
 [permissions.networked.filesystem]
 ":root" = "read"

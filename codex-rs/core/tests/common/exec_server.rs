@@ -151,19 +151,28 @@ fn exec_server_program() -> Result<PathBuf> {
     )
 }
 
-/// Gives the fixture the Linux sandbox helper that the in-process executor already gets from
-/// `core/tests/common/test_codex.rs`. A restricted permission profile can only be enforced with
-/// it: without one the exec-server fails while preparing the sandbox, so a copy whose endpoint
-/// has captured permissions reports `copy failed; ...: invalid input parameter` before reading
-/// or writing anything. Set before the caller's environment, so `start_with_env` still wins.
+/// Gives the fixture a Linux sandbox helper it can actually execute.
+///
+/// A restricted permission profile can only be enforced with one: with no helper the exec-server
+/// fails while preparing the sandbox and answers `invalid input parameter` before reading or
+/// writing anything, and with a helper that is not a helper - the test binary, which is what a
+/// `current_exe()` fallback offers - the child runs libtest, dies on `--sandbox-policy-cwd`, and
+/// the executor reports an unexplained I/O error instead. Hence
+/// [`crate::child_linux_sandbox_exe`] rather than [`crate::find_codex_linux_sandbox_exe`]. Set
+/// before the caller's environment, so `start_with_env` still wins.
 #[cfg(target_os = "linux")]
 fn configure_linux_sandbox_exe(command: &mut Command) -> Result<()> {
     if std::env::var_os(CODEX_LINUX_SANDBOX_EXE_ENV_VAR).is_none() {
-        command.env(
-            CODEX_LINUX_SANDBOX_EXE_ENV_VAR,
-            crate::find_codex_linux_sandbox_exe()
-                .context("should find binary for exec-server Linux sandbox helper")?,
-        );
+        match crate::child_linux_sandbox_exe() {
+            Some(exe) => {
+                command.env(CODEX_LINUX_SANDBOX_EXE_ENV_VAR, exe);
+            }
+            None => eprintln!(
+                "WARNING: no codex-linux-sandbox is available, so this exec-server cannot \
+                 enforce a restricted permission profile and every sandboxed file operation it \
+                 is asked for will fail"
+            ),
+        }
     }
     Ok(())
 }

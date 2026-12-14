@@ -977,28 +977,26 @@ async fn a_harmless_command_that_wants_the_network_is_asked_every_time() {
     );
 }
 
-/// A command of harmless words has no group an answer could cover, so an empty probe list is not
-/// an approval for it. A prompt that an exec-policy rule asks for is asked about such a command
-/// all the time - `echo` is a harmless word - and in a session that has approved nothing the
-/// command used to run as though it had been approved for the session.
+/// A command of harmless words names no tool an approval can remember, so its probe has no
+/// group at all. That is not the same as every group being satisfied: nothing has been
+/// answered yet, so the prompt the caller asked for still has to reach the user. This is what
+/// keeps `prefix_rule(pattern = ["echo"], decision = "prompt")`, and the approval policy of an
+/// untrusted project (`AskForApproval::UnlessTrusted`, "approval for every command that is not
+/// explicitly allowed by an exec policy rule"), working for the plain commands on that list.
 #[tokio::test]
-async fn a_harmless_command_with_nothing_to_probe_is_asked_about() {
+async fn a_harmless_command_is_asked_before_any_answer() {
     let (session, turn, events) = make_session_and_context_with_rx().await;
     *session.active_turn.lock().await = Some(crate::state::ActiveTurn::default());
-    let harmless = exec_action(
-        "echo managed-exec-ok",
+
+    let action = exec_action(
+        "echo hello",
         SandboxPermissions::UseDefault,
         /*additional_permissions*/ None,
     );
+    let asked = exec_prompted(&session, &turn, &events, &action, ReviewDecision::Approved).await;
     assert!(
-        harmless.cache_probe_groups().is_empty(),
-        "a command of harmless words has nothing an answer could cover"
-    );
-    assert!(
-        exec_prompted(&session, &turn, &events, &harmless, ReviewDecision::Approved)
-            .await
-            .asked,
-        "the prompt a rule asked for was skipped as if it had been answered"
+        asked.asked,
+        "a command nothing has answered yet was approved without asking"
     );
 }
 

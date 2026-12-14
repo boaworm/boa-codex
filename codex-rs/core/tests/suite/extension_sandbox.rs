@@ -83,6 +83,12 @@ fn image_generation_extensions(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "boa-codex: a configured endpoint is never offered image generation, because \
+            `ProviderCapabilities::default()` reports `image_generation = false` and no config key \
+            turns it back on (`model-provider/src/capabilities.rs`), and the standalone \
+            `image_gen.imagegen` tool is gated on that capability and on an OpenAI Codex backend \
+            (`core/src/tools/spec_plan.rs:image_generation_available`). boa-codex has neither, so \
+            no image is generated and the rollout records no image-generation item"]
 async fn generated_image_ui_item_is_file_backed_in_rollout() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -245,6 +251,13 @@ async fn generated_image_ui_item_is_file_backed_in_rollout() -> Result<()> {
 #[test_case(false; "file_access")]
 #[test_case(true; "application_network")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "boa-codex: a configured endpoint is never offered image generation, because \
+            `ProviderCapabilities::default()` reports `image_generation = false` and no config key \
+            turns it back on (`model-provider/src/capabilities.rs`), and the standalone \
+            `image_gen.imagegen` tool is gated on that capability and on an OpenAI Codex backend \
+            (`core/src/tools/spec_plan.rs:image_generation_available`). boa-codex has neither, so \
+            the tool is not in the plan and the call this test makes comes back as \
+            `unsupported call: image_genimagegen`"]
 async fn extension_tool_respects_restrictions(deny_network: bool) -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -357,6 +370,12 @@ async fn extension_tool_respects_restrictions(deny_network: bool) -> Result<()> 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "boa-codex: a configured endpoint is never offered image generation, because \
+            `ProviderCapabilities::default()` reports `image_generation = false` and no config key \
+            turns it back on (`model-provider/src/capabilities.rs`), and the standalone \
+            `image_gen.imagegen` tool is gated on that capability and on an OpenAI Codex backend \
+            (`core/src/tools/spec_plan.rs:image_generation_available`). boa-codex has neither, so \
+            there is no extension call here to carry a turn grant"]
 async fn extension_tool_uses_granted_turn_permissions_without_host_local_persistence() -> Result<()>
 {
     skip_if_no_network!(Ok(()));
@@ -541,6 +560,12 @@ async fn extension_tool_uses_granted_turn_permissions_without_host_local_persist
 #[test_case(PermissionGrantScope::Turn; "turn grant")]
 #[test_case(PermissionGrantScope::Session; "session grant")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "boa-codex: a configured endpoint is never offered image generation, because \
+            `ProviderCapabilities::default()` reports `image_generation = false` and no config key \
+            turns it back on (`model-provider/src/capabilities.rs`), and the standalone \
+            `image_gen.imagegen` tool is gated on that capability and on an OpenAI Codex backend \
+            (`core/src/tools/spec_plan.rs:image_generation_available`). boa-codex has neither, so \
+            there is no extension call whose grant could be rebound on the next turn"]
 async fn extension_tool_rebinds_granted_permissions_on_each_turn(
     grant_scope: PermissionGrantScope,
 ) -> Result<()> {

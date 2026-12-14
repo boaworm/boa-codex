@@ -663,9 +663,13 @@ PY"#
     assert!(elapsed.parse::<u128>()? > 0);
     let message = &output[output.find(prefix).context("missing disconnect prefix")?..];
     let message = &message[..prefix.len() + elapsed.len() + suffix.len()];
-    insta::assert_snapshot!(message.replacen(elapsed, "<elapsed>", 1), @r"
-    Network request disconnected after <elapsed> ms, before approval could complete
-    ");
+    // The two `test_case` cases share this assertion, so insta sees the same inline snapshot twice
+    // in one process and refuses it as a loop. Both cases produce the same message.
+    insta::allow_duplicates! {
+        insta::assert_snapshot!(message.replacen(elapsed, "<elapsed>", 1), @r"
+        Network request disconnected after <elapsed> ms, before approval could complete
+        ");
+    }
     Ok(())
 }
 
@@ -1164,6 +1168,8 @@ async fn user_network_approval_once_session_and_denial_semantics(
         "[{requirements_table}]\nenabled = true\nallow_local_binding = true\n"
     );
     let matching_calls = ["network-first", "network-second", "network-third"];
+    // Setting up the four probes waits for the queued-execution trace events, and that wait reports
+    // an error rather than a panic - which the mock server's drop-time verification would hide.
     let (test, responses, mut prompts) = start_concurrent_network_requests(
         managed_network_unified_exec_builder(&[])?.with_managed_requirements(requirements),
         &server,
@@ -1175,17 +1181,28 @@ async fn user_network_approval_once_session_and_denial_semantics(
         ],
         &mut queued,
     )
-    .await?;
+    .await
+    .unwrap_or_else(|error| panic!("the four probes never reached the approval queue: {error:#}"));
     assert!(test.config.managed_network_requirements_enabled());
     assert!(test.config.permissions.network.is_some());
     assert!(test.session_configured.network_proxy.is_some());
     let environment = test.executor_environment().selection();
-    let approval = prompts
-        .remove(NETWORK_TEST_TARGET)
-        .context("missing matching-host prompt")?;
+    // A returned error is hidden by the mock server's verification on drop, so a missing prompt
+    // panics with the keys that did arrive instead.
+    let approval = prompts.remove(NETWORK_TEST_TARGET).unwrap_or_else(|| {
+        panic!(
+            "missing matching-host prompt, got {:?}",
+            prompts.keys().collect::<Vec<_>>()
+        )
+    });
     let other_port = prompts
         .remove(&format!("http://{NETWORK_TEST_HOST}:81"))
-        .context("missing independent port prompt")?;
+        .unwrap_or_else(|| {
+            panic!(
+                "missing independent port prompt, got {:?}",
+                prompts.keys().collect::<Vec<_>>()
+            )
+        });
     assert!(approval.call_id.starts_with(&format!(
         "network#{}#http#{NETWORK_TEST_HOST}#80#",
         environment.environment_id
@@ -1208,7 +1225,11 @@ async fn user_network_approval_once_session_and_denial_semantics(
     // The first execution may finish before or after the next manual prompt arrives.
     let mut pending = HashSet::from(matching_calls);
     let mut granted_for_session = false;
-    tokio::time::timeout(Duration::from_secs(30), async {
+    // The loop below answers three message types and drops every other event, which is exactly
+    // what a test that stalls for 30 s cannot afford: an `Error`, an `ExecCommandBegin` that never
+    // got an end, or the prompt this case does not expect all disappear without a trace.
+    let mut swallowed = Vec::new();
+    let finished = tokio::time::timeout(Duration::from_secs(30), async {
         while !pending.is_empty() {
             match test.codex.next_event().await?.msg {
                 EventMsg::ExecApprovalRequest(approval) => {
@@ -1239,13 +1260,97 @@ async fn user_network_approval_once_session_and_denial_semantics(
                 EventMsg::TurnComplete(_) => {
                     anyhow::bail!("turn completed with port 81 still pending")
                 }
-                _ => {}
+                other => {
+                    if swallowed.len() < 12 {
+                        swallowed.push(one_line(format!("{other:?}"), 120));
+                    }
+                }
             }
         }
         anyhow::Ok(())
     })
-    .await
-    .context("matching executions did not finish while port 81 was pending")??;
+    .await;
+    // Both ways this wait can fail have to be reported the same way. A timeout is the one this
+    // message was written for, but an error from the event stream left the function as an `Err`,
+    // which the mock server's drop-time verification hides - and it is the more informative of the
+    // two, so it must not be dropped on the way to the log either.
+    let stalled = match &finished {
+        Err(_) => "no matching execution finished within 30 s".to_string(),
+        Ok(Err(error)) => format!("the wait loop gave up: {error:#}"),
+        Ok(Ok(())) => String::new(),
+    };
+    if !stalled.is_empty() {
+        // Naming the unfinished executions is the whole point of this assertion, and returning an
+        // error would let the mock server's drop-time verification hide it. Each probe reads its
+        // response with a 60 s socket timeout, so waiting one out tells the two possible stalls
+        // apart: an endpoint that never answers the parked connection, and an endpoint that answers
+        // with something this assertion cannot accept.
+        let mut late = Vec::new();
+        let mut late_events = Vec::new();
+        let grace = std::time::Instant::now() + Duration::from_secs(75);
+        while !pending.is_empty() {
+            let remaining = grace.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                late_events.push("gave up after the 75 s grace".to_string());
+                break;
+            }
+            let waited = tokio::time::timeout(remaining, test.codex.next_event()).await;
+            let msg = match waited {
+                Err(_) => {
+                    late_events.push("the stream went silent".to_string());
+                    break;
+                }
+                // An error here used to end the wait without a word about it, which is how a
+                // stalled turn lost the only line that named its reason.
+                Ok(Err(error)) => {
+                    late_events.push(one_line(format!("the stream errored: {error:#}"), 200));
+                    break;
+                }
+                Ok(Ok(event)) => event.msg,
+            };
+            if let EventMsg::ExecCommandEnd(end) = &msg
+                && pending.remove(end.call_id.as_str())
+            {
+                late.push(format!(
+                    "{} exit={} output={}",
+                    end.call_id,
+                    end.exit_code,
+                    one_line(end.aggregated_output.clone(), 160)
+                ));
+            } else if !matches!(msg, EventMsg::ExecCommandOutputDelta(_)) && late_events.len() < 12
+            {
+                late_events.push(one_line(format!("{msg:?}"), 160));
+            }
+        }
+        // A long failure message is not safe here: the log that carries it keeps its end, so the
+        // first lines can be the ones that explain nothing. Every part is therefore one line, the
+        // parts are few, and the last line is the verdict the whole wait was for.
+        let trace: Vec<String> = queued
+            .observed()
+            .into_iter()
+            .filter(|line| explains_the_stall(line))
+            .collect();
+        panic!(
+            "matching executions did not finish while port 81 was pending: \
+             {stalled} | pending={pending:?} | granted_for_session={granted_for_session} | \
+             first prompt={first_approval_call_id}\n\
+             events the wait dropped: {}\n\
+             product trace: {}\n\
+             events while waiting out the probe: {}\n\
+             what each probe printed when it finished: {}\n\
+             verdict: {}",
+            list(&swallowed, 12, 120),
+            list(&trace, 8, 200),
+            list(&late_events, 12, 160),
+            list(&late, 3, 160),
+            if late.is_empty() {
+                "no probe answered at all, so the proxy never sent a response line".to_string()
+            } else {
+                format!("{} of the matching probes answered", late.len())
+            },
+        );
+    }
+    finished??;
     assert!(granted_for_session);
     test.codex
         .submit(Op::ExecApproval {
@@ -3549,6 +3654,43 @@ fn assert_network_probe_allowed(responses: &ResponseMock, id: &str) {
         output.contains("PROXY:HTTP/1.1 502") || output.contains("PROXY:HTTP/1.1 200"),
         "{id}: {output}"
     );
+}
+
+/// One line of at most `width` characters. A long failure message is unsafe here, because the log
+/// that carries one keeps its end: what a run needs to say has to fit on the line it is on.
+fn one_line(text: String, width: usize) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= width {
+        return flat;
+    }
+    let mut head: String = flat.chars().take(width).collect();
+    head.push('…');
+    head
+}
+
+/// The trace records that can say why a network approval stalled: a warning from the product, and
+/// the policy decision that the managed proxy and the executor each record for a request. The rest
+/// is model traffic and spans, which is what filled the message up last time.
+fn explains_the_stall(line: &str) -> bool {
+    line.starts_with("[WARN")
+        || line.starts_with("[ERROR")
+        || line.contains("policy_decision")
+        || line.contains("network_approval")
+}
+
+/// The newest `count` entries, oldest first, each on its own line and at most `width` characters.
+fn list(items: &[String], count: usize, width: usize) -> String {
+    if items.is_empty() {
+        return "nothing".to_string();
+    }
+    let kept: Vec<String> = items
+        .iter()
+        .rev()
+        .take(count)
+        .map(|item| one_line(item.clone(), width))
+        .rev()
+        .collect();
+    format!("{} ({} total)", kept.join(" | "), items.len())
 }
 
 fn remote_network_proxy_request_command(marker: &str) -> String {

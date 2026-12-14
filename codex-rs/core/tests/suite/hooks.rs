@@ -3341,7 +3341,15 @@ async fn permission_request_hook_allows_apply_patch_with_write_alias() -> Result
     let server = start_mock_server().await;
     let call_id = "permissionrequest-apply-patch";
     let file_name = "permission_request_apply_patch.txt";
-    let patch_path = format!("../{file_name}");
+    // boa-codex: a session runs in a folder directly below `$TMPDIR`, so the patch target used to
+    // be a file in `$TMPDIR` itself. Creating that file writes the folder that holds it, and a
+    // folder directly below the root is never handed out (`is_narrow_folder` in
+    // `protocol/src/cwd_confinement.rs`, applied by `allowed_folder_grant` in
+    // `core/src/tools/handlers/apply_patch.rs`), which refuses the patch before any hook is asked.
+    // The out-of-workspace target gets its own folder, the narrowest grant a person can answer
+    // for. It carries the call id, so a parallel run of another test cannot collide with it.
+    let outside_folder = format!("../{call_id}_writes");
+    let patch_path = format!("{outside_folder}/{file_name}");
     let patch = format!(
         r#"*** Begin Patch
 *** Add File: {patch_path}
@@ -3379,7 +3387,12 @@ async fn permission_request_hook_allows_apply_patch_with_write_alias() -> Result
             trust_discovered_hooks(config);
         });
     let test = builder.build(&server).await?;
-    let target_path = test.workspace_path(&patch_path);
+    let outside = test.workspace_path(outside_folder);
+    // The name is fixed, so a run that died before its own cleanup could leave the file behind and
+    // make this `*** Add File` patch fail for that reason alone.
+    let _ = fs::remove_dir_all(&outside);
+    fs::create_dir_all(&outside).context("create the out-of-workspace folder for the patch")?;
+    let target_path = outside.join(file_name);
 
     test.submit_turn_with_approval_and_permission_profile(
         "apply the patch after hook approval",
@@ -3393,8 +3406,10 @@ async fn permission_request_hook_allows_apply_patch_with_write_alias() -> Result
     requests[1].custom_tool_call_output(call_id);
     assert!(
         target_path.exists(),
-        "approved apply_patch should create the out-of-workspace file"
+        "approved apply_patch should create {} (patch: {patch_path})",
+        target_path.display()
     );
+    let _ = fs::remove_dir_all(&outside);
 
     assert_single_permission_request_hook_input_for_tool(
         test.codex_home_path(),
