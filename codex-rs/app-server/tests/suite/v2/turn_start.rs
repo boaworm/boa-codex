@@ -3903,21 +3903,40 @@ async fn turn_start_emits_spawn_agent_item_with_model_metadata_v2() -> Result<()
 
     // boa-codex: analytics events are gone (`analytics/src/client.rs`), so the child's own
     // model requests tell the test that its turn ran.
-    // A mock records every request it is asked about, so look for the child's own thread.
+    //
+    // boa-codex: a mount's request log holds every request the mock server tried it on, not only the
+    // requests it answered. `impl Match for ResponseMock::matches`
+    // (`core/tests/common/responses.rs`) records the request and returns `true`, and that matcher is
+    // mounted before the body matcher that picks who answers, while `wiremock` walks the mounted mocks
+    // in mount order and stops at the first full match. So the log of the child's mount also holds the
+    // parent's follow-up - a request that mount refused - and element zero of it is the parent, not
+    // the child. Read every mount's log, which together hold every request the scenario sent, and ask
+    // for the one that names the model the spawn asked for: only the child runs on it.
+    let recorded_requests = || {
+        [
+            &_parent_turn,
+            &child_turn,
+            &child_follow_up,
+            &_parent_follow_up,
+        ]
+        .into_iter()
+        .flat_map(|mount| mount.requests())
+        .collect::<Vec<_>>()
+    };
+    let from_spawned_model = |request: &responses::ResponsesRequest| {
+        request.body_json()["model"].as_str() == Some(REQUESTED_MODEL)
+    };
     timeout(DEFAULT_READ_TIMEOUT, async {
-        // The mock answers only a request that carries the child's own tool call, so every request it
-        // recorded is the child's. No request names the thread that sent it.
-        while child_follow_up.requests().is_empty() {
+        while !recorded_requests().iter().any(from_spawned_model) {
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
     })
     .await
-    .context("child should finish its tool call")?;
-    let child = child_turn
-        .requests()
+    .context("the spawned agent should send a model request")?;
+    let child = recorded_requests()
         .into_iter()
-        .next()
-        .context("child should issue a model request")?;
+        .find(from_spawned_model)
+        .context("the spawned agent should send a model request")?;
     assert!(
         child.header("x-openai-subagent").is_some(),
         "a subagent's request says which kind of agent is asking, and that is all it says"
