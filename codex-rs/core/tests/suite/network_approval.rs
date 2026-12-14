@@ -1184,12 +1184,22 @@ async fn user_network_approval_once_session_and_denial_semantics(
     assert!(test.config.permissions.network.is_some());
     assert!(test.session_configured.network_proxy.is_some());
     let environment = test.executor_environment().selection();
-    let approval = prompts
-        .remove(NETWORK_TEST_TARGET)
-        .context("missing matching-host prompt")?;
+    // A returned error is hidden by the mock server's verification on drop, so a missing prompt
+    // panics with the keys that did arrive instead.
+    let approval = prompts.remove(NETWORK_TEST_TARGET).unwrap_or_else(|| {
+        panic!(
+            "missing matching-host prompt, got {:?}",
+            prompts.keys().collect::<Vec<_>>()
+        )
+    });
     let other_port = prompts
         .remove(&format!("http://{NETWORK_TEST_HOST}:81"))
-        .context("missing independent port prompt")?;
+        .unwrap_or_else(|| {
+            panic!(
+                "missing independent port prompt, got {:?}",
+                prompts.keys().collect::<Vec<_>>()
+            )
+        });
     assert!(approval.call_id.starts_with(&format!(
         "network#{}#http#{NETWORK_TEST_HOST}#80#",
         environment.environment_id
@@ -1212,7 +1222,7 @@ async fn user_network_approval_once_session_and_denial_semantics(
     // The first execution may finish before or after the next manual prompt arrives.
     let mut pending = HashSet::from(matching_calls);
     let mut granted_for_session = false;
-    tokio::time::timeout(Duration::from_secs(30), async {
+    let finished = tokio::time::timeout(Duration::from_secs(30), async {
         while !pending.is_empty() {
             match test.codex.next_event().await?.msg {
                 EventMsg::ExecApprovalRequest(approval) => {
@@ -1248,8 +1258,17 @@ async fn user_network_approval_once_session_and_denial_semantics(
         }
         anyhow::Ok(())
     })
-    .await
-    .context("matching executions did not finish while port 81 was pending")??;
+    .await;
+    if finished.is_err() {
+        // Naming the unfinished executions is the whole point of this assertion, and returning an
+        // error would let the mock server's drop-time verification hide it.
+        panic!(
+            "matching executions did not finish while port 81 was pending: \
+             pending={pending:?}, granted_for_session={granted_for_session}, \
+             first prompt={first_approval_call_id}"
+        );
+    }
+    finished??;
     assert!(granted_for_session);
     test.codex
         .submit(Op::ExecApproval {
