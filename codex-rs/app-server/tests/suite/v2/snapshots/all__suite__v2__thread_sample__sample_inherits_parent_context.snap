@@ -15,12 +15,13 @@ Settings:
   stream: true
   tool_choice: "auto"
 -- request 1 (request) --
-00:additional_tools/developer (2; hash=ecd01bea1c4fbf2a):
-        - namespace/functions; hash=abcfd17819563316
+00:additional_tools/developer (2; hash=b29d6281129c8c29):
+        - namespace/functions; hash=21b6be6866205ff3
           - function/exec_command
           - function/write_stdin
           - function/terminate_process
           - function/git_remote
+          - function/request_container_access
           - function/request_user_input
           - function/request_permissions
           - function/view_image
@@ -49,6 +50,19 @@ Settings:
     [03] <permissions instructions>
         Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `read-only`: The san... permits reading files. Network access is restricted. [hash=be7da4425f89053c]
         Approval policy is currently never. Do not provide the `sandbox_permissions` for any reason, commands will be rejected.
+        ## Denied filesystem reads
+        The active permission profile denies reading these paths/globs. Do not request escalation or additional ... to read them; these denials are policy restrictions. [hash=46af8c20fb529219]
+        - path `<TEMP_DIR>/<TEMP 1>/auth.json`
+        - path `<TEMP_DIR>/<TEMP 1>/.env`
+        - path `<TEMP_DIR>/<TEMP 1>/.credentials.json`
+        <OMITTED 29 LINES; ~339 TOKENS; hash=2be21478785295a4>
+        - path `<TEMP_DIR>/<TEMP 1>/state_5.sqlite-wal`
+        - path `<TEMP_DIR>/<TEMP 1>/state_5.sqlite-shm`
+        - path `<TEMP_DIR>/<TEMP 1>/state_5.sqlite-journal`
+        - path `<TEMP_DIR>/<TEMP 1>/thread_history_1.sqlite`
+        - path `<TEMP_DIR>/<TEMP 1>/thread_history_1.sqlite-wal`
+        - path `<TEMP_DIR>/<TEMP 1>/thread_history_1.sqlite-shm`
+        - path `<TEMP_DIR>/<TEMP 1>/thread_history_1.sqlite-journal`
         </permissions instructions>
     [04] <collaboration_mode>Keep the parent's planning instructions.</collaboration_mode>
 03:message/user:
@@ -72,12 +86,13 @@ Settings:
 Settings: relative to window 1
   reasoning: {"context":"all_turns","effort":"medium","summary":"auto"}
 -- request 3 (request) --
-00:additional_tools/developer (2; hash=ecd01bea1c4fbf2a):
-        - namespace/functions; hash=abcfd17819563316
+00:additional_tools/developer (2; hash=b29d6281129c8c29):
+        - namespace/functions; hash=21b6be6866205ff3
           - function/exec_command
           - function/write_stdin
           - function/terminate_process
           - function/git_remote
+          - function/request_container_access
           - function/request_user_input
           - function/request_permissions
           - function/view_image
@@ -106,6 +121,19 @@ Settings: relative to window 1
     [03] <permissions instructions>
         Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `read-only`: The san... permits reading files. Network access is restricted. [hash=be7da4425f89053c]
         Approval policy is currently never. Do not provide the `sandbox_permissions` for any reason, commands will be rejected.
+        ## Denied filesystem reads
+        The active permission profile denies reading these paths/globs. Do not request escalation or additional ... to read them; these denials are policy restrictions. [hash=46af8c20fb529219]
+        - path `<TEMP_DIR>/<TEMP 1>/auth.json`
+        - path `<TEMP_DIR>/<TEMP 1>/.env`
+        - path `<TEMP_DIR>/<TEMP 1>/.credentials.json`
+        <OMITTED 29 LINES; ~339 TOKENS; hash=2be21478785295a4>
+        - path `<TEMP_DIR>/<TEMP 1>/state_5.sqlite-wal`
+        - path `<TEMP_DIR>/<TEMP 1>/state_5.sqlite-shm`
+        - path `<TEMP_DIR>/<TEMP 1>/state_5.sqlite-journal`
+        - path `<TEMP_DIR>/<TEMP 1>/thread_history_1.sqlite`
+        - path `<TEMP_DIR>/<TEMP 1>/thread_history_1.sqlite-wal`
+        - path `<TEMP_DIR>/<TEMP 1>/thread_history_1.sqlite-shm`
+        - path `<TEMP_DIR>/<TEMP 1>/thread_history_1.sqlite-journal`
         </permissions instructions>
     [04] <collaboration_mode>Keep the parent's planning instructions.</collaboration_mode>
 03:message/user:
@@ -127,12 +155,13 @@ Settings: relative to window 1
 ## Window 3 (after request 3: input repeated)
 Settings: same as window 2
 -- request 4 (request) --
-00:additional_tools/developer (2; hash=ecd01bea1c4fbf2a):
-        - namespace/functions; hash=abcfd17819563316
+00:additional_tools/developer (2; hash=b29d6281129c8c29):
+        - namespace/functions; hash=21b6be6866205ff3
           - function/exec_command
           - function/write_stdin
           - function/terminate_process
           - function/git_remote
+          - function/request_container_access
           - function/request_user_input
           - function/request_permissions
           - function/view_image
@@ -161,6 +190,19 @@ Settings: same as window 2
     [03] <permissions instructions>
         Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `read-only`: The san... permits reading files. Network access is restricted. [hash=be7da4425f89053c]
         Approval policy is currently never. Do not provide the `sandbox_permissions` for any reason, commands will be rejected.
+        ## Denied filesystem reads
+        The active permission profile denies reading these paths/globs. Do not request escalation or additional ... to read them; these denials are policy restrictions. [hash=46af8c20fb529219]
+        - path `<TEMP_DIR>/<TEMP 1>/auth.json`
+        - path `<TEMP_DIR>/<TEMP 1>/.env`
+        - path `<TEMP_DIR>/<TEMP 1>/.credentials.json`
+        <OMITTED 29 LINES; ~339 TOKENS; hash=2be21478785295a4>
+        - path `<TEMP_DIR>/<TEMP 1>/state_5.sqlite-wal`
+        - path `<TEMP_DIR>/<TEMP 1>/state_5.sqlite-shm`
+        - path `<TEMP_DIR>/<TEMP 1>/state_5.sqlite-journal`
+        - path `<TEMP_DIR>/<TEMP 1>/thread_history_1.sqlite`
+        - path `<TEMP_DIR>/<TEMP 1>/thread_history_1.sqlite-wal`
+        - path `<TEMP_DIR>/<TEMP 1>/thread_history_1.sqlite-shm`
+        - path `<TEMP_DIR>/<TEMP 1>/thread_history_1.sqlite-journal`
         </permissions instructions>
     [04] <collaboration_mode>Keep the parent's planning instructions.</collaboration_mode>
 03:message/user:
