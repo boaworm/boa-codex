@@ -3,6 +3,8 @@
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
+use std::io;
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -144,14 +146,18 @@ fn exec_server_program() -> Result<PathBuf> {
     )
 }
 
-/// Drains the child's stderr so it cannot block, keeping the tail for startup errors.
+/// Drains the child's stderr so it cannot block, and keeps the tail for startup errors.
+/// The child's logs still reach the test output, as they did with an inherited stderr.
 fn spawn_stderr_reader(mut stderr: ChildStderr, transcript: StderrTranscript) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut buffer = vec![0_u8; 8 * 1024];
         loop {
             match stderr.read(&mut buffer).await {
                 Ok(0) | Err(_) => break,
-                Ok(read) => transcript.record(&buffer[..read]),
+                Ok(read) => {
+                    transcript.record(&buffer[..read]);
+                    let _ = io::stderr().write_all(&buffer[..read]);
+                }
             }
         }
     })
