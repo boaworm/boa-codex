@@ -277,6 +277,10 @@ shell_snapshot_v2 = false
             "model_providers.test={{name=\"test\",base_url={:?},wire_api=\"responses\",requires_openai_auth=false,supports_websockets=false}}",
             format!("{}/v1", server.uri())
         ))
+        // boa-codex: the harness lists `local-test`; this run wants its own provider id,
+        // and only an id named in `local_endpoints` may be probed. A later `-c` wins.
+        .arg("-c")
+        .arg("local_endpoints=[\"test\"]")
         .arg("run the patch script")
         .assert()
         .success();
@@ -461,6 +465,10 @@ async fn shutdown_flushes_completed_turn_and_file_diff() -> anyhow::Result<()> {
         .arg("analytics.enabled=true")
         .arg("-c")
         .arg(format!("chatgpt_base_url={}", server.uri()))
+        // boa-codex: this run names its own provider id, so it lists that id for the startup
+        // probe instead of the harness's `local-test` (a later `-c` wins).
+        .arg("-c")
+        .arg("local_endpoints=[\"test\"]")
         .arg("write the file")
         .assert()
         .success();

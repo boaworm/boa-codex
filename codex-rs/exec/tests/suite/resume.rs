@@ -600,6 +600,10 @@ async fn exec_resume_accepts_global_flags_after_subcommand() -> anyhow::Result<(
         .arg("--last")
         .arg("--config")
         .arg(base_config)
+        // boa-codex: the probe only dials an id listed in `local_endpoints`, and this
+        // command builds its own flags instead of taking `cmd_with_server`'s.
+        .arg("--config")
+        .arg(core_test_support::test_codex_exec::LOCAL_ENDPOINTS_OVERRIDE)
         .arg("--json")
         .arg("--model")
         .arg("gpt-5.2-codex")
