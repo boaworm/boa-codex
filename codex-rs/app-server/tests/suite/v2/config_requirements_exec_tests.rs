@@ -190,29 +190,46 @@ decision = "prompt"
 }
 
 /// R3-003 DIAGNOSTIC (to be reverted): does a rule written in `requirements.toml` reach the exec
-/// policy at all? The scenario above waits for a prompt that never arrives, which is what a missing
-/// rule looks like as well as a `prompt` rule that no path consults. So ask the same command a
-/// `forbidden` rule instead: when rules do arrive, the command cannot run.
+/// policy at all, and does each of its decisions do what its name says? The scenario above waits for
+/// a prompt that never arrives, which is what a missing rule looks like as well as a `prompt` rule
+/// that no path consults. So ask the same command one rule per decision the layer accepts: a
+/// `forbidden` rule that stops the command proves the rules arrive, and then only the decisions that
+/// prompt are missing.
+///
+/// One run, three servers, one report. The report comes out as a panic because a passing test's
+/// output is not printed at all.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn diag_managed_requirement_rule_reaches_exec_policy() -> Result<()> {
-    use codex_app_server_protocol::JSONRPCMessage;
-
+async fn diag_managed_requirement_rule_decisions_reach_exec_policy() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
-    let read_timeout = Duration::from_secs(/*secs*/ 60);
+    let mut report = Vec::new();
+    for decision in ["forbidden", "prompt-user", "prompt"] {
+        report.push(managed_rule_outcome(decision).await?);
+    }
+    panic!("R3-003-DIAG RULES {}", report.join(" ;; "));
+}
+
+/// Run `echo managed-exec-ok` once with a managed rule that carries `decision`, and say what the
+/// app server did with it.
+async fn managed_rule_outcome(decision: &str) -> Result<String> {
+    use codex_app_server_protocol::JSONRPCMessage;
+
+    let read_timeout = Duration::from_secs(/*secs*/ 30);
     let server = responses::start_mock_server().await;
     let home = TempDir::new()?;
     std::fs::write(
         home.path().join("requirements.toml"),
-        r#"
+        format!(
+            r#"
 [features]
 unified_exec = false
 shell_tool = true
 
 [[rules.prefix_rules]]
-pattern = [{ token = "echo" }]
-decision = "forbidden"
-"#,
+pattern = [{{ token = "echo" }}]
+decision = "{decision}"
+"#
+        ),
     )?;
     MockResponsesConfig::new(&server.uri())
         .with_approval_policy("on-request")
@@ -247,12 +264,7 @@ decision = "forbidden"
         .with_codex_home(home.path())
         .build_initialized_with_timeout(read_timeout)
         .await?;
-    let environment_id = app.auto_env_params()?.environment_id;
     let thread = app.start_thread(ThreadStartParams::default()).await?.thread;
-    eprintln!(
-        "R3-003-DIAG FORBID thread={} environment={environment_id}",
-        thread.id
-    );
     let request_id = app
         .send_turn_start_request(TurnStartParams {
             thread_id: thread.id.clone(),
@@ -265,27 +277,46 @@ decision = "forbidden"
         .await?;
     let _: TurnStartResponse = timeout(read_timeout, app.read_response(request_id)).await??;
 
-    for _ in 0..40 {
-        let message = match timeout(read_timeout, app.read_next_message()).await {
-            Ok(result) => result?,
-            Err(_) => {
-                eprintln!("R3-003-DIAG FORBID no more messages");
-                break;
-            }
-        };
-        let flat = serde_json::to_string(&message).unwrap_or_else(|_| format!("{message:?}"));
-        if let JSONRPCMessage::Notification(notification) = &message
-            && notification.method == "turn/completed"
+    let mut approval = "never asked";
+    let mut command_item = "no command item".to_string();
+    let mut ending = "no turn/completed".to_string();
+    for _ in 0..80 {
+        let message = match timeout(Duration::from_secs(/*secs*/ 10), app.read_next_message()).await
         {
-            eprintln!("R3-003-DIAG FORBID {}", one_line(&flat, 600));
-            break;
+            Ok(message) => message?,
+            Err(_) => break,
+        };
+        match &message {
+            JSONRPCMessage::Request(request)
+                if request.method == "item/commandExecution/requestApproval" =>
+            {
+                approval = "asked";
+                app.send_response(request.id.clone(), json!({ "decision": "accept" }))
+                    .await?;
+            }
+            JSONRPCMessage::Notification(notification) => {
+                let flat = serde_json::to_string(notification).unwrap_or_default();
+                if notification.method == "item/completed"
+                    && notification
+                        .params
+                        .as_ref()
+                        .is_some_and(|params| params["item"]["id"].as_str() == Some(call_id))
+                {
+                    command_item = format!("item/completed {}", one_line(&flat, 300));
+                }
+                if notification.method == "turn/completed" {
+                    ending = format!("turn/completed {}", one_line(&flat, 300));
+                    break;
+                }
+            }
+            _ => {}
         }
-        eprintln!("R3-003-DIAG FORBID {}", one_line(&flat, 400));
     }
-    eprintln!(
-        "R3-003-DIAG FORBID command_requests={} continuation_requests={}",
+    Ok(format!(
+        "decision={decision} approval={approval} command=[{}] requests={}/{} ending=[{}]",
+        command_item,
         command_response.requests().len(),
-        continuation.requests().len()
-    );
-    Ok(())
+        continuation.requests().len(),
+        ending
+    ))
 }
