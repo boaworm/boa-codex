@@ -54,14 +54,17 @@ async fn exercise_stdio_server(
         root.path().to_path_buf()
     };
     #[cfg(unix)]
+    let wrapper = root.path().join("server");
+    #[cfg(unix)]
     let server = if use_executor {
         server
     } else {
-        let wrapper = root.path().join("server");
         let script = "#!/bin/sh\nprintf '%s' \"$0\" > argv0\nexec \"$MCP_SERVER\" \"$@\"\n";
         codex_utils_cargo_bin::write_executable(&wrapper, script)?;
         env.insert(OsString::from("MCP_SERVER"), server.into_os_string());
-        std::path::PathBuf::from("./server")
+        // A stdio server command must be an absolute path or a bare program found on PATH; a
+        // path relative to the launch directory is refused on purpose.
+        wrapper.clone()
     };
     let client = RmcpClient::new_stdio_client_with_protocol_mode(
         server.into(),
@@ -204,7 +207,8 @@ async fn exercise_stdio_server(
     if !use_executor {
         assert_eq!(
             std::fs::read_to_string(root.path().join("argv0"))?,
-            "./server"
+            wrapper.to_string_lossy(),
+            "the launcher must pass the absolute fixture path to the server unchanged"
         );
     }
     client.shutdown().await;

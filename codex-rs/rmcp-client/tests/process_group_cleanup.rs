@@ -92,7 +92,9 @@ async fn drop_kills_wrapper_process_group() -> Result<()> {
     )?;
 
     let client = RmcpClient::new_stdio_client(
-        OsString::from("./wrapper"),
+        // A stdio server command must be an absolute path or a bare program found on PATH; a
+        // path relative to the launch directory is refused on purpose.
+        wrapper.into_os_string(),
         vec![],
         Some(HashMap::from([(
             OsString::from("CHILD_PID_FILE"),
