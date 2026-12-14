@@ -71,6 +71,7 @@ use codex_app_server_protocol::WarningNotification;
 use codex_core::test_support::all_model_presets;
 use codex_exec_server::LOCAL_ENVIRONMENT_ID;
 use codex_features::Feature;
+use codex_models_manager::model_info::local_model_info;
 use codex_models_manager::model_info::model_info_from_slug;
 use codex_protocol::config_types::CollaborationMode;
 use codex_protocol::config_types::ModeKind;
@@ -80,7 +81,9 @@ use codex_protocol::config_types::ReasoningSummary;
 use codex_protocol::config_types::Settings;
 use codex_protocol::models::BUILT_IN_PERMISSION_PROFILE_DANGER_FULL_ACCESS;
 use codex_protocol::models::ImageDetail;
+use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ReasoningEffort;
+use codex_protocol::openai_models::ReasoningEffortPreset;
 use codex_protocol::protocol::MULTI_AGENT_MODE_OPEN_TAG;
 use codex_protocol::user_input::MAX_USER_INPUT_TEXT_CHARS;
 use codex_utils_absolute_path::test_support::PathExt;
@@ -100,7 +103,6 @@ use test_case::test_case;
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 
-
 const DEFAULT_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const TEST_ORIGINATOR: &str = "codex_vscode";
 const MULTI_AGENT_V2_NAMESPACE: &str = "collaboration";
@@ -116,6 +118,53 @@ fn body_contains(req: &wiremock::Request, text: &str) -> bool {
     String::from_utf8(req.body.clone())
         .ok()
         .is_some_and(|body| body.contains(text))
+}
+
+/// boa-codex: a `[model_providers]` entry whose `base_url` is the user's own server has no model
+/// catalog (`model-provider-info/src/lib.rs`, `is_local_endpoint`): the server builds a one-entry
+/// catalog for the model the thread selected and never reads `models_cache.json`
+/// (`core/src/config/local_endpoint_catalog.rs`). `spawn_agent` looks its `model` argument up in
+/// that catalog and refuses a name that is not listed
+/// (`core/src/agent/child_config.rs`, `find_spawn_agent_model_name`), and
+/// `validate_spawn_agent_reasoning_effort` refuses an effort the entry does not offer. A scenario
+/// that spawns a second model, or that names an effort, has to say what the endpoint serves: the
+/// local fallback metadata plus the efforts the scenario uses. `write_models_cache_with_models`
+/// also declares `model_catalog_url` (`app-server/tests/common/models_cache.rs`), which is what
+/// makes the server read the cache instead of building the one-entry catalog.
+fn served_model_info(slug: &str, efforts: &[ReasoningEffort]) -> ModelInfo {
+    let mut model = local_model_info(slug, /*context_window*/ None);
+    model.supported_reasoning_levels = efforts
+        .iter()
+        .map(|effort| ReasoningEffortPreset {
+            effort: effort.clone(),
+            description: effort.as_str().to_string(),
+        })
+        .collect();
+    model
+}
+
+/// The two models a spawn scenario runs on: `selected_model` is what the thread asked for and
+/// `spawned_model` the one `spawn_agent` names, both served by the same endpoint.
+async fn write_served_models_cache(
+    codex_home: &Path,
+    selected_model: &str,
+    spawned_model: &str,
+) -> Result<()> {
+    const SERVED_EFFORTS: [ReasoningEffort; 4] = [
+        ReasoningEffort::Low,
+        ReasoningEffort::Medium,
+        ReasoningEffort::High,
+        ReasoningEffort::XHigh,
+    ];
+    write_models_cache_with_models(
+        codex_home,
+        vec![
+            served_model_info(selected_model, &SERVED_EFFORTS),
+            served_model_info(spawned_model, &SERVED_EFFORTS),
+        ],
+    )
+    .await?;
+    Ok(())
 }
 
 async fn run_local_image_turn(detail: Option<ImageDetail>) -> Result<Vec<Value>> {
@@ -3731,6 +3780,9 @@ async fn turn_start_emits_spawn_agent_item_with_model_metadata_v2() -> Result<()
             server.uri()
         ))
         .write(codex_home.path())?;
+    // boa-codex: the parent thread runs on gpt-5.4 and spawns the child on REQUESTED_MODEL, so
+    // the endpoint has to serve both names.
+    write_served_models_cache(codex_home.path(), "gpt-5.4", REQUESTED_MODEL).await?;
 
     let mut mcp = TestAppServer::builder()
         .with_codex_home(codex_home.path())
@@ -4410,6 +4462,10 @@ async fn turn_start_emits_spawn_agent_item_with_effective_role_model_metadata_v2
     MockResponsesConfig::new(&server.uri())
         .enable_feature(Feature::Collab)
         .write(codex_home.path())?;
+    // boa-codex: the thread and the custom role both run on ROLE_MODEL and `spawn_agent` names
+    // REQUESTED_MODEL, so the endpoint has to serve both. Written before the role table is
+    // appended to `config.toml`, because writing the cache edits that file.
+    write_served_models_cache(codex_home.path(), ROLE_MODEL, REQUESTED_MODEL).await?;
     std::fs::write(
         codex_home.path().join("custom-role.toml"),
         format!("model = \"{ROLE_MODEL}\"\nmodel_reasoning_effort = \"{ROLE_REASONING_EFFORT}\"\n",),
