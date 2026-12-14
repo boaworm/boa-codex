@@ -2656,6 +2656,17 @@ async fn external_agent_config_import_compacts_huge_session_before_first_follow_
 fn write_analytics_config(codex_home: &std::path::Path, base_url: &str) -> std::io::Result<()> {
     std::fs::write(
         codex_home.join("config.toml"),
-        format!("chatgpt_base_url = \"{base_url}\"\n"),
+        format!(
+            // boa-codex: `externalAgentConfig/detect` loads its own `Config` from this
+            // CODEX_HOME (`external-agent-migration/src/detect/mod.rs`), without the `-c`
+            // overrides `TestAppServer` passes, and a config with no model provider does not
+            // load at all, so the local endpoint has to be in the file itself.
+            r#"chatgpt_base_url = "{base_url}"
+local_endpoints = ["local-test"]
+[model_providers.local-test]
+name = "Local test endpoint"
+base_url = "http://127.0.0.1:9/v1"
+"#
+        ),
     )
 }
