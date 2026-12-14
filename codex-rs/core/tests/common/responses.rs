@@ -328,6 +328,37 @@ fn is_zstd_encoding(value: &str) -> bool {
         .any(|entry| entry.trim().eq_ignore_ascii_case("zstd"))
 }
 
+/// Wrap a request that a server outside wiremock recorded, so the assertions written for a mock
+/// server can read it too.
+///
+/// A session has one endpoint, and a provider request is never replayed to a redirect, so a test
+/// that needs a gated stream has to use [`crate::streaming_sse::StreamingSseServer`] as that
+/// endpoint and can no longer record the request with a mock. The streaming server keeps the route,
+/// the headers and the body, which is everything a [`ResponsesRequest`] reads.
+pub fn responses_request(
+    path: &str,
+    headers: &[(String, String)],
+    body: Vec<u8>,
+) -> ResponsesRequest {
+    let mut request = wiremock::Request {
+        url: wiremock::http::Url::parse(&format!("http://127.0.0.1{path}"))
+            .expect("recorded request route is a path"),
+        method: wiremock::http::Method::POST,
+        headers: wiremock::http::HeaderMap::new(),
+        body,
+    };
+    for (name, value) in headers {
+        let (Ok(name), Ok(value)) = (
+            wiremock::http::HeaderName::from_bytes(name.as_bytes()),
+            wiremock::http::HeaderValue::from_bytes(value.as_bytes()),
+        ) else {
+            continue;
+        };
+        request.headers.insert(name, value);
+    }
+    ResponsesRequest(request)
+}
+
 fn decode_body_bytes(body: &[u8], content_encoding: Option<&str>) -> Vec<u8> {
     if content_encoding.is_some_and(is_zstd_encoding) {
         zstd::stream::decode_all(std::io::Cursor::new(body))
