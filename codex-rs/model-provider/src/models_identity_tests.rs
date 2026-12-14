@@ -21,7 +21,10 @@ fn chatgpt_auth(email: &str, user: &str, account: &str, plan: &str, signature: &
 
 #[test]
 fn cache_identity_tracks_account_email_user_plan_and_auth_mode_but_not_token_refresh() {
-    let mut provider = ModelProviderInfo::create_openai_provider(/*base_url*/ None);
+    // boa-codex: a provider names its own endpoint, so the cached identity starts from an
+    // explicit `base_url`; there is no default server to fall back on.
+    let mut provider =
+        ModelProviderInfo::create_openai_provider(Some("https://api.openai.com/v1".into()));
     // The endpoint residency test temporarily sets the process default to US.
     provider.http_headers = Some(std::collections::HashMap::from([(
         codex_login::default_client::RESIDENCY_HEADER_NAME.to_string(),
@@ -63,15 +66,16 @@ fn cache_identity_tracks_provider_routing_and_effective_api_credentials() {
     )]));
     assert_ne!(identity(&other_provider, Some(&auth)).unwrap(), key);
 
-    let mut provider = ModelProviderInfo::create_openai_provider(/*base_url*/ None);
+    // boa-codex: nothing resolves a FedRAMP key to the FedRAMP host, so the key is taken from
+    // the FedRAMP host the provider block actually names.
+    let mut provider =
+        ModelProviderInfo::create_openai_provider(Some("https://gov.api.openai.com/v1".into()));
     // Keep identities stable while the endpoint residency test runs in parallel.
     provider.http_headers = Some(std::collections::HashMap::from([(
         codex_login::default_client::RESIDENCY_HEADER_NAME.to_string(),
         "us".into(),
     )]));
     let key = identity(&provider, Some(&auth)).unwrap();
-    provider.base_url = Some("https://gov.api.openai.com/v1".into());
-    assert_eq!(identity(&provider, Some(&auth)).unwrap(), key);
     provider.base_url = Some("https://api.openai.com/v1".into());
     assert_ne!(identity(&provider, Some(&auth)).unwrap(), key);
 }

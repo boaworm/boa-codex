@@ -4,10 +4,43 @@ use crate::provider_uses_first_party_auth_path;
 use base64::Engine;
 use codex_login::AuthManager;
 use codex_login::CodexAuth;
+use codex_login::ExternalAuth;
+use codex_login::ExternalAuthFuture;
 use codex_model_provider_info::ModelProviderInfo;
 use pretty_assertions::assert_eq;
 use serde_json::json;
+use std::sync::Arc;
+use std::sync::RwLock;
 use tempfile::TempDir;
+
+/// The session's credential, switched out from under a running request.
+///
+/// boa-codex (cleanup 16) never loads a stored account credential, so this is how a test moves
+/// a session to another workspace: the credential source is asked again, it is not re-read from
+/// disk.
+#[derive(Default)]
+struct SwitchableSource {
+    current: RwLock<Option<CodexAuth>>,
+}
+
+impl ExternalAuth for SwitchableSource {
+    fn resolve(&self) -> ExternalAuthFuture<'_, CodexAuth> {
+        Box::pin(async {
+            self.current
+                .read()
+                .expect("credential source lock")
+                .clone()
+                .ok_or_else(|| std::io::Error::other("no credential in the source"))
+        })
+    }
+
+    fn refresh(
+        &self,
+        _context: codex_login::ExternalAuthRefreshContext,
+    ) -> ExternalAuthFuture<'_, CodexAuth> {
+        self.resolve()
+    }
+}
 
 #[tokio::test]
 async fn explicit_provider_token_survives_a_workspace_switch_during_setup() {
@@ -21,8 +54,18 @@ async fn explicit_provider_token_survives_a_workspace_switch_during_setup() {
         /*chatgpt_plan_type*/ None,
     )
     .unwrap();
-    let manager = AuthManager::from_auth_for_testing_with_home(initial, home.path().to_path_buf());
-    let mut info = ModelProviderInfo::create_openai_provider(/*base_url*/ None);
+    let manager =
+        AuthManager::from_auth_for_testing_with_home(initial.clone(), home.path().to_path_buf());
+    let source = Arc::new(SwitchableSource {
+        current: RwLock::new(Some(initial)),
+    });
+    manager
+        .set_external_auth(Arc::clone(&source) as Arc<dyn ExternalAuth>)
+        .await
+        .expect("install the credential source");
+    // boa-codex: the provider block names the endpoint its token travels to.
+    let mut info =
+        ModelProviderInfo::create_openai_provider(Some("https://api.openai.com/v1".into()));
     info.experimental_bearer_token = Some("provider-token".into());
     let provider = create_model_provider(info, Some(manager.clone()));
 
@@ -34,12 +77,12 @@ async fn explicit_provider_token_survives_a_workspace_switch_during_setup() {
             attempts += 1;
             async {
                 let (_, resolved) = provider.request_provider_and_auth(/*scope*/ None).await?;
-                codex_login::auth::login_with_chatgpt_auth_tokens(
-                    home.path(),
-                    &token,
-                    "workspace-b",
-                    /*chatgpt_plan_type*/ None,
-                )?;
+                *source.current.write().expect("credential source lock") =
+                    Some(CodexAuth::from_external_chatgpt_tokens(
+                        &token,
+                        "workspace-b",
+                        /*chatgpt_plan_type*/ None,
+                    )?);
                 manager.reload().await;
                 Ok(resolved)
             }

@@ -65,54 +65,58 @@ impl ModelsTransportBuilder for CaptureModelsUrl {
 async fn api_key_discovery_respects_provider_routing() {
     let client_version = codex_models_manager::client_version_to_whole();
     for (api_key, name, base_url, models_url, inference_url) in [
+        // boa-codex: no vendor host is a default, so a provider without a `base_url` reaches
+        // nothing, whatever shape its API key has, and no FedRAMP key picks the FedRAMP host.
+        ("test-api-key", "OpenAI", None, None, None),
         (
-            "test-api-key",
+            "sk-proj-fedramp-synthetic-test-key",
             "OpenAI",
             None,
-            Some("https://chatgpt.com/backend-api/codex/models"),
-            "https://api.openai.com/v1",
+            None,
+            None,
+        ),
+        (
+            "sk-svcacct-fedramp-synthetic-test-key",
+            "OpenAI",
+            None,
+            None,
+            None,
+        ),
+        (
+            "sk-svcacct-fedramp-synthetic-test-key",
+            "Azure",
+            None,
+            None,
+            None,
         ),
         (
             "test-api-key",
             "OpenAI",
             Some("https://example.com/codex"),
             None,
-            "https://example.com/codex",
+            Some("https://example.com/codex"),
         ),
         (
             "test-api-key",
             "Azure",
             Some("https://example.openai.azure.com/openai/v1"),
             None,
-            "https://example.openai.azure.com/openai/v1",
-        ),
-        (
-            "sk-proj-fedramp-synthetic-test-key",
-            "OpenAI",
-            None,
-            Some("https://gov.chatgpt.com/backend-api/codex/models"),
-            "https://gov.api.openai.com/v1",
-        ),
-        (
-            "sk-svcacct-fedramp-synthetic-test-key",
-            "OpenAI",
-            None,
-            Some("https://gov.chatgpt.com/backend-api/codex/models"),
-            "https://gov.api.openai.com/v1",
+            Some("https://example.openai.azure.com/openai/v1"),
         ),
         (
             "sk-proj-fedramp-synthetic-test-key",
             "OpenAI",
             Some("https://example.com/codex"),
             None,
-            "https://example.com/codex",
+            Some("https://example.com/codex"),
         ),
+        // A catalog is fetched only where the block points it, and that URL carries the key.
         (
-            "sk-svcacct-fedramp-synthetic-test-key",
-            "Azure",
-            None,
-            None,
-            "https://api.openai.com/v1",
+            "sk-proj-fedramp-synthetic-test-key",
+            "OpenAI",
+            Some("https://gov.api.openai.com/v1"),
+            Some("https://gov.api.openai.com/v1/catalog"),
+            Some("https://gov.api.openai.com/v1"),
         ),
     ] {
         let capture = Arc::new(CaptureModelsUrl(Mutex::new(/*t*/ None)));
@@ -120,6 +124,7 @@ async fn api_key_discovery_respects_provider_routing() {
         let endpoint = Arc::new(OpenAiModelsEndpoint {
             provider_info: ModelProviderInfo {
                 name: name.to_string(),
+                model_catalog_url: models_url.map(|url| url.to_string().into()),
                 ..ModelProviderInfo::create_openai_provider(base_url.map(str::to_string))
             },
             auth_manager: Some(auth.clone()),
@@ -139,55 +144,63 @@ async fn api_key_discovery_respects_provider_routing() {
                 HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
             )
             .await;
-        assert_eq!(
-            *capture.0.lock().unwrap(),
-            models_url.map(|url| format!("{url}?client_version={client_version}"))
-        );
-        assert_eq!(
-            provider.api_provider().await.unwrap().base_url,
-            inference_url
-        );
+        match models_url {
+            Some(models_url) => assert_eq!(
+                *capture.0.lock().unwrap(),
+                Some(format!("{models_url}?client_version={client_version}")),
+                "the explicit catalog is the URL that is fetched"
+            ),
+            None => assert_eq!(
+                *capture.0.lock().unwrap(),
+                None,
+                "`{name}` with `base_url` {base_url:?} fetches no catalog"
+            ),
+        }
+        match inference_url {
+            Some(inference_url) => {
+                assert_eq!(
+                    provider.api_provider().await.unwrap().base_url,
+                    inference_url
+                );
+            }
+            None => {
+                let error = provider
+                    .api_provider()
+                    .await
+                    .expect_err("a provider without a base_url has no default server");
+                assert!(
+                    error.to_string().contains("has no `base_url`"),
+                    "unexpected error: {error}"
+                );
+            }
+        }
     }
 }
 
 #[tokio::test]
-async fn provider_api_key_without_endpoint_overrides_uses_codex_backend() {
-    for (api_key, auth, models_base_url, inference_url) in [
-        (
-            "provider-key",
-            None,
-            CHATGPT_CODEX_BASE_URL,
-            "https://api.openai.com/v1",
-        ),
+// boa-codex: a provider API key never names a host. Without `base_url` the provider has no
+// server and there is no hosted `/backend-api/codex` catalog to discover, so no login
+// credential — ChatGPT session, FedRAMP project key or legacy key — can bring one back.
+// (Upstream named this ..._uses_codex_backend; the hosted backend it asserted is gone.)
+async fn provider_api_key_without_endpoint_overrides_reaches_no_backend() {
+    for (api_key, auth) in [
+        ("provider-key", None),
         (
             "provider-key",
             Some(CodexAuth::create_dummy_chatgpt_auth_for_testing()),
-            CHATGPT_CODEX_BASE_URL,
-            CHATGPT_CODEX_BASE_URL,
         ),
         (
             "provider-key",
             Some(CodexAuth::from_api_key("sk-proj-fedramp-ambient-key")),
-            CHATGPT_CODEX_BASE_URL,
-            "https://api.openai.com/v1",
         ),
-        (
-            "sk-proj-fedramp-provider-key",
-            None,
-            "https://gov.chatgpt.com/backend-api/codex",
-            "https://gov.api.openai.com/v1",
-        ),
+        ("sk-proj-fedramp-provider-key", None),
         (
             "sk-svcacct-fedramp-provider-key",
             Some(CodexAuth::from_api_key("legacy-ambient-key")),
-            "https://gov.chatgpt.com/backend-api/codex",
-            "https://gov.api.openai.com/v1",
         ),
         (
             "sk-proj-fedramp-provider-key",
             Some(CodexAuth::create_dummy_chatgpt_auth_for_testing()),
-            "https://gov.chatgpt.com/backend-api/codex",
-            "https://gov.api.openai.com/v1",
         ),
     ] {
         let capture = Arc::new(CaptureModelsUrl(Mutex::new(/*t*/ None)));
@@ -216,14 +229,16 @@ async fn provider_api_key_without_endpoint_overrides_uses_codex_backend() {
             .await;
         assert_eq!(
             *capture.0.lock().unwrap(),
-            Some(format!(
-                "{models_base_url}/models?client_version={}",
-                codex_models_manager::client_version_to_whole(),
-            ))
+            None,
+            "a provider without `model_catalog_url` fetches no catalog"
         );
-        assert_eq!(
-            provider.api_provider().await.unwrap().base_url,
-            inference_url
+        let error = provider
+            .api_provider()
+            .await
+            .expect_err("a provider without a base_url has no default server");
+        assert!(
+            error.to_string().contains("has no `base_url`"),
+            "unexpected error: {error}"
         );
     }
 }
@@ -241,7 +256,8 @@ fn provider_info_with_command_auth() -> ModelProviderInfo {
                 .expect("current dir should be absolute"),
         }),
         requires_openai_auth: false,
-        ..ModelProviderInfo::create_openai_provider(/*base_url*/ None)
+        // boa-codex: the provider block names the host its token travels to.
+        ..ModelProviderInfo::create_openai_provider(Some("https://api.openai.com/v1".into()))
     }
 }
 
@@ -589,6 +605,7 @@ async fn explicit_catalog_requires_unique_nonempty_slugs() {
             .await;
         let endpoint = OpenAiModelsEndpoint::new(
             ModelProviderInfo {
+                base_url: Some(server.uri()),
                 model_catalog_url: Some(format!("{}/codex/models", server.uri()).into()),
                 ..ModelProviderInfo::default()
             },
