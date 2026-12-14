@@ -308,7 +308,10 @@ async fn guardian_tracks_shared_instruction_updates_in_running_descendants() -> 
     );
     let reviewers = [1, 4, 7].map(|index| {
         let request = &requests[index];
-        assert!(request.is_guardian_review(), "request {index} is a Guardian review");
+        assert!(
+            request.is_guardian_review(),
+            "request {index} is a Guardian review"
+        );
         request
             .thread_id_header()
             .expect("reviewer thread id")
