@@ -675,7 +675,12 @@ stream_max_retries = 0
         None
     );
 
-    insta::assert_snapshot!(app.chat_widget.composer_text_with_pending(), @"");
+    // This helper backs two tests, and insta keys an inline snapshot by the function it is
+    // written in, so the second test to run trips its "assertions in loops" guard. The draft is
+    // empty for both, which is what the assertion says.
+    insta::allow_duplicates! {
+        insta::assert_snapshot!(app.chat_widget.composer_text_with_pending(), @"");
+    }
     assert!(
         std::iter::from_fn(|| app_event_rx.try_recv().ok())
             .all(|event| !matches!(event, AppEvent::CodexOp(AppCommand::UserTurn { .. })))

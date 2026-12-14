@@ -1936,7 +1936,12 @@ async fn overview_selection_applies_user_permissions_only_to_unloaded_threads() 
     trust_fixture_folders(&mut app);
     std::fs::write(
         app.config.codex_home.join("config.toml"),
-        "[tui]\nresume_cwd = \"session\"\n",
+        // While the cwd confinement is active nothing may pick the automatic reviewer, so
+        // boa-codex caps `allowed_approvals_reviewers` to `user` and drops the requirement
+        // (`ConfigLayerStack::cap_approvals_reviewer_to_user`, core/src/config/mod.rs). This
+        // test is about a managed requirement that refuses a cold resume, so it lifts the
+        // confinement the way the product's own warning tells a user to.
+        "features.allow_outside_writes = true\n[tui]\nresume_cwd = \"session\"\n",
     )?;
     let mut server_config = app.config.clone();
     server_config
@@ -2009,7 +2014,8 @@ async fn overview_selection_applies_user_permissions_only_to_unloaded_threads() 
             // A session-only /permissions choice must survive subsequent cold resumes.
             std::fs::write(
                 app.config.codex_home.join("config.toml"),
-                "approvals_reviewer = \"auto_review\"\n[tui]\nresume_cwd = \"session\"\n",
+                // The confinement stays lifted for the resumes that follow this rewrite.
+                "approvals_reviewer = \"auto_review\"\nfeatures.allow_outside_writes = true\n[tui]\nresume_cwd = \"session\"\n",
             )?;
             app.harness_overrides.sandbox_mode =
                 Some(codex_protocol::config_types::SandboxMode::WorkspaceWrite);
@@ -2922,8 +2928,16 @@ async fn command_center_attach_conflict_opens_read_only_and_retries() -> Result<
     trust_fixture_folders(&mut app);
     std::fs::write(
         app.config.codex_home.join("config.toml"),
-        "[tui]\nresume_cwd = \"current\"\n",
+        // The overrides this test carries into the resume name the automatic reviewer, and
+        // boa-codex refuses that while the cwd confinement is active ("approvals_reviewer =
+        // \"auto_review\" is ignored: while the cwd confinement is active ...",
+        // core/src/config/mod.rs). Lift the confinement the way that warning tells a user to.
+        "features.allow_outside_writes = true\n[tui]\nresume_cwd = \"current\"\n",
     )?;
+    // `tui.resume_cwd` is a client preference read when the App starts, and this App was
+    // built before the file existed. Set it here, or the resume below stops at the "which
+    // folder" question, which a test TUI has no input reader to answer.
+    app.local_settings.tui.resume_cwd = Some(codex_config::types::ResumeCwdMode::Current);
     for cwd in [test_path_buf("/"), app.config.cwd.to_path_buf()] {
         crate::legacy_core::config::set_project_trust_level(
             app.config.codex_home.as_path(),

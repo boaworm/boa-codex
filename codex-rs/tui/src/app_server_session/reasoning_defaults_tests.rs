@@ -180,13 +180,20 @@ stream_max_retries = 0
             );
             if mode == ThreadParamsMode::Remote {
                 assert_eq!(body["text"]["verbosity"], json!("high"));
-                let web_search = body["tools"]
-                    .as_array()
-                    .expect("tools")
-                    .iter()
-                    .find(|tool| tool["type"] == "web_search")
-                    .expect("server's web search tool");
-                assert_eq!(web_search["external_web_access"], json!(true));
+                // boa-codex: an endpoint that comes from `config.toml` reports hosted tools as
+                // unavailable, so `web_search = 'live'` never puts a hosted web search tool in
+                // the request (`core/src/tools/spec_plan_tests.rs`,
+                // `local_endpoints_are_not_offered_hosted_tools`). What this row still checks is
+                // that the server-side `web_search` and verbosity settings reach the request.
+                assert!(
+                    !body["tools"]
+                        .as_array()
+                        .expect("tools")
+                        .iter()
+                        .any(|tool| tool["type"] == "web_search"),
+                    "a local endpoint must not be offered hosted web search: {}",
+                    body["tools"]
+                );
             }
             // Which thread the request belongs to, which turn it is, and what triggered that turn
             // all lived in the blob copied into every request. None of it is on the request now.
