@@ -5149,42 +5149,37 @@ impl Session {
                 .resolved_context_window()
                 .is_some()
         {
-            // Keep the legacy bridge hint when native Notes is disabled. A failed
-            // native request must not fall back to the bridge.
-            if !turn_context
-                .config
-                .token_budget
-                .as_ref()
-                .is_some_and(|config| config.use_history_notes_extension)
-                && let Some((text, source_tool_namespace)) = self
-                    .services
-                    .mcp_runtime
-                    .latest_call_tool(
-                        "notes",
-                        "thread_hint",
-                        /*environment_id*/ None,
-                        /*arguments*/ None,
-                        Some(serde_json::json!({
-                            "threadId": self.thread_id().to_string(),
-                        })),
-                        /*requested_timeout*/ None,
-                        McpToolStartup::Wait,
-                    )
-                    .await
-                    .ok()
-                    .and_then(|call| {
-                        let text = call
-                            .result
-                            .content
-                            .iter()
-                            .filter_map(|content| {
-                                content.get("text").and_then(serde_json::Value::as_str)
-                            })
-                            .filter(|text| !text.is_empty())
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        (!text.is_empty()).then_some((text, call.source_tool_namespace))
-                    })
+            // The `notes` MCP server is the only source of this hint now that the history and
+            // notes extension is gone. A failed or missing call contributes no hint.
+            if let Some((text, source_tool_namespace)) = self
+                .services
+                .mcp_runtime
+                .latest_call_tool(
+                    "notes",
+                    "thread_hint",
+                    /*environment_id*/ None,
+                    /*arguments*/ None,
+                    Some(serde_json::json!({
+                        "threadId": self.thread_id().to_string(),
+                    })),
+                    /*requested_timeout*/ None,
+                    McpToolStartup::Wait,
+                )
+                .await
+                .ok()
+                .and_then(|call| {
+                    let text = call
+                        .result
+                        .content
+                        .iter()
+                        .filter_map(|content| {
+                            content.get("text").and_then(serde_json::Value::as_str)
+                        })
+                        .filter(|text| !text.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    (!text.is_empty()).then_some((text, call.source_tool_namespace))
+                })
             {
                 context_window_hints.push(codex_context_fragments::AnnotatedContent::text(
                     text,

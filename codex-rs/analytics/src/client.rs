@@ -165,8 +165,6 @@ impl AnalyticsEventsClient {
 
     pub fn track_goal_event(&self, event: CodexGoalEvent) {}
 
-    pub fn track_thread_hint_status(&self, event: crate::thread_hint::ThreadHintStatusEvent) {}
-
     pub fn track_image_preparation(&self, fact: ImagePreparationFact) {}
 
     pub fn track_turn_resolved_config(&self, fact: TurnResolvedConfigFact) {}

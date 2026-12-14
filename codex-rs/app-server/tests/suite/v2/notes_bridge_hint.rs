@@ -12,7 +12,6 @@ use pretty_assertions::assert_eq;
 use serde_json::Value;
 use serde_json::json;
 use tempfile::TempDir;
-use test_case::test_case;
 use tokio::time::timeout;
 use wiremock::Mock;
 use wiremock::Request;
@@ -20,21 +19,13 @@ use wiremock::ResponseTemplate;
 use wiremock::matchers::method;
 use wiremock::matchers::path;
 
-const THREAD_HINT: &str =
-    "Recent notes (up to 5, most-recent first):\n- /root/notes/latest.md (2 lines, 14 UTF-8 bytes)";
 const BRIDGE_HINT: &str = "unstructured notes/thread_hint fixture result";
 
-// boa-codex: the native notes backend needs ChatGPT (codex-backend) credentials, which this
-// build never loads (`login/src/auth/manager.rs`, `ignore_stored_account_auth`), so only the
-// MCP bridge case remains.
-#[test_case(false, true, 200, THREAD_HINT; "bridge_hint")]
+// The model context-window hint comes from the `notes` MCP server: an app-server session asks
+// it for `thread_hint` and puts the answer in the context-window developer message. The hint
+// tool itself stays hidden from the model, and nothing asks for it as a tool call.
 #[tokio::test]
-async fn app_server_uses_configured_notes_backend_for_context_window_hints(
-    use_history_notes_extension: bool,
-    supports_experimental_context: bool,
-    hint_status: u16,
-    hint_text: &str,
-) -> Result<()> {
+async fn app_server_uses_the_notes_mcp_bridge_for_context_window_hints() -> Result<()> {
     let server = responses::start_mock_server().await;
     let backend = responses::start_mock_server().await;
     let response_mock = responses::mount_sse_once(
@@ -97,20 +88,10 @@ async fn app_server_uses_configured_notes_backend_for_context_window_hints(
         .respond_with(ResponseTemplate::new(405))
         .mount(&server)
         .await;
-    Mock::given(method("POST"))
-        .and(path("/backend-api/codex/alpha/notes/v2/thread_hint"))
-        .respond_with(
-            ResponseTemplate::new(hint_status).set_body_json(serde_json::json!({
-                "text": hint_text
-            })),
-        )
-        .mount(&server)
-        .await;
 
     let codex_home = TempDir::new()?;
     let config = load_default_config_for_test(&codex_home).await;
-    let mut model = codex_core::test_support::construct_model_info_offline("mock-model", &config);
-    model.supports_experimental_context = supports_experimental_context;
+    let model = codex_core::test_support::construct_model_info_offline("mock-model", &config);
     let catalog_path = codex_home.path().join("models.json");
     std::fs::write(
         &catalog_path,
@@ -127,7 +108,7 @@ async fn app_server_uses_configured_notes_backend_for_context_window_hints(
         .with_provider_base_url(&format!("{}/backend-api/codex", server.uri()))
         .with_provider_config("supports_websockets = false\nrequires_openai_auth = true")
         .with_extra_config(&format!(
-            "[features.context_management]\nexperimental_mode = false\n\n[features.token_budget]\nenabled = true\nuse_history_notes_extension = {use_history_notes_extension}\n\n[mcp_servers.notes]\nurl = \"{}/mcp\"\nstartup_timeout_sec = 10\n",
+            "[features.context_management]\nexperimental_mode = false\n\n[features.token_budget]\nenabled = true\n\n[mcp_servers.notes]\nurl = \"{}/mcp\"\nstartup_timeout_sec = 10\n",
             server.uri(),
         ))
         .write(codex_home.path())?;
@@ -155,24 +136,6 @@ async fn app_server_uses_configured_notes_backend_for_context_window_hints(
     .await??;
 
     let request = response_mock.single_request();
-    if use_history_notes_extension {
-        for (namespace, tool_name) in [
-            ("history", "list_windows"),
-            ("history", "list_items"),
-            ("history", "read_item"),
-            ("history", "search_contents"),
-            ("notes", "list_files_by_prefix"),
-            ("notes", "read_file"),
-            ("notes", "search_contents"),
-            ("notes", "append_to_file"),
-            ("notes", "write_file"),
-        ] {
-            assert!(
-                request.tool_by_name(namespace, tool_name).is_some(),
-                "app-server should expose {namespace}.{tool_name} to the model"
-            );
-        }
-    }
     assert!(request.tool_by_name("notes", "thread_hint").is_none());
 
     let input = request.input();
@@ -180,13 +143,8 @@ async fn app_server_uses_configured_notes_backend_for_context_window_hints(
         .message_input_texts("developer")
         .iter()
         .any(|text| text.contains(BRIDGE_HINT));
-    assert_eq!(bridge_hint_present, !use_history_notes_extension);
+    assert!(bridge_hint_present, "the bridge hint reaches the model");
     let requests = server.received_requests().await.expect("recorded requests");
-    let native_requests = requests
-        .iter()
-        .filter(|request| request.url.path() == "/backend-api/codex/alpha/notes/v2/thread_hint")
-        .count();
-    assert_eq!(native_requests, usize::from(use_history_notes_extension));
     let bridge_calls = requests
         .iter()
         .filter(|request| request.url.path() == "/mcp")
@@ -196,27 +154,16 @@ async fn app_server_uses_configured_notes_backend_for_context_window_hints(
                 .is_ok_and(|body| body["method"] == "tools/call")
         })
         .count();
-    assert_eq!(bridge_calls, usize::from(!use_history_notes_extension));
+    assert_eq!(bridge_calls, 1);
     let developer_messages: Vec<_> = request
         .message_input_text_groups("developer")
         .into_iter()
         .map(|parts| parts.concat())
         .collect();
-    let context_window = developer_messages
+    developer_messages
         .iter()
         .find(|text| text.contains("<context_window>"))
         .expect("context-window developer message");
-    let window_body = context_window
-        .split_once("<context_window>")
-        .expect("opening tag")
-        .1
-        .split_once("</context_window>")
-        .expect("closing tag")
-        .0;
-    assert_eq!(
-        window_body.contains(THREAD_HINT),
-        use_history_notes_extension && hint_status == 200 && !hint_text.is_empty(),
-    );
     assert!(!input.iter().any(|item| {
         item["type"] == "function_call"
             && item["namespace"] == "notes"

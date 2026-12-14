@@ -71,7 +71,6 @@ const AUTO_COMPACT_FALLBACK_PROMPT: &str = "Save the important state before roll
 fn model_token_budget_config() -> ModelTokenBudgetConfig {
     ModelTokenBudgetConfig {
         enabled: false,
-        use_history_notes_extension: false,
         reminder_threshold_tokens: 6_144,
         reminder_message_template: "Model reminder: {n_remaining} tokens remain.".to_string(),
         guidance_message: "Use the model-owned context-window guidance.".to_string(),
@@ -373,17 +372,11 @@ async fn experimental_context_requires_capable_model_and_codex_backend(
     Ok(())
 }
 
-#[test_case(false, true, false; "explicit_history_notes_without_experimental_capability")]
-#[test_case(false, true, true; "explicit_history_notes_with_experimental_capability")]
-#[test_case(false, false, false; "explicit_standalone_token_budget")]
-#[test_case(true, true, false; "model_default_history_notes_without_experimental_capability")]
-#[test_case(true, true, true; "model_default_history_notes_with_experimental_capability")]
-#[test_case(true, false, false; "model_default_standalone_token_budget")]
+#[test_case(false; "explicit_standalone_token_budget")]
+#[test_case(true; "model_default_standalone_token_budget")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn token_budget_history_notes_can_be_enabled_without_experimental_context(
+async fn token_budget_can_be_enabled_without_experimental_context(
     use_model_defaults: bool,
-    use_history_notes: bool,
-    supports_context: bool,
 ) -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -399,18 +392,14 @@ async fn token_budget_history_notes_can_be_enabled_without_experimental_context(
             let config = if use_model_defaults {
                 "[features.context_management]\nexperimental_mode = false\n".to_string()
             } else {
-                format!(
-                    "[features.context_management]\nexperimental_mode = false\n[features.token_budget]\nenabled = true\nuse_history_notes_extension = {use_history_notes}\n"
-                )
+                "[features.context_management]\nexperimental_mode = false\n[features.token_budget]\nenabled = true\n".to_string()
             };
             std::fs::write(home.join("config.toml"), config)
                 .expect("write token-budget configuration");
         })
         .with_model_info_override("gpt-5.2", move |model_info| {
-            model_info.supports_experimental_context = supports_context;
             let mut defaults = model_token_budget_config();
             defaults.enabled = use_model_defaults;
-            defaults.use_history_notes_extension = use_history_notes;
             model_info
                 .model_messages
                 .as_mut()
@@ -454,8 +443,8 @@ async fn token_budget_history_notes_can_be_enabled_without_experimental_context(
                 .any(|name| name == "new_context")
         );
         assert_eq!(token_budget_contexts(&request).len(), 1);
-        // Whether history notes are in use is a local setting; the flag for it used to be copied to
-        // the endpoint inside the turn metadata blob and is not sent any more.
+        // A local token budget is a local setting: no part of the turn metadata blob is
+        // copied onto a model request.
         assert_eq!(
             request.header("x-codex-turn-metadata"),
             None,
@@ -473,7 +462,6 @@ async fn token_budget_uses_model_message_defaults() -> Result<()> {
     let response = mount_sse_once(&server, sse_completed("resp-1")).await;
     let mut model_defaults = model_token_budget_config();
     model_defaults.enabled = true;
-    model_defaults.use_history_notes_extension = true;
     let expected_guidance = model_defaults.guidance_message.clone();
     let test = test_codex()
         .with_model_info_override("gpt-5.2", move |model_info| {

@@ -1278,7 +1278,6 @@ const AUTO_COMPACT_FALLBACK_PROMPT_MAX_BYTES: usize = 2000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TokenBudgetConfig {
-    pub use_history_notes_extension: bool,
     pub context_window_as_tool_output: bool,
     pub reminder_threshold_tokens: Option<i64>,
     pub reminder_message_template: String,
@@ -1372,7 +1371,6 @@ impl TokenBudgetConfig {
 impl Default for TokenBudgetConfig {
     fn default() -> Self {
         Self {
-            use_history_notes_extension: false,
             context_window_as_tool_output: false,
             reminder_threshold_tokens: None,
             reminder_message_template: ResolvedModelMessages::bundled()
@@ -3283,9 +3281,6 @@ pub(crate) fn resolve_token_budget_config(
     }
 
     let token_budget_config = token_budget_toml_config(config_toml.features.as_ref());
-    let use_history_notes_extension = token_budget_config
-        .and_then(|config| config.use_history_notes_extension)
-        .unwrap_or_default();
     let reminder_threshold_tokens =
         token_budget_config.and_then(|config| config.reminder_threshold_tokens);
     let reminder_message_template = token_budget_config
@@ -3307,7 +3302,6 @@ pub(crate) fn resolve_token_budget_config(
         token_budget_config.and_then(|config| config.auto_compact_fallback_buffer_tokens);
 
     let token_budget = TokenBudgetConfig {
-        use_history_notes_extension,
         context_window_as_tool_output: token_budget_config
             .and_then(|config| config.context_window_as_tool_output)
             .unwrap_or_default(),
@@ -3983,6 +3977,13 @@ impl Config {
         {
             startup_warnings.push(
                 "`[features.guardianv2].async_classifier_mode` is deprecated and ignored. Async classification always uses conversations; remove this setting from config.toml or profile configuration files.".to_owned(),
+            );
+        }
+        if token_budget_toml_config(cfg.features.as_ref())
+            .is_some_and(|token_budget| token_budget.sets_removed_history_notes_key())
+        {
+            startup_warnings.push(
+                "`[features.token_budget].use_history_notes_extension` is removed and ignored. The history and notes extension is gone, because it only worked against OpenAI's ChatGPT backend; remove this setting from config.toml or profile configuration files.".to_owned(),
             );
         }
         let mcp_enterprise_managed_auth = McpEnterpriseManagedAuthConfig::resolve(

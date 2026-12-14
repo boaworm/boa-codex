@@ -445,9 +445,12 @@ impl FeatureConfig for ContextManagementConfigToml {
 pub struct TokenBudgetConfigToml {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
-    /// Whether to expose the built-in history and notes extension.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub use_history_notes_extension: Option<bool>,
+    /// Removed with the history and notes extension, which only worked against OpenAI's
+    /// ChatGPT backend. The key is still accepted so an existing config.toml keeps loading,
+    /// and its value is ignored.
+    #[serde(default, rename = "use_history_notes_extension", skip_serializing)]
+    #[schemars(skip)]
+    pub(crate) removed_use_history_notes_extension: Option<bool>,
     /// Render the context window and its hints as an agent.thread_hint tool output.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_window_as_tool_output: Option<bool>,
@@ -477,6 +480,14 @@ pub struct TokenBudgetConfigToml {
 impl FeatureConfig for TokenBudgetConfigToml {
     fn enabled(&self) -> Option<bool> {
         self.enabled
+    }
+}
+
+impl TokenBudgetConfigToml {
+    /// True when a configuration still sets the removed `use_history_notes_extension` key, so
+    /// the caller can say the key is ignored.
+    pub fn sets_removed_history_notes_key(&self) -> bool {
+        self.removed_use_history_notes_extension.is_some()
     }
 }
 

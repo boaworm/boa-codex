@@ -37,7 +37,6 @@ pub(crate) const COMPACTION_KEY: &str = "compaction";
 pub(crate) const LEGACY_CODE_MODE_TOOL_NAMES_KEY: &str = "code_mode_tool_names";
 pub(crate) const TOOL_NAMESPACES_INFO_KEY: &str = "tool_namespaces_info";
 pub(crate) const TURN_STARTED_AT_UNIX_MS_KEY: &str = "turn_started_at_unix_ms";
-pub(crate) const HISTORY_INGEST_REQUESTED_KEY: &str = "history_ingest_requested";
 pub(crate) const ANALYTICS_ENABLED_KEY: &str = "analytics_enabled";
 pub(crate) const HISTORY_INITIALIZATION_KEY: &str = "history_initialization";
 
@@ -79,7 +78,6 @@ const RESERVED_METADATA_KEYS: &[&str] = &[
     LEGACY_CODE_MODE_TOOL_NAMES_KEY,
     TOOL_NAMESPACES_INFO_KEY,
     TURN_STARTED_AT_UNIX_MS_KEY,
-    HISTORY_INGEST_REQUESTED_KEY,
     ANALYTICS_ENABLED_KEY,
     HISTORY_INITIALIZATION_KEY,
     FORKED_FROM_THREAD_ID_KEY,
@@ -262,7 +260,6 @@ pub struct CodexResponsesMetadata {
     pub(crate) workspaces: BTreeMap<String, TurnMetadataWorkspace>,
     pub(crate) tool_namespaces_info: Option<TurnToolNamespacesInfo>,
     pub(crate) turn_started_at_unix_ms: Option<i64>,
-    pub(crate) history_ingest_requested: Option<bool>,
     /// Selected session analytics client's collection state, independent of event eligibility or delivery.
     /// Absent when the request has no initialized session analytics context.
     pub(crate) analytics_enabled: Option<bool>,
@@ -334,7 +331,6 @@ impl CodexResponsesMetadata {
             workspaces: BTreeMap::new(),
             tool_namespaces_info: None,
             turn_started_at_unix_ms: None,
-            history_ingest_requested: None,
             analytics_enabled: None,
             extra: BTreeMap::new(),
         }
@@ -408,7 +404,6 @@ impl CodexResponsesMetadata {
             workspaces: non_empty_workspaces(&self.workspaces),
             tool_namespaces_info: self.tool_namespaces_info.as_ref(),
             turn_started_at_unix_ms: self.turn_started_at_unix_ms,
-            history_ingest_requested: self.history_ingest_requested,
             analytics_enabled: self.analytics_enabled,
             compaction,
             // Extra metadata enriches the Codex turn metadata blob, not literal top-level
@@ -557,8 +552,6 @@ struct CodexTurnMetadataPayload<'a> {
     tool_namespaces_info: Option<&'a TurnToolNamespacesInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     turn_started_at_unix_ms: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    history_ingest_requested: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     analytics_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

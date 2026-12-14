@@ -412,12 +412,8 @@ async fn schedule_startup_prewarm_inner(
         );
     crate::turn_metadata::ExecutionMetadata::from_settings(&startup_turn_context.initial_settings)
         .apply_to(&mut handshake_metadata);
-    let handshake_metadata = session.with_window_and_fork_metadata(
-        &startup_turn_context,
-        handshake_metadata,
-        window_number,
-        context_window_id,
-    );
+    let handshake_metadata =
+        session.with_window_and_fork_metadata(handshake_metadata, window_number, context_window_id);
     // Start the handshake with the expected route while capturing tools for generate=false.
     let restoring = matches!(input, PrewarmInput::Restoring(_));
     let loaded_history = matches!(input, PrewarmInput::History);
