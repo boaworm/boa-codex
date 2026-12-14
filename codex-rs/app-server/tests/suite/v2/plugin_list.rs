@@ -3,6 +3,7 @@ use std::time::Duration;
 use anyhow::Result;
 use app_test_support::TestAppServer;
 use app_test_support::to_response;
+use app_test_support::declare_marketplace_roots;
 use codex_app_server_protocol::JSONRPCResponse;
 use codex_app_server_protocol::PluginAuthPolicy;
 use codex_app_server_protocol::PluginInstallParams;
@@ -48,6 +49,7 @@ async fn plugin_list_skips_invalid_marketplace_file_and_reports_error() -> Resul
     let marketplace_path =
         AbsolutePathBuf::try_from(repo_root.path().join(".agents/plugins/marketplace.json"))?;
     std::fs::write(marketplace_path.as_path(), "{not json")?;
+    declare_marketplace_roots(codex_home.path(), &[repo_root.path()])?;
 
     let home = codex_home.path().to_string_lossy().into_owned();
     let mut mcp = TestAppServer::builder()
@@ -324,6 +326,10 @@ async fn plugin_list_keeps_valid_marketplaces_when_another_marketplace_fails_to_
         r#"{"name":"valid-plugin","keywords":["api-key","developer tools"]}"#,
     )?;
     std::fs::write(invalid_marketplace_path.as_path(), "{not json")?;
+    declare_marketplace_roots(
+        codex_home.path(),
+        &[valid_repo_root.path(), invalid_repo_root.path()],
+    )?;
 
     let home = codex_home.path().to_string_lossy().into_owned();
     let mut mcp = TestAppServer::builder()
@@ -420,6 +426,7 @@ async fn plugin_list_uses_alternate_discoverable_manifest_and_keeps_undiscoverab
     let marketplace_path =
         AbsolutePathBuf::try_from(repo_root.path().join(ALTERNATE_MARKETPLACE_RELATIVE_PATH))?;
     let valid_plugin_path = AbsolutePathBuf::try_from(valid_plugin_root.clone())?;
+    declare_marketplace_roots(codex_home.path(), &[repo_root.path()])?;
 
     std::fs::write(
         marketplace_path.as_path(),
@@ -684,6 +691,7 @@ enabled = true
         "sample-plugin",
         "1.0.0",
     )?;
+    declare_marketplace_roots(codex_home.path(), &[marketplace_root.path()])?;
 
     let mut mcp = TestAppServer::builder()
         .with_codex_home(codex_home.path())
@@ -911,6 +919,7 @@ async fn plugin_catalogs_skip_invalid_project_config_and_report_cwd_error() -> R
         r#"{"name":"valid-marketplace","plugins":[{"name":"sample","source":{"source":"local","path":"./sample"}}]}"#,
     )?;
     write_installed_plugin(&codex_home, "valid-marketplace", "sample")?;
+    declare_marketplace_roots(codex_home.path(), &[valid_repo.as_path()])?;
 
     let home = codex_home.path().to_string_lossy().into_owned();
     let mut server = TestAppServer::builder()
@@ -1044,6 +1053,7 @@ enabled = false
 "#,
         ),
     )?;
+    declare_marketplace_roots(codex_home.path(), &[repo_root.path()])?;
 
     let mut mcp = TestAppServer::builder()
         .with_codex_home(codex_home.path())
@@ -1214,6 +1224,10 @@ enabled = false
             .path()
             .join(".agents/plugins/marketplace.json"),
     )?;
+    declare_marketplace_roots(
+        codex_home.path(),
+        &[workspace_enabled.path(), workspace_default.path()],
+    )?;
     let home = codex_home.path().to_string_lossy().into_owned();
     let mut mcp = TestAppServer::builder()
         .with_codex_home(codex_home.path())
@@ -1317,6 +1331,7 @@ async fn plugin_list_returns_plugin_interface_with_absolute_asset_paths() -> Res
   }
 }"##,
     )?;
+    declare_marketplace_roots(codex_home.path(), &[repo_root.path()])?;
 
     let mut mcp = TestAppServer::builder()
         .with_codex_home(codex_home.path())
@@ -1429,6 +1444,7 @@ async fn plugin_list_accepts_legacy_string_default_prompt() -> Result<()> {
   }
 }"##,
     )?;
+    declare_marketplace_roots(codex_home.path(), &[repo_root.path()])?;
 
     let mut mcp = TestAppServer::builder()
         .with_codex_home(codex_home.path())
@@ -1537,6 +1553,10 @@ enabled = true
         set_project_trust_level(codex_home.path(), later_repo.path(), TrustLevel::Trusted)?;
         cwds.push(AbsolutePathBuf::try_from(later_repo.path())?);
     }
+    declare_marketplace_roots(
+        codex_home.path(),
+        &[repo_root.path()],
+    )?;
 
     let mut mcp = TestAppServer::builder()
         .with_codex_home(codex_home.path())

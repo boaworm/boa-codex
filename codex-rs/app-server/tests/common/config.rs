@@ -201,6 +201,31 @@ pub fn write_mock_responses_config_toml_with_chatgpt_base_url(
         .write(codex_home)
 }
 
+/// boa-codex: a marketplace is discovered only from a root the user owns — Codex home itself or
+/// a `[marketplaces.<name>]` entry of the configuration — never from the session's working
+/// directory or its repository. The removed repository-root fallback let a
+/// `.agents/plugins/marketplace.json` committed in the launch project name the Git/npm source
+/// that a plugin install then fetches (`core-plugins/src/marketplace.rs`,
+/// `marketplace_context.rs`). A test that used to be served by the repository declares the same
+/// directory here, as the user's own marketplace root.
+///
+/// Each root keeps its manifest layout: `source_type = "local"` points at the directory that
+/// holds `.agents/plugins/marketplace.json` or `.claude-plugin/marketplace.json`, and the
+/// marketplace keeps the name from that manifest.
+pub fn declare_marketplace_roots(codex_home: &Path, roots: &[&Path]) -> std::io::Result<()> {
+    use std::fmt::Write as _;
+    let path = codex_home.join("config.toml");
+    let mut config = std::fs::read_to_string(&path).unwrap_or_default();
+    for (index, root) in roots.iter().enumerate() {
+        writeln!(
+            config,
+            "\n[marketplaces.test-marketplace-{index}]\nsource_type = \"local\"\nsource = {root:?}",
+        )
+        .map_err(|err| std::io::Error::other(err.to_string()))?;
+    }
+    std::fs::write(path, config)
+}
+
 #[cfg(test)]
 #[path = "config_tests.rs"]
 mod tests;

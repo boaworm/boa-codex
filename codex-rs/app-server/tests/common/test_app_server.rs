@@ -162,9 +162,9 @@ pub const DEFAULT_CLIENT_NAME: &str = "codex-app-server-tests";
 // `--release`, where cargo builds the server and this binary with the same profile, so the
 // argument goes along only when this crate was compiled with debug assertions. Nothing is
 // lost: with the argument absent the release server keeps `PluginStartupTasks::Start`, whose
-// only task is `maybe_start_curated_repo_sync_for_config`, and that is a stub in boa-codex.
-#[cfg(debug_assertions)]
 const DISABLE_PLUGIN_STARTUP_TASKS_ARG: &str = "--disable-plugin-startup-tasks-for-tests";
+// The constant stays defined in a release run for `with_plugin_startup_tasks` below, which
+// then simply finds nothing to remove.
 #[cfg(debug_assertions)]
 pub const DEFAULT_APP_SERVER_TEST_ARGS: [&str; 1] = [DISABLE_PLUGIN_STARTUP_TASKS_ARG];
 #[cfg(not(debug_assertions))]
