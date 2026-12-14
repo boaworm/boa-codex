@@ -283,16 +283,22 @@ async fn assert_plan_implementation_with_unavailable_attachment(
 #[tokio::test]
 async fn create_statusline_keeps_the_draft_editable() -> Result<()> {
     let (mut app, mut events, mut ops) = make_test_app_with_channels().await;
-    let cwd = app.config.codex_home.to_path_buf();
-    let user_skill = cwd.join("skills/create-statusline");
+    // The user skill lives in the Codex home; the session keeps the fixture cwd the other
+    // tests in this file use. A real folder (the temporary home) would make the fresh
+    // session below ask about the instruction files and `.codex` folders of its parent
+    // folders, and a test TUI has no input reader to answer with.
+    let user_skill = app.config.codex_home.join("skills/create-statusline");
     std::fs::create_dir_all(&user_skill)?;
     std::fs::write(
         user_skill.join("SKILL.md"),
         "---\nname: create-statusline\ndescription: A user skill with the same name.\n---\nUser skill.\n",
     )?;
     let source = ThreadId::new();
-    app.enqueue_primary_thread_session(test_thread_session(source, cwd), Vec::new())
-        .await?;
+    app.enqueue_primary_thread_session(
+        test_thread_session(source, app.config.cwd.to_path_buf()),
+        Vec::new(),
+    )
+    .await?;
     app.chat_widget.statusline_feature_enabled = true;
     app.chat_widget.handle_server_notification(
         turn_started_notification(source, "running"),
