@@ -260,6 +260,98 @@ pub fn find_codex_linux_sandbox_exe() -> Result<PathBuf, CargoBinError> {
     codex_utils_cargo_bin::cargo_bin("codex-linux-sandbox")
 }
 
+/// The name `codex-linux-sandbox` is dispatched by: a process whose `argv[0]` file name is this
+/// runs the sandbox helper instead of its own `main`.
+#[cfg(target_os = "linux")]
+const LINUX_SANDBOX_ARG0: &str = "codex-linux-sandbox";
+
+/// A `codex-linux-sandbox` a *child* process can be told to execute.
+///
+/// [`find_codex_linux_sandbox_exe`] answers with the current executable when `codex-arg0` created
+/// no alias, and a test binary is not that helper: the filesystem-helper mode is chosen from
+/// `argv[1]`, which a test binary does dispatch, but the sandbox-helper mode is chosen from
+/// `argv[0]`, which only an alias named `codex-linux-sandbox` carries. A child handed the test
+/// binary therefore runs libtest, fails on `--sandbox-policy-cwd`, and the executor reports the
+/// dead helper as an unexplained I/O error - which is how a copy between two endpoints turns into
+/// `could not open copy source: other error`. The aliases sit under `CODEX_HOME`, so they are
+/// missing whenever that home is not writable, including a harness that points `HOME` at a
+/// read-only tree. Install the alias `codex-arg0` would have made, in a directory that outlives
+/// the call, and say so instead of handing over a binary that cannot serve.
+/// Keeps an installed alias directory and its symlink alive: a `static` is never dropped, and the
+/// child re-executes the path long after the call that asked for it returned.
+#[cfg(target_os = "linux")]
+struct InstalledLinuxSandboxAlias {
+    _directory: TempDir,
+    exe: PathBuf,
+}
+
+#[cfg(target_os = "linux")]
+pub fn child_linux_sandbox_exe() -> Option<PathBuf> {
+    static ALIAS: OnceLock<Option<InstalledLinuxSandboxAlias>> = OnceLock::new();
+
+    if let Some(path) = TEST_ARG0_PATH_ENTRY
+        .get()
+        .and_then(Option::as_ref)
+        .and_then(|path_entry| path_entry.paths().codex_linux_sandbox_exe.clone())
+    {
+        return Some(path);
+    }
+    match ALIAS.get_or_init(install_linux_sandbox_alias) {
+        Some(alias) => Some(alias.exe.clone()),
+        None => None,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn install_linux_sandbox_alias() -> Option<InstalledLinuxSandboxAlias> {
+    use std::os::unix::fs::symlink;
+
+    let current_exe = match std::env::current_exe() {
+        Ok(current_exe) => current_exe,
+        Err(error) => {
+            eprintln!("could not read this test binary to install a Linux sandbox alias: {error}");
+            return None;
+        }
+    };
+    // Beside the test binary, as `codex-test-binary-support` does: the cargo target dir is always
+    // writable for a `cargo test` run, and a home inside it cannot be mistaken for the machine's.
+    let root = current_exe
+        .parent()
+        .and_then(|deps| deps.parent())
+        .and_then(|profile| profile.parent())
+        .map(|target| target.join("codex-test-homes"))
+        .unwrap_or_else(std::env::temp_dir);
+    let directory = match tempfile::Builder::new()
+        .prefix("codex-arg0-")
+        .tempdir_in(&root)
+    {
+        Ok(directory) => directory,
+        Err(first_error) => match tempfile::Builder::new().prefix("codex-arg0-").tempdir() {
+            Ok(directory) => directory,
+            Err(error) => {
+                eprintln!(
+                    "could not create a Linux sandbox alias dir in {root}: {first_error} \
+                     (and in the system temp dir: {error})",
+                    root = root.display(),
+                );
+                return None;
+            }
+        },
+    };
+    let exe = directory.path().join(LINUX_SANDBOX_ARG0);
+    if let Err(error) = symlink(&current_exe, &exe) {
+        eprintln!(
+            "could not link {LINUX_SANDBOX_ARG0} to {}: {error}",
+            current_exe.display()
+        );
+        return None;
+    }
+    Some(InstalledLinuxSandboxAlias {
+        _directory: directory,
+        exe,
+    })
+}
+
 pub async fn wait_for_event<F>(
     codex: &CodexThread,
     predicate: F,
