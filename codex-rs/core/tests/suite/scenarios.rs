@@ -401,6 +401,13 @@ fn configure_catalog_plugin_scenario(config: &mut Config) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "boa-codex: a configured endpoint is never offered image generation, because \
+            `ProviderCapabilities::default()` reports `image_generation = false` and no config key \
+            turns it back on (`model-provider/src/capabilities.rs`, cleanup 24), and the standalone \
+            `image_gen.imagegen` tool is gated on that capability and on an OpenAI Codex backend \
+            (`core/src/tools/spec_plan.rs:image_generation_available`), so enabling \
+            `[features] image_generation_animation` still leaves the model no tool to animate with \
+            and no `/v1/images/generations` call to record"]
 async fn gif_generation_preserves_animation_and_replays_a_still_preview() -> Result<()> {
     skip_if_no_network!(Ok(()));
     // Two one-pixel frames, red then blue, with a 200 ms frame duration.

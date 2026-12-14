@@ -576,6 +576,12 @@ async fn responses_lite_omits_hosted_tools_without_standalone_extensions() -> Re
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "boa-codex: a configured endpoint is never offered image generation, because \
+            `ProviderCapabilities::default()` reports `image_generation = false` and no config key \
+            turns it back on (`model-provider/src/capabilities.rs`, cleanup 24), and the standalone \
+            `image_gen.imagegen` tool is gated on that capability and on an OpenAI Codex backend \
+            (`core/src/tools/spec_plan.rs:image_generation_available`), so a non-lite model gets \
+            neither the hosted `image_generation` spec nor the extension tool"]
 async fn non_lite_uses_standalone_image_generation_by_default() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
