@@ -27,6 +27,13 @@ async fn projectless_permissions_survive_session_transitions_without_trust() -> 
         format!(
             r#"model = "gpt-5.2"
 model_provider = "test"
+# boa-codex: starting a session asks before it loads a `.codex` or an `AGENTS.md` found above
+# the cwd (`tui/src/parent_items.rs`), and a headless test cannot answer that: opening the
+# question installs a terminal input reader, which there is none of here, so the question fails
+# and the session is never started. Whether the host has such a folder above the test's own
+# temp folders is not what this test is about, so the test declines to be asked. Only outside
+# *reads* are lifted; writes stay confined, which is what the profiles below are made of.
+features.allow_outside_reads = true
 [model_providers.test]
 name = "test"
 base_url = "{}/v1"
