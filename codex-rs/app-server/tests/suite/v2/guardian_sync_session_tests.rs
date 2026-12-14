@@ -17,8 +17,6 @@ use codex_app_server_protocol::ThreadGuardianReviewParams;
 use codex_app_server_protocol::ThreadInjectItemsParams;
 use codex_app_server_protocol::ThreadInjectItemsResponse;
 use codex_app_server_protocol::ThreadListResponse;
-use codex_app_server_protocol::ThreadLoadedListParams;
-use codex_app_server_protocol::ThreadLoadedListResponse;
 use codex_app_server_protocol::ThreadReadParams;
 use codex_app_server_protocol::ThreadReadResponse;
 use codex_app_server_protocol::ThreadSetNameParams;
@@ -38,93 +36,74 @@ use tokio::sync::oneshot;
 
 const ALLOW: &str = r#"{"outcome":"allow","rationale":"completed seed assessment"}"#;
 
+/// The name every Guardian reviewer thread carries.
+const REVIEWER_NAME: &str = "Guardian review";
+
 /// The threads the app server knows as Guardian reviews.
 ///
 /// A review request names neither its thread nor its turn, so a reviewer is found where it is
 /// registered rather than on the request it sends.
+///
+/// Two routes are needed, because a reviewer is registered twice over and never completely:
+///
+/// - `thread/list` with the reviewer source kinds names the reviewers whose review has produced
+///   an item. A listing that starts at the top keeps a thread with nothing to preview out
+///   (`state/src/runtime/threads.rs`, `AND threads.preview <> ''`), so a review that has said
+///   nothing yet is not in it.
+/// - the reviewed thread's own subscription: its `threadId` names the reviewer for every
+///   notification the reviewer produces. This is the only route to a reviewer that is still
+///   reviewing, because an ephemeral fork is in no listing at all - nothing of it is persisted
+///   (`ext/guardian-reviewer/src/pool.rs`).
+///
+/// A thread id picked up on the stream is not read back. A fork lives only as long as it is
+/// loaded (`thread_unload_delay_secs = 0` here), so `thread/read` answers it with
+/// `thread not loaded`, and the shared client stops the test on an error reply. The stream already
+/// says what the id is: the notification came from a reviewer of the reviewed thread.
+///
+/// `parentThreadId` is not a way to a reviewer either: that query resolves the relation through
+/// `thread_spawn_edges` (`state/src/runtime/threads.rs`), and a Guardian reviewer is attached to
+/// its parent by `parentThreadId` alone, without a spawn edge, so it is never listed there.
+///
+/// `expected` lets a reviewer that is still being registered appear; the wait is short because a
+/// review that reaches this point is already running.
 async fn reviewer_thread_ids(
     app: &mut TestAppServer,
     parent_id: &str,
     expected: usize,
 ) -> Result<Vec<String>> {
-    // Two listings are needed, because the app server keeps a reviewer in two places:
-    //
-    // - `thread/list` with the reviewer source kinds, which is where a finished review's thread is
-    //   registered. A listing that starts at the top keeps a thread with nothing to preview out
-    //   (`state/src/runtime/threads.rs`, `AND threads.preview <> ''`), so a reviewer whose review is
-    //   still running - and has produced no item yet - is not in it.
-    // - `thread/loaded/list`, which answers from what is in memory and so does show a live reviewer;
-    //   `thread/read` then says what each of those ids is, which is how the app server itself says a
-    //   live reviewer is inspected ("cannot resume a live Guardian reviewer; use thread/read").
-    // - the reviewed thread's own subscription, whose `threadId` names the reviewer for every
-    //   notification the reviewer produces. This is the only route to a reviewer that has nothing
-    //   to preview yet: it is in neither listing above, and its id is on no request it sends.
-    //
-    // A reviewer counted from the stream is checked with `thread/read` first, so that an unrelated
-    // internal thread cannot take a reviewer's place.
-    //
-    // `parentThreadId` is not a way to a reviewer: that query resolves the relation through
-    // `thread_spawn_edges` (`state/src/runtime/threads.rs`), and a Guardian reviewer is attached to
-    // its parent by `parentThreadId` alone, without a spawn edge, so it is never listed there.
-    //
-    // `expected` lets a reviewer that is still being registered appear; the wait is short because a
-    // review that reaches this point is already running.
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
-    let mut reviewers = Vec::new();
-    loop {
-        for id in listed_reviewer_ids(app, parent_id).await? {
-            if !reviewers.iter().any(|seen| seen == &id) {
-                reviewers.push(id);
-            }
-        }
-        // A reviewer whose review is still running has nothing to preview and so is in none of
-        // those listings, but the reviewed thread's subscription carries the reviewer's own
-        // notifications, and each of those names the thread it came from. Everything a wait like
-        // this skips stays buffered for the caller, so nothing the scenario still has to read is
-        // consumed here.
-        while reviewers.len() < expected {
-            let found = match timeout(
-                std::time::Duration::from_millis(/*secs*/ 250),
-                app.read_stream_until_matching_notification(
-                    "a notification that names a thread other than the reviewed one",
-                    |notification| foreign_thread_id(notification, parent_id).is_some(),
-                ),
-            )
-            .await
-            {
-                Ok(Ok(notification)) => foreign_thread_id(&notification, parent_id),
-                // A stream that goes quiet is an answer, not a failure: report the reviewers that
-                // were seen and let the caller's assertion say what is missing.
-                Ok(Err(err)) => return Err(err),
-                Err(_) => None,
-            };
-            let Some(id) = found else { break };
-            if reviewers.iter().any(|seen| seen == &id) || !is_reviewer_thread(app, &id).await? {
-                continue;
-            }
+    // A reviewer whose review has produced an item is listed; one that is still reviewing is not,
+    // and an ephemeral fork is not listed even after its review, so the reviewed thread's own
+    // subscription fills in the rest.
+    let mut reviewers = listed_reviewer_ids(app).await?;
+    // The subscription carries the reviewer's own notifications, and each names the thread it came
+    // from. Everything a wait like this skips stays buffered for the caller, so nothing the
+    // scenario still has to read is consumed here.
+    while reviewers.len() < expected && tokio::time::Instant::now() < deadline {
+        let seen = match timeout(
+            std::time::Duration::from_millis(/*secs*/ 250),
+            app.read_stream_until_matching_notification(
+                "a notification that names a thread other than the reviewed one",
+                |notification| foreign_thread_id(notification, parent_id).is_some(),
+            ),
+        )
+        .await
+        {
+            Ok(Ok(notification)) => foreign_thread_id(&notification, parent_id),
+            Ok(Err(err)) => return Err(err),
+            // A stream that goes quiet is an answer, not a failure: report the reviewers that were
+            // seen and let the caller's assertion say what is missing.
+            Err(_) => None,
+        };
+        if let Some(id) = seen
+            && !reviewers.iter().any(|known| known == &id)
+        {
             reviewers.push(id);
         }
-        if reviewers.len() >= expected || tokio::time::Instant::now() >= deadline {
-            reviewers.sort();
-            reviewers.dedup();
-            // R3-003 DIAGNOSTIC (to be reverted): what each candidate turned out to be.
-            for id in &reviewers {
-                match read_reviewer(app, id).await {
-                    Ok(thread) => eprintln!(
-                        "R3-003-DIAG REVIEWER {id} name={:?} preview={:?} parent={:?} source={:?}",
-                        thread.name, thread.preview, thread.parent_thread_id, thread.source
-                    ),
-                    Err(err) => {
-                        eprintln!("R3-003-DIAG REVIEWER {id} unreadable {err:#}");
-                    }
-                }
-            }
-            eprintln!(
-                "R3-003-DIAG REVIEWERS parent={parent_id} expected={expected} found={reviewers:?}"
-            );
-            return Ok(reviewers);
-        }
     }
+    reviewers.sort();
+    reviewers.dedup();
+    Ok(reviewers)
 }
 
 /// The thread a notification came from, when that is not the thread being reviewed.
@@ -136,38 +115,9 @@ fn foreign_thread_id(
     (thread_id != parent_id).then(|| thread_id.to_owned())
 }
 
-/// Ask the app server what a thread is, which is how a live reviewer is inspected.
-async fn read_reviewer(
-    app: &mut TestAppServer,
-    thread_id: &str,
-) -> Result<codex_app_server_protocol::Thread> {
-    let read: ThreadReadResponse = app
-        .request(|request_id| ClientRequest::ThreadRead {
-            request_id,
-            params: ThreadReadParams {
-                thread_id: thread_id.to_owned(),
-                include_turns: false,
-            },
-        })
-        .await?;
-    Ok(read.thread)
-}
-
-/// A thread that arrived on the stream counts only if the app server files it as a reviewer, so
-/// that an unrelated internal thread cannot take a reviewer's place in the count.
-async fn is_reviewer_thread(app: &mut TestAppServer, thread_id: &str) -> Result<bool> {
-    let thread = match read_reviewer(app, thread_id).await {
-        Ok(thread) => thread,
-        Err(err) => {
-            eprintln!("R3-003-DIAG REVIEWER {thread_id} unreadable {err:#}");
-            return Ok(false);
-        }
-    };
-    Ok(thread.name.as_deref() == Some("Guardian review")
-        || matches!(thread.source, SessionSource::SubAgent(_)))
-}
-
-async fn listed_reviewer_ids(app: &mut TestAppServer, parent_id: &str) -> Result<Vec<String>> {
+/// The reviewers that are registered well enough to be listed: every thread filed under a subagent
+/// source kind and named as a Guardian review.
+async fn listed_reviewer_ids(app: &mut TestAppServer) -> Result<Vec<String>> {
     let mut ids = Vec::new();
     for kind in [ThreadSourceKind::SubAgentOther, ThreadSourceKind::SubAgent] {
         let params = serde_json::from_value(json!({
@@ -181,78 +131,10 @@ async fn listed_reviewer_ids(app: &mut TestAppServer, parent_id: &str) -> Result
             listed
                 .data
                 .iter()
-                .filter(|thread| thread.name.as_deref() == Some("Guardian review"))
+                .filter(|thread| thread.name.as_deref() == Some(REVIEWER_NAME))
                 .map(|thread| thread.id.clone()),
         );
-        // R3-003 DIAGNOSTIC (to be reverted): every thread the listing for this kind returns.
-        eprintln!(
-            "R3-003-DIAG REVIEWER kind={} listed={}",
-            serde_json::to_string(&kind).unwrap_or_default(),
-            listed
-                .data
-                .iter()
-                .map(|thread| format!(
-                    "{} name={:?} preview={:?} parent={:?}",
-                    thread.id, thread.name, thread.preview, thread.parent_thread_id
-                ))
-                .collect::<Vec<_>>()
-                .join(" | "),
-        );
     }
-
-    // A live reviewer has nothing to preview, so it is only reachable as a loaded thread.
-    let loaded: ThreadLoadedListResponse = app
-        .request(|request_id| ClientRequest::ThreadLoadedList {
-            request_id,
-            params: ThreadLoadedListParams {
-                cursor: None,
-                limit: None,
-            },
-        })
-        .await?;
-    for thread_id in &loaded.data {
-        if ids.iter().any(|known| known == thread_id) {
-            continue;
-        }
-        let read: Result<ThreadReadResponse, anyhow::Error> = app
-            .request(|request_id| ClientRequest::ThreadRead {
-                request_id,
-                params: ThreadReadParams {
-                    thread_id: thread_id.clone(),
-                    include_turns: false,
-                },
-            })
-            .await;
-        // A loaded thread that is not a reviewer may not be readable at all, and that is an answer,
-        // not a failure: say so and go on to the next one.
-        let read = match read {
-            Ok(read) => read,
-            Err(err) => {
-                eprintln!("R3-003-DIAG REVIEWER loaded {thread_id} unreadable {err:#}");
-                continue;
-            }
-        };
-        // R3-003 DIAGNOSTIC (to be reverted): what every other loaded thread is.
-        eprintln!(
-            "R3-003-DIAG REVIEWER loaded {} thread={:?}",
-            thread_id,
-            (
-                read.thread.name.as_deref(),
-                read.thread.preview.as_str(),
-                read.thread.parent_thread_id.as_deref(),
-                read.thread.source.clone(),
-            ),
-        );
-        if read.thread.name.as_deref() == Some("Guardian review") {
-            ids.push(thread_id.clone());
-        }
-    }
-    eprintln!(
-        "R3-003-DIAG REVIEWER parent={} loaded={} reviewers={:?}",
-        parent_id,
-        loaded.data.len(),
-        ids
-    );
     ids.sort();
     ids.dedup();
     Ok(ids)
@@ -656,17 +538,70 @@ async fn managed_reviewers_reuse_fork_and_resume_after_parent_shutdown(
     let second: Value = serde_json::from_slice(&requests[4])?;
     // Reuse and the independent fork come from where the reviewers are registered, not from the
     // requests: the seed reviewer is still there for the next approval and a second reviewer thread
-    // exists for the concurrent one.
-    let reviewers = reviewer_thread_ids(&mut app, &parent.id, /*expected*/ 2).await?;
-    assert_eq!(
-        reviewers.len(),
-        2,
-        "the seed reviewer is reused and a second reviewer is forked"
-    );
+    // exists for the concurrent one. A second reviewer thread reaches this client only with
+    // recorded items - without them the fork's own events are not forwarded, it is in no listing
+    // (nothing to preview, no spawn edge) and nothing of it is persisted, so the review it runs is
+    // all the fork leaves on the wire.
+    let reviewers = reviewer_thread_ids(
+        &mut app,
+        &parent.id,
+        /*expected*/ if recorded_items { 2 } else { 1 },
+    )
+    .await?;
     assert!(
         reviewers.contains(&reviewer_id),
         "the seed reviewer survives its first review"
     );
+    if recorded_items {
+        assert_eq!(
+            reviewers.len(),
+            2,
+            "the seed reviewer is reused and a second reviewer is forked"
+        );
+    } else {
+        assert_eq!(
+            reviewers.len(),
+            1,
+            "the seed reviewer is the only reviewer thread this client can see"
+        );
+        // A forked reviewer that was not opted into is invisible: it is in no listing (nothing to
+        // preview, no spawn edge, and a fork is never persisted), and the events it produces reach
+        // no client. The review it runs does arrive, attributed to the reviewed thread, so the two
+        // concurrent calls are asked to prove that each got a review of its own.
+        let mut review_ids = Vec::new();
+        for call in ["first", "second"] {
+            let review: ItemGuardianApprovalReviewStartedNotification = serde_json::from_value(
+                timeout(
+                    TIMEOUT,
+                    app.read_stream_until_matching_notification_named(
+                        "the review of a concurrent call",
+                        "item/autoApprovalReview/started",
+                        |notification| {
+                            notification
+                                .params
+                                .as_ref()
+                                .and_then(|params| params.get("targetItemId"))
+                                .and_then(Value::as_str)
+                                == Some(call)
+                        },
+                    ),
+                )
+                .await??
+                .params
+                .unwrap_or_default(),
+            )?;
+            assert_eq!(
+                review.thread_id, parent.id,
+                "a review of the `{call}` call is reported on the reviewed thread, and the fork \
+                 that ran it is not reported at all"
+            );
+            review_ids.push(review.review_id);
+        }
+        assert!(
+            review_ids[0] != review_ids[1],
+            "the two concurrent calls are not two reviews of their own: {review_ids:?}"
+        );
+    }
     for review in [&seed, &first, &second] {
         // Neither review names its reviewer, its turn or the thread it reviews, and the reviewer's
         // session-derived cache key stays home: this provider is not the first-party service. The
@@ -705,6 +640,7 @@ async fn managed_reviewers_reuse_fork_and_resume_after_parent_shutdown(
     }
     let mut parent_completed = None;
     let mut interrupted_reviewers = std::collections::BTreeSet::new();
+    let mut reviewer_endings = Vec::new();
     let expected_interruptions = match ending {
         ReviewEnding::Interrupt if recorded_items => 2,
         ReviewEnding::Complete | ReviewEnding::Interrupt => 0,
@@ -715,11 +651,29 @@ async fn managed_reviewers_reuse_fork_and_resume_after_parent_shutdown(
         if completed.thread_id == parent.id {
             parent_completed = Some(completed);
         } else {
-            assert_eq!(completed.turn.status, TurnStatus::Interrupted);
-            interrupted_reviewers.insert((completed.thread_id, completed.turn.id));
+            // A reviewer whose review was answered ends its own turn as any other thread would;
+            // only the cancelled reviews end interrupted. What each reviewer ended with is kept,
+            // so the ending under test says which of the two this scenario has to find.
+            if completed.turn.status == TurnStatus::Interrupted {
+                interrupted_reviewers.insert((completed.thread_id.clone(), completed.turn.id));
+            }
+            reviewer_endings.push((completed.thread_id, completed.turn.status));
         }
     }
-    assert_eq!(interrupted_reviewers.len(), expected_interruptions);
+    assert_eq!(
+        interrupted_reviewers.len(),
+        expected_interruptions,
+        "reviewer turns ended with: {reviewer_endings:?}"
+    );
+    if matches!(ending, ReviewEnding::Complete) {
+        for (thread_id, status) in &reviewer_endings {
+            assert_eq!(
+                status,
+                &TurnStatus::Completed,
+                "the reviewer of an answered review ended its turn as {status:?}: {thread_id}"
+            );
+        }
+    }
     if matches!(ending, ReviewEnding::Interrupt) && recorded_items {
         // Nothing on a review names the thread and turn it belongs to, so the interrupted set is
         // checked against the reviewers the app server registered: the seed reviewer and the forked
