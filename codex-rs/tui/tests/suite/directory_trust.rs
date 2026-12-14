@@ -18,6 +18,16 @@ use tokio::net::UnixListener;
 use tokio_tungstenite::tungstenite::Message;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+// boa-codex: this test drives the TUI against an app-server it dials over the control socket, and
+// this build has no background server to dial: `tui/src/startup_orchestration.rs` carries
+// "Local patch: there is no background daemon; the app-server always runs embedded" and starts
+// every session with `AppServerTarget::Embedded`. The child never connects, so not one of the
+// JSON-RPC calls this test records is made, and the consent screen it waits for is decided from the
+// client's own configuration instead - which `write_test_config` has already marked trusted, so no
+// screen comes. `no_daemon_skips_startup_and_discovery` in this suite pins that same answer for a
+// live socket and passes. The consent screen itself is not left untested: the widget and its step
+// transitions have their own tests in `tui/src/onboarding/onboarding_screen.rs`.
+#[ignore = "requires a background app-server; this fork always runs the app server embedded"]
 async fn connected_trust_cancellation_and_acceptance_control_task_creation() -> Result<()> {
     for trust_level in [None, Some("untrusted")] {
         let workspace = tempfile::tempdir()?;
