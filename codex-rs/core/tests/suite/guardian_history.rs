@@ -356,7 +356,7 @@ async fn guardian_attributes_local_compaction_to_assistant(
     let requests = mock.requests();
     let reviews = requests
         .iter()
-        .filter(|request| request.body_json()["client_metadata"]["x-openai-subagent"] == "guardian")
+        .filter(|request| request.is_guardian_review())
         .collect::<Vec<_>>();
     assert_eq!(reviews.len(), 1);
     let text = reviews[0].message_input_texts("user").join("\n");

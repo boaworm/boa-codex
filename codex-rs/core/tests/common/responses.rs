@@ -666,6 +666,22 @@ impl ResponsesRequest {
         self.header("thread-id")
     }
 
+    /// The role label of the agent that sent the request (`guardian`, `compact`, `collab_spawn`,
+    /// ...), or `None` when the root agent sent it.
+    ///
+    /// This is the only thing a request says about who sent it, and unlike the session affinity
+    /// headers it is sent to every endpoint: a configured endpoint is given no `client_metadata` at
+    /// all, so a test that has to pick the reviewer out of the requests it recorded reads the label
+    /// here rather than `body["client_metadata"]["x-openai-subagent"]`.
+    pub fn subagent_role(&self) -> Option<String> {
+        self.header("x-openai-subagent")
+    }
+
+    /// Whether the Guardian reviewer sent this request; see [`Self::subagent_role`].
+    pub fn is_guardian_review(&self) -> bool {
+        self.subagent_role().as_deref() == Some("guardian")
+    }
+
     /// The turn markers carried by the request's input items, in order.
     ///
     /// A per-item `internal_chat_message_metadata_passthrough.turn_id` ties an item to the turn that
