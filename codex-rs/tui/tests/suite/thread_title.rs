@@ -48,6 +48,12 @@ async fn automatic_title_after_continue_anyway() -> Result<()> {
         ]))
     })
     .await;
+    // boa-codex: the prompt this test answers offers to install an MCP server into the global
+    // config, where it starts outside the sandbox in every later session, so this fork ships
+    // `skill_mcp_dependency_install` off and `features/src/tests.rs` pins it off. Asked of a
+    // machine that never turned it on, there is no prompt to answer: the foreground turn runs
+    // straight through and the title lands on a screen that never asked. Every other test that
+    // walks this prompt switches it on itself.
     let mut config = std::fs::OpenOptions::new()
         .append(true)
         .open(home.path().join("config.toml"))?;
@@ -57,6 +63,9 @@ async fn automatic_title_after_continue_anyway() -> Result<()> {
 name = 'Mock'
 base_url = '{}/v1'
 wire_api = 'responses'
+
+[features]
+skill_mcp_dependency_install = true
 
 [tui]
 status_line = ['thread-title']",
