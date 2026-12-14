@@ -4614,6 +4614,7 @@ dependencies = [
  "tracing",
  "tracing-opentelemetry",
  "tracing-subscriber",
+ "vt100",
  "walkdir",
  "wiremock",
  "zstd 0.13.3",

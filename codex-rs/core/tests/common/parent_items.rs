@@ -1,0 +1,238 @@
+//! Answers the parent-folder question for a test that drives a real terminal.
+//!
+//! boa-codex asks before it loads a `.codex` folder or an `AGENTS.md` found above the cwd
+//! (`tui/src/parent_items.rs`), and a test's temp tree sits under whatever the machine keeps
+//! above it: `/tmp/.codex` on one host, `~/.codex` on another and nothing on a third. Startup
+//! waits for the answer, so a test that waits for a screen of its own waits forever, and the
+//! answer depends on the host rather than on the test. This answers for the missing person: `n`
+//! for an item that belongs to the machine, and `y` for one inside the tree the test made, which
+//! is the project the run means to read. The question is the product's and stays asked.
+
+use std::path::Path;
+use std::path::PathBuf;
+use std::time::Duration;
+use std::time::Instant;
+
+/// How long a question has to stay on screen before it is answered. Opening one throws away the
+/// input typed before it appeared, and that drain keeps reading while input keeps arriving
+/// (`tui/src/tui/input_boundary.rs`), so an answer typed at once can go with it.
+const ANSWER_AFTER: Duration = Duration::from_millis(/*millis*/ 150);
+
+/// Answers to send for one question before giving up. Without an upper bound, a question this
+/// helper mis-reads would keep typing into the composer later in the test.
+const MAX_ANSWERS: u8 = 3;
+
+/// The parent-folder questions of one terminal, and what this helper has already done about them.
+pub struct ParentItems {
+    /// Items under this folder belong to the test; everything else belongs to the machine.
+    own_tree: Option<PathBuf>,
+    parser: vt100::Parser,
+    /// Bytes fed to `parser`, which tells a redraw from a child that drew nothing.
+    drawn: usize,
+    open: Option<OpenItem>,
+}
+
+/// One question that is on the screen.
+struct OpenItem {
+    /// The item's place in the list and its path. A redraw of the same question keeps the
+    /// signature, so the next item is not answered by accident and an answered one is not
+    /// answered twice.
+    signature: String,
+    /// `y` for an item of the test's own, `n` for one of the machine's.
+    answer: u8,
+    first_seen: Instant,
+    answers: u8,
+    drawn_at_answer: usize,
+}
+
+impl ParentItems {
+    /// A harness that owns none of what it is asked about, so every item is refused.
+    pub fn new(rows: u16, cols: u16) -> Self {
+        Self::with_own_tree(/*own_tree*/ None, rows, cols)
+    }
+
+    /// Items under `tree` were made by the test: they are the project its session reads.
+    pub fn for_tree(tree: &Path, rows: u16, cols: u16) -> Self {
+        Self::with_own_tree(Some(tree.to_path_buf()), rows, cols)
+    }
+
+    fn with_own_tree(own_tree: Option<PathBuf>, rows: u16, cols: u16) -> Self {
+        Self {
+            own_tree,
+            parser: vt100::Parser::new(rows, cols, /*scrollback_len*/ 0),
+            drawn: 0,
+            open: None,
+        }
+    }
+
+    /// What the terminal shows, for the assertions of the test that owns this harness.
+    pub fn screen_contents(&self) -> String {
+        self.parser.screen().contents()
+    }
+
+    /// The terminal itself, for a test that asserts on a mode rather than on the text: which
+    /// screen is drawn and whether the child asks for mouse reports.
+    pub fn screen(&self) -> &vt100::Screen {
+        self.parser.screen()
+    }
+
+    /// Records what the child just drew and returns the bytes to answer with, if any.
+    pub fn observe(&mut self, bytes: &[u8]) -> Vec<u8> {
+        self.parser.process(bytes);
+        self.drawn += bytes.len();
+        self.poll()
+    }
+
+    /// The answer that is due now. Worth calling when nothing new arrived too, because a child
+    /// that is waiting for a keystroke draws nothing.
+    pub fn poll(&mut self) -> Vec<u8> {
+        let Some((count, path)) = question_on_screen(&self.parser.screen().contents()) else {
+            self.open = None;
+            return Vec::new();
+        };
+        let signature = format!("{count} {path}");
+        let open = match &mut self.open {
+            Some(open) if open.signature == signature => open,
+            unopened => {
+                // A different question is a different item, so the answer to the previous one
+                // landed. An item of the test's own is the project this run reads.
+                let answer = match &self.own_tree {
+                    Some(tree) if Path::new(&path).starts_with(tree) => b'y',
+                    _ => b'n',
+                };
+                *unopened = Some(OpenItem {
+                    signature,
+                    answer,
+                    first_seen: Instant::now(),
+                    answers: 0,
+                    drawn_at_answer: 0,
+                });
+                return Vec::new();
+            }
+        };
+        if !answer_is_due(
+            open.first_seen.elapsed(),
+            open.answers,
+            self.drawn > open.drawn_at_answer,
+        ) {
+            return Vec::new();
+        }
+        open.answers += 1;
+        open.drawn_at_answer = self.drawn;
+        vec![open.answer]
+    }
+}
+
+/// The question on the screen, as its `"<which> of <total>"` count and its path.
+/// `tui/src/parent_items.rs` draws the count on the first line and the path on the next non-empty
+/// line; both change from one item to the next and neither changes when the same question is
+/// redrawn.
+fn question_on_screen(screen: &str) -> Option<(String, String)> {
+    const HEAD: &str = "Found in a parent folder (";
+    let mut lines = screen.lines();
+    let head = lines.find(|line| line.contains(HEAD))?;
+    let count = head
+        .split_once(HEAD)?
+        .1
+        .split(')')
+        .next()
+        .filter(|count| !count.is_empty())?
+        .to_string();
+    let path = lines
+        .map(str::trim)
+        .find(|line| !line.is_empty())?
+        .to_string();
+    Some((count, path))
+}
+
+/// Whether an answer may go out now: `elapsed` since the question first appeared, `answers` sent
+/// for it so far, and whether the child drew anything since the last answer. The first answer
+/// waits out the input drain; a retry needs a fresh draw, because a question that is unchanged
+/// since the answer was answered.
+fn answer_is_due(elapsed: Duration, answers: u8, drawn_since_answer: bool) -> bool {
+    if answers >= MAX_ANSWERS {
+        return false;
+    }
+    let wait = ANSWER_AFTER * u32::from(answers + 1);
+    elapsed >= wait && (answers == 0 || drawn_since_answer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MACHINE: &str =
+        "Found in a parent folder (1 of 2):\n\n  /tmp/.codex\n\nwarning\n\nanswer\n";
+
+    #[test]
+    fn the_question_is_read_off_the_screen() {
+        assert_eq!(
+            question_on_screen(MACHINE),
+            Some(("1 of 2".to_string(), "/tmp/.codex".to_string()))
+        );
+        // A redraw of one item is the same question; the next item is a new one.
+        assert_eq!(
+            question_on_screen(&MACHINE.replace("(1 of 2)", "(2 of 2)")),
+            Some(("2 of 2".to_string(), "/tmp/.codex".to_string()))
+        );
+        assert_eq!(question_on_screen("Boa-Codex\nready"), None);
+    }
+
+    #[test]
+    fn an_answer_waits_for_the_input_drain_to_end() {
+        // Not before the drain, once after it, and at most `MAX_ANSWERS` times.
+        assert!(!answer_is_due(
+            Duration::from_millis(/*millis*/ 50),
+            /*answers*/ 0,
+            /*drawn_since_answer*/ false
+        ));
+        assert!(answer_is_due(
+            ANSWER_AFTER,
+            /*answers*/ 0,
+            /*drawn_since_answer*/ false
+        ));
+        // A retried answer waits for the child to draw, so an answer that landed is not repeated.
+        assert!(!answer_is_due(
+            Duration::from_millis(/*millis*/ 600),
+            /*answers*/ 1,
+            /*drawn_since_answer*/ false
+        ));
+        assert!(answer_is_due(
+            Duration::from_millis(/*millis*/ 600),
+            /*answers*/ 1,
+            /*drawn_since_answer*/ true
+        ));
+        assert!(!answer_is_due(
+            Duration::from_secs(/*secs*/ 60),
+            MAX_ANSWERS,
+            /*drawn_since_answer*/ true
+        ));
+    }
+
+    #[test]
+    fn the_machine_is_refused_and_the_test_is_accepted() {
+        let tree = Path::new("/tmp/own");
+        let mut owned = ParentItems::for_tree(tree, /*rows*/ 40, /*cols*/ 120);
+        let question =
+            "Found in a parent folder (1 of 2):\n\n  /tmp/own/home/worktrees/x/.codex\n\nx\n\ny\n";
+        // Nothing is typed while the drain that opened the question is still running.
+        assert!(owned.observe(question.as_bytes()).is_empty());
+        assert!(owned.poll().is_empty());
+        // Once the drain has ended, the item of the test's own gets a `y`.
+        std::thread::sleep(ANSWER_AFTER);
+        assert_eq!(owned.poll(), b"y".to_vec());
+        // The same question again, without a new draw, was answered: it is not typed twice.
+        std::thread::sleep(ANSWER_AFTER);
+        assert!(owned.poll().is_empty());
+        // A folder that is not the test's own is refused, and so is every item when the harness
+        // owns nothing at all.
+        let mut machine = ParentItems::for_tree(tree, /*rows*/ 40, /*cols*/ 120);
+        assert!(machine.observe(MACHINE.as_bytes()).is_empty());
+        std::thread::sleep(ANSWER_AFTER);
+        assert_eq!(machine.poll(), b"n".to_vec());
+        let mut ownerless = ParentItems::new(/*rows*/ 40, /*cols*/ 120);
+        assert!(ownerless.observe(question.as_bytes()).is_empty());
+        std::thread::sleep(ANSWER_AFTER);
+        assert_eq!(ownerless.poll(), b"n".to_vec());
+    }
+}
