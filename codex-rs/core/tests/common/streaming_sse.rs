@@ -66,6 +66,10 @@ impl StreamingSseServer {
     /// The bodies of the requests that named `model`, in arrival order. Only a server started by
     /// [`start_streaming_sse_server_for_models`] records a model against a request; every request
     /// still appears in [`Self::requests`].
+    ///
+    /// A request is recorded when it arrives, whether or not it was answered. A refusal is the
+    /// request a fixture most needs to see - it is the one that asked for a model no route holds -
+    /// so it is filed under the model it asked for, exactly like a request that got a stream.
     pub async fn requests_for(&self, model: &str) -> Vec<Vec<u8>> {
         self.recorded_for(model)
             .await
@@ -123,6 +127,8 @@ impl StreamingSseServer {
     /// This polls instead of waiting on the shared notification because one notification is raised
     /// per request for every model: with two waiters on different models, one waiter can consume
     /// the notification the other is waiting for, and the test then hangs instead of failing.
+    /// Refused requests count too, so a fixture that waits for a request its routes cannot answer
+    /// fails on the `500` its session got instead of hanging here.
     pub async fn wait_for_request_count_for(&self, model: &str, count: usize) {
         loop {
             if self.requests_for(model).await.len() >= count {
@@ -310,14 +316,12 @@ async fn start_server(
                                 }
                             }
                             request_notify.notify_one();
-                            let Some((chunks, completion)) = take_next_stream(&state, model.as_deref()).await else {
-                                let detail = match model.as_deref() {
-                                    Some(model) => format!("model {model:?}"),
-                                    None => "a request without a model".to_string(),
-                                };
-                                let message = format!("no responses queued for {detail}");
-                                let _ = write_http_response(&mut stream, /*status*/ 500, &message, "text/plain").await;
-                                return;
+                            let (chunks, completion) = match take_next_stream(&state, model.as_deref()).await {
+                                Ok(stream) => stream,
+                                Err(refusal) => {
+                                    let _ = write_http_response(&mut stream, /*status*/ 500, &refusal.message(), "text/plain").await;
+                                    return;
+                                }
                             };
 
                             if write_sse_headers(&mut stream).await.is_err() {
@@ -375,17 +379,57 @@ struct StreamingSseState {
 async fn take_next_stream(
     state: &TokioMutex<StreamingSseState>,
     model: Option<&str>,
-) -> Option<(Vec<StreamingSseChunk>, oneshot::Sender<i64>)> {
+) -> Result<(Vec<StreamingSseChunk>, oneshot::Sender<i64>), Refusal> {
     let mut guard = state.lock().await;
     if !guard.routes.is_empty() {
-        let model = model?;
-        let chunks = guard.routes.get_mut(model)?.pop_front()?;
-        let completion = guard.route_completions.get_mut(model)?.pop_front()?;
-        return Some((chunks, completion));
+        let Some(model) = model else {
+            return Err(Refusal::MissingModel);
+        };
+        let Some(chunks) = guard
+            .routes
+            .get_mut(model)
+            .and_then(|queue| queue.pop_front())
+        else {
+            return Err(Refusal::UnroutedModel(model.to_owned()));
+        };
+        let Some(completion) = guard
+            .route_completions
+            .get_mut(model)
+            .and_then(|completions| completions.pop_front())
+        else {
+            return Err(Refusal::UnroutedModel(model.to_owned()));
+        };
+        return Ok((chunks, completion));
     }
-    let chunks = guard.responses.pop_front()?;
-    let completion = guard.completions.pop_front()?;
-    Some((chunks, completion))
+    let chunks = guard.responses.pop_front().ok_or(Refusal::QueueEmpty)?;
+    let completion = guard.completions.pop_front().ok_or(Refusal::QueueEmpty)?;
+    Ok((chunks, completion))
+}
+
+/// Why [`take_next_stream`] had nothing to answer a request with.
+#[derive(Debug)]
+enum Refusal {
+    /// The server holds one queue shared by every request, and that queue is empty.
+    QueueEmpty,
+    /// The server routes by model, and the request body did not name one to route on.
+    MissingModel,
+    /// The server routes by model, and nothing is queued for the model the request asked for.
+    UnroutedModel(String),
+}
+
+impl Refusal {
+    /// The body of the `500` that answers a refused request. Each wording names the mistake a
+    /// fixture has to fix - a queue that was never filled, or a model the routes do not hold - and
+    /// says nothing else, so an empty shared queue is not blamed on the request's model.
+    fn message(&self) -> String {
+        match self {
+            Refusal::QueueEmpty => "no responses queued".to_string(),
+            Refusal::MissingModel => {
+                "no responses queued for a request without a model".to_string()
+            }
+            Refusal::UnroutedModel(model) => format!("no responses queued for model {model:?}"),
+        }
+    }
 }
 
 /// The queue and the completion signals for one model's streams, in order.
@@ -697,6 +741,8 @@ mod tests {
         let (headers, body) = split_response(&response);
         assert_eq!(status_code(headers), 500);
         assert_eq!(header_value(headers, "content-type"), Some("text/plain"));
+        // This server holds one queue shared by every request, so the refusal says only that: the
+        // request asked for no model, and on this route that is not the problem.
         assert_eq!(body, "no responses queued");
         server.shutdown().await;
     }
@@ -943,8 +989,9 @@ data: {"type":"response.completed","response":{"id":"resp-1"}}
         let _ = second_completion.send(22);
         assert_eq!(second_rx.await.expect("second completion"), 22);
 
+        // Drained: what the next request asked for is irrelevant, the shared queue is what ran out.
         let third = take_next_stream(&state, /*model*/ None).await;
-        assert!(third.is_none());
+        assert_eq!(refused(third), "no responses queued");
     }
 
     #[tokio::test]
@@ -993,11 +1040,21 @@ data: {"type":"response.completed","response":{"id":"resp-1"}}
         assert_eq!(classifier_rx.await.expect("classifier completion"), 1);
         assert_eq!(parent_rx.await.expect("parent completion"), 2);
 
-        // A routed server never falls back: an unknown or absent model is refused, not answered
-        // from another model's stream.
-        assert!(take_next_stream(&state, Some("other")).await.is_none());
-        assert!(take_next_stream(&state, /*model*/ None).await.is_none());
-        assert!(take_next_stream(&state, Some("parent")).await.is_none());
+        // A routed server never falls back: an unknown or absent model is refused, not answered from
+        // another model's stream, and the refusal says which. A model whose own queue has drained is
+        // refused by name too, rather than served from a route that still has a stream.
+        assert_eq!(
+            refused(take_next_stream(&state, Some("other")).await),
+            "no responses queued for model \"other\""
+        );
+        assert_eq!(
+            refused(take_next_stream(&state, /*model*/ None).await),
+            "no responses queued for a request without a model"
+        );
+        assert_eq!(
+            refused(take_next_stream(&state, Some("parent")).await),
+            "no responses queued for model \"parent\""
+        );
     }
 
     #[tokio::test]
@@ -1069,7 +1126,9 @@ data: {"type":"response.completed","response":{"id":"resp-1"}}
         server
             .wait_for_request_count_for("classifier-model", /*count*/ 1)
             .await;
-        assert_eq!(server.requests_for("unknown-model").await.len(), 0);
+        // Refusing a request does not hide it: it is recorded under the model it asked for, like any
+        // other, which is how a fixture sees the model name its session really sent.
+        assert_eq!(server.requests_for("unknown-model").await.len(), 1);
         assert_eq!(server.requests().await.len(), 3);
         server.shutdown().await;
     }
@@ -1079,6 +1138,11 @@ data: {"type":"response.completed","response":{"id":"resp-1"}}
             "POST /v1/responses HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\n\r\n{body}",
             body.len()
         )
+    }
+
+    /// The body of the `500` a refused request gets, from a [`take_next_stream`] outcome.
+    fn refused(outcome: Result<(Vec<StreamingSseChunk>, oneshot::Sender<i64>), Refusal>) -> String {
+        outcome.expect_err("expected no stream").message()
     }
 
     #[tokio::test]
