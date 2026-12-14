@@ -38,8 +38,6 @@ impl TranscriptView {
         self.rewrap_snapshot(self.area.width);
         self.highlight = None;
         self.unseen_activity = bookmark.unseen_activity || self.last_tail != bookmark.last_tail;
-        #[cfg(test)]
-        super::note_unseen_activity("restore_bookmark", self);
     }
 }
 

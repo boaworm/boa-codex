@@ -29,14 +29,10 @@ impl TranscriptView {
                         .is_some_and(|layout| layout.row_count() > 0)
                 })
             });
-            #[cfg(test)]
-            super::note_unseen_activity("sync_history_tail:tail_changed", self);
         }
         self.last_tail = tail;
         if self.is_following() {
             self.unseen_activity = false;
-            #[cfg(test)]
-            super::note_unseen_activity("sync_history_tail:following", self);
         }
     }
 
@@ -168,8 +164,6 @@ impl TranscriptView {
         if let Some((_, key)) = self.live_key {
             if !self.is_following() && key.revision != previous_revision {
                 self.unseen_activity = true;
-                #[cfg(test)]
-                super::note_unseen_activity("absorb_tail_into_live:revision", self);
             }
             self.rebind_observed_live_revision(key.revision, hydrated_revision);
         }
