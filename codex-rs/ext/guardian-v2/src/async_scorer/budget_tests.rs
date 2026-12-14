@@ -42,10 +42,7 @@ async fn catalog_budget_fixture(base_url: String, window: i64) -> Result<Guardia
         })
         .build_with_auto_env(&server).await?;
     let mut builder = ExtensionRegistryBuilder::new();
-    super::super::install(
-        &mut builder,
-        Arc::downgrade(&test.thread_manager),
-    );
+    super::super::install(&mut builder, Arc::downgrade(&test.thread_manager));
     let registry = builder.build();
     let session_store = ExtensionData::new("session-1");
     test.codex
