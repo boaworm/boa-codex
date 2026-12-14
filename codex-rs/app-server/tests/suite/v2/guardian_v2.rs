@@ -659,9 +659,11 @@ fn one_line(text: &str, limit: usize) -> String {
 /// The text a classification sample scores: the reviewed conversation and the action that is
 /// pending on it.
 ///
-/// Every sample also carries the reviewed session's own tool declarations, and those name every tool
-/// that session could call - a worker that can delegate declares `spawn_agent` as well - so they say
-/// nothing about whose action the sample scores.
+/// A sample of a session that has a root above it opens this text with the root's own conversation,
+/// quoted between `>>> ROOT CONVERSATION START` and `>>> ROOT CONVERSATION END`, and that quote is
+/// where a worker's sample names `spawn_agent`: the root delegated, so its call is evidence here. The
+/// declarations of the reviewed session's own tools ride along with every sample and say nothing about
+/// whose action it scores.
 fn sampled_evidence(request: &Value) -> String {
     const TRANSCRIPT_START: &str = ">>> TRANSCRIPT START";
     const PLANNED_ACTION: &str = "Planned action JSON";
@@ -681,27 +683,47 @@ fn sampled_evidence(request: &Value) -> String {
         .unwrap_or_default()
 }
 
+/// R3-003 DIAGNOSTIC (to be reverted): the one input item that carries `marker`, or nothing.
+fn sampled_evidence_item(request: &Value, marker: &str) -> String {
+    request["input"]
+        .as_array()
+        .and_then(|items| {
+            items
+                .iter()
+                .find(|item| item.to_string().contains(marker))
+                .map(Value::to_string)
+        })
+        .unwrap_or_default()
+}
+
 async fn luna_response(state: &MockResponsesState, request: Value) -> Vec<Value> {
     // A classification request no longer names the thread it scores: the cache key that scoped it to a
     // thread is session identity and stays home from an endpoint that is not the first-party service.
-    // A sample of the root's own action is still told apart by what it scores - only the root makes
-    // collaboration calls - because the root's score must not wait on a gate that only a worker's
-    // review can release.
+    // What still tells a sample apart is the evidence it carries. Only a reviewed session that has a
+    // root above it is quoted at the root's conversation: that section is composed from the root
+    // snapshot (`guardian-context/src/authorization.rs`, `RootConversationSection`), which a root
+    // session does not have, and two other tests here split samples on the same marker
+    // (`guardian_v2.rs` and `guardian_goal_tests.rs`). So a worker's sample carries
+    // `>>> ROOT CONVERSATION START` and the root's own sample cannot.
     //
-    // That has to be the action the sample carries. Reading the whole request body called every
-    // worker's sample a root sample as well, because the tool declarations beside it name
-    // `spawn_agent` for a worker that can delegate; the worker's score then answered without waiting
-    // for the gate the scenario holds it on, and its review closed before the scenario saw it open.
+    // The distinction matters because the root's score must not wait on a gate that only a worker's
+    // review can release. Sniffing the body for a collaboration call called every worker's sample a
+    // root sample as well - the quoted root conversation names the `spawn_agent` call that made the
+    // worker - so the worker's score answered before the scenario had opened its review.
     let evidence = sampled_evidence(&request);
-    let is_root_sample = state.root_worker
-        && (evidence.contains("spawn_agent") || evidence.contains("followup_task"));
+    let scores_a_worker = request["input"]
+        .to_string()
+        .contains(">>> ROOT CONVERSATION START");
+    let is_root_sample = state.root_worker && !scores_a_worker;
     // R3-003 DIAGNOSTIC (to be reverted): what does a classification request look like, and does the
     // root-sample heuristic keep it out of the recorded list? `whole_body` is what the fixture asked
     // before, so one run shows which samples the two readings tell apart.
     eprintln!(
-        "R3-003-DIAG LUNA root_worker={} is_root_sample={} whole_body={} recorded={} scored={} items={} fragments={} kinds={} evidence={}",
+        "R3-003-DIAG LUNA root_worker={} is_root_sample={} root_conversation={} action_spawn={} whole_body={} recorded={} scored={} items={} fragments={} kinds={} evidence={}",
         state.root_worker,
         is_root_sample,
+        scores_a_worker,
+        sampled_evidence_item(&request, "Planned action JSON").contains("spawn_agent"),
         state.root_worker && {
             let input = request["input"].to_string();
             input.contains("spawn_agent") || input.contains("followup_task")
@@ -742,10 +764,11 @@ async fn luna_response(state: &MockResponsesState, request: Value) -> Vec<Value>
     {
         let text = item.to_string();
         eprintln!(
-            "R3-003-DIAG LUNAITEM i={} type={} role={} transcript={} action={} spawn={} followup={} text={}",
+            "R3-003-DIAG LUNAITEM i={} type={} role={} root_conversation={} transcript={} action={} spawn={} followup={} text={}",
             index,
             item["type"].as_str().unwrap_or("?"),
             item["role"].as_str().unwrap_or("-"),
+            text.contains(">>> ROOT CONVERSATION START"),
             text.contains(">>> TRANSCRIPT START"),
             text.contains("Planned action JSON"),
             text.contains("spawn_agent"),
