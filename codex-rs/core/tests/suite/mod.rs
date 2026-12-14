@@ -150,6 +150,7 @@ mod reasoning_effort_override;
 mod remote_env;
 mod remote_models;
 mod request_compression;
+mod request_metadata;
 mod request_permissions;
 mod request_permissions_tool;
 mod request_user_input;
