@@ -3718,3 +3718,125 @@ fn proc_driver_files_are_bound_only_without_a_fresh_procfs() {
         );
     }
 }
+
+/// boa-codex: `cd; codex` exited before the session opened with
+/// `bwrap: Can't create file at ~/.codex/.env: Read-only file system`. Started from the home
+/// folder, the home folder is the project and `~/.codex` is the project's `.codex`, which the
+/// plan holds read-only. The confinement denies Codex's private files there (`.env`,
+/// `.credentials.json`, ...), and a denied name that is missing used to get an empty-file mask
+/// whose destination bubblewrap has to create inside that read-only folder. Nothing can create
+/// the name there from inside either, and there is nothing to read, so the mask is dropped.
+#[test]
+fn a_missing_denied_file_in_a_read_only_folder_gets_no_mask() {
+    let temp_dir = TempDir::new().expect("temp dir");
+    let home = temp_dir.path().join("home");
+    let dot_codex = home.join(".codex");
+    std::fs::create_dir_all(&dot_codex).expect("create .codex");
+    let env_file = dot_codex.join(".env");
+
+    let mut args = empty_bwrap_args();
+    args.args.extend(self_mount("--bind", &home));
+    args.args.extend(self_mount("--ro-bind", &dot_codex));
+
+    append_unreadable_root_args(&mut args, &env_file, &[home]).expect("unreadable root args");
+
+    let env_file = path_to_string(&env_file);
+    assert!(
+        !args.args.iter().any(|arg| arg == &env_file),
+        "a mask bubblewrap cannot place is a session that never starts: {:#?}",
+        args.args
+    );
+    assert!(
+        args.synthetic_mount_targets.is_empty(),
+        "nothing may be created on the host for a mask that is not placed: {:#?}",
+        args.synthetic_mount_targets
+    );
+}
+
+/// The other half: in a folder the command can write to, the mask is what keeps it from
+/// creating the denied name, and it stays.
+#[test]
+fn a_missing_denied_file_in_a_writable_folder_keeps_its_mask() {
+    let temp_dir = TempDir::new().expect("temp dir");
+    let home = temp_dir.path().join("home");
+    let dot_codex = home.join(".codex");
+    std::fs::create_dir_all(&dot_codex).expect("create .codex");
+    let env_file = dot_codex.join(".env");
+
+    let mut args = empty_bwrap_args();
+    args.args.extend(self_mount("--bind", &home));
+
+    append_unreadable_root_args(&mut args, &env_file, &[home]).expect("unreadable root args");
+
+    let env_file = path_to_string(&env_file);
+    assert!(
+        args.args
+            .windows(3)
+            .any(|window| window[0] == "--ro-bind-data" && window[2] == env_file),
+        "a writable folder keeps the empty-file mask for a denied name that is not there: {:#?}",
+        args.args
+    );
+}
+
+/// The whole plan for the reported case: the project is the home folder, its `.codex` is the
+/// read-only project `.codex`, and the private files there are denied, some present, some not.
+/// Every mount has to be one bubblewrap can make, and a private file that is there stays hidden.
+#[test]
+fn a_session_started_in_the_home_folder_gets_a_plan_bubblewrap_can_make() {
+    let temp_dir = TempDir::new().expect("temp dir");
+    let home = temp_dir.path().canonicalize().expect("canonical temp dir");
+    let dot_codex = home.join(".codex");
+    std::fs::create_dir_all(&dot_codex).expect("create .codex");
+    let auth = dot_codex.join("auth.json");
+    std::fs::write(&auth, "{}").expect("write auth.json");
+    let env_file = dot_codex.join(".env");
+    let credentials = dot_codex.join(".credentials.json");
+
+    let special = |value, access| FileSystemSandboxEntry {
+        path: FileSystemPath::Special { value },
+        access,
+        missing_path_behavior: None,
+    };
+    let deny = |path: &Path| FileSystemSandboxEntry {
+        path: AbsolutePathBuf::from_absolute_path(path)
+            .expect("absolute path")
+            .into(),
+        access: FileSystemAccessMode::Deny,
+        missing_path_behavior: None,
+    };
+    let policy = FileSystemSandboxPolicy::restricted(vec![
+        special(FileSystemSpecialPath::Root, FileSystemAccessMode::Read),
+        special(
+            FileSystemSpecialPath::project_roots(/*subpath*/ None),
+            FileSystemAccessMode::Write,
+        ),
+        special(
+            FileSystemSpecialPath::project_roots(Some(".codex".into())),
+            FileSystemAccessMode::Read,
+        ),
+        deny(&auth),
+        deny(&env_file),
+        deny(&credentials),
+    ]);
+
+    let args =
+        create_filesystem_args(&policy, &home, BwrapOptions::default()).expect("filesystem args");
+
+    for missing in [&env_file, &credentials] {
+        let missing = path_to_string(missing);
+        assert!(
+            !args.args.iter().any(|arg| arg == &missing),
+            "a missing private file in the read-only .codex gets no mount: {:#?}",
+            args.args
+        );
+    }
+    let auth = path_to_string(&auth);
+    assert!(
+        args.args
+            .windows(3)
+            .any(|window| window[0] == "--ro-bind-data" && window[2] == auth),
+        "a private file that is there stays hidden: {:#?}",
+        args.args
+    );
+    assert_no_missing_bind_source(&args.args);
+}

@@ -1998,6 +1998,12 @@ fn append_unreadable_root_args(
     if !unreadable_root.exists() {
         if let Some(first_missing_component) = find_first_non_existent_component(unreadable_root)
             && is_within_allowed_write_paths(&first_missing_component, allowed_write_paths)
+            // boa-codex: a denied name that is not there and sits in a folder the view holds
+            // read-only has nothing to hide and cannot be created from inside, and bubblewrap
+            // cannot create the mask's destination there either. Started from the home folder,
+            // `~/.codex` is the project's read-only `.codex`, and a missing `~/.codex/.env`
+            // stopped every session with `Can't create file at ...: Read-only file system`.
+            && mount_reaches_the_view(&bwrap_args.args, &first_missing_component)
         {
             append_missing_empty_file_bind_data_args(bwrap_args, &first_missing_component)?;
         }
