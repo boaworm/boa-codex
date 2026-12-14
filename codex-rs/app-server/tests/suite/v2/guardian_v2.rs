@@ -407,6 +407,39 @@ async fn parent_response(
     headers: HeaderMap,
     Json(request): Json<Value>,
 ) -> impl IntoResponse {
+    // R3-003 DIAGNOSTIC (to be reverted): which branch does each POST take?
+    eprintln!(
+        "R3-003-DIAG POST model={} review={} child_agent={} root_worker={} counters guardian={} parent={} root={} luna={} luna_done={} tools_mcp={} tools={} last_input={}",
+        request["model"].as_str().unwrap_or("?"),
+        is_review_request(&headers),
+        is_child_agent_request(&headers),
+        state.root_worker,
+        state.guardian_reviews.load(Ordering::SeqCst),
+        state.parent_requests.load(Ordering::SeqCst),
+        state.root_requests.load(Ordering::SeqCst),
+        state
+            .luna_requests
+            .lock()
+            .map(|requests| requests.len())
+            .unwrap_or(usize::MAX),
+        state.luna_completions.load(Ordering::Relaxed),
+        request["tools"].to_string().contains(&format!(
+            "mcp__{}",
+            state.mcp_server_name.unwrap_or(TEST_SERVER_NAME)
+        )),
+        request["tools"]
+            .as_array()
+            .map(|tools| tools.len())
+            .unwrap_or(usize::MAX),
+        one_line(
+            &request["input"]
+                .as_array()
+                .and_then(|items| items.last())
+                .map(|item| item.to_string())
+                .unwrap_or_default(),
+            200,
+        ),
+    );
     let events = if request["input"].as_array().is_some_and(|input| {
         input
             .last()
@@ -612,6 +645,17 @@ async fn parent_response(
     )
 }
 
+/// R3-003 DIAGNOSTIC (to be reverted): collapse a JSON blob to one short line for the log.
+fn one_line(text: &str, limit: usize) -> String {
+    let flat = text.replace('\n', " ");
+    let flat = flat.trim();
+    if flat.chars().count() > limit {
+        format!("{}...", flat.chars().take(limit).collect::<String>())
+    } else {
+        flat.to_owned()
+    }
+}
+
 async fn luna_response(state: &MockResponsesState, request: Value) -> Vec<Value> {
     // A classification request no longer names the thread it scores: the cache key that scoped it to a
     // thread is session identity and stays home from an endpoint that is not the first-party service.
@@ -622,6 +666,48 @@ async fn luna_response(state: &MockResponsesState, request: Value) -> Vec<Value>
         let input = request["input"].to_string();
         input.contains("spawn_agent") || input.contains("followup_task")
     };
+    // R3-003 DIAGNOSTIC (to be reverted): what does a classification request look like, and does the
+    // root-sample heuristic keep it out of the recorded list?
+    eprintln!(
+        "R3-003-DIAG LUNA root_worker={} is_root_sample={} recorded={} scored={} items={} fragments={} kinds={} last={}",
+        state.root_worker,
+        is_root_sample,
+        state
+            .luna_requests
+            .lock()
+            .map(|requests| requests.len())
+            .unwrap_or(usize::MAX),
+        state.luna_completions.load(Ordering::Relaxed),
+        request["input"]
+            .as_array()
+            .map(|items| items.len())
+            .unwrap_or(usize::MAX),
+        sync_review_fragments(&request).len(),
+        request["input"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .map(|item| {
+                        format!(
+                            "{}({})",
+                            item["type"].as_str().unwrap_or("?"),
+                            item["role"].as_str().unwrap_or("-")
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",")
+            })
+            .unwrap_or_default(),
+        one_line(
+            &request["input"]
+                .as_array()
+                .and_then(|i| i.last())
+                .unwrap_or(&Value::Null)
+                .to_string(),
+            300
+        ),
+    );
     if !is_root_sample {
         let index = {
             let mut requests = state.luna_requests.lock().expect("Luna request lock");

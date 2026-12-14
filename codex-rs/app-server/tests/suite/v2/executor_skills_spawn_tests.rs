@@ -13,6 +13,7 @@ use codex_app_server_protocol::ListMcpServerStatusParams;
 use codex_app_server_protocol::ListMcpServerStatusResponse;
 use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::SelectedCapabilityRoot;
+use codex_app_server_protocol::ThreadListParams;
 use codex_app_server_protocol::ThreadListResponse;
 use codex_app_server_protocol::ThreadSourceKind;
 use codex_app_server_protocol::ThreadStartParams;
@@ -36,7 +37,7 @@ use wiremock::matchers::path;
 ///
 /// A model request carries no thread id for an endpoint that is not the first-party service, so a
 /// spawned agent is found where it is registered rather than on the request it sends.
-async fn spawned_thread_ids(app: &mut TestAppServer) -> Result<Vec<String>> {
+async fn spawned_thread_ids(app: &mut TestAppServer, parent_id: &str) -> Result<Vec<String>> {
     let params = serde_json::from_value(json!({
         "sourceKinds": [ThreadSourceKind::SubAgentThreadSpawn],
         "limit": 50,
@@ -44,6 +45,58 @@ async fn spawned_thread_ids(app: &mut TestAppServer) -> Result<Vec<String>> {
     let listed: ThreadListResponse = app
         .request(|request_id| ClientRequest::ThreadList { request_id, params })
         .await?;
+    // R3-003 DIAGNOSTIC (to be reverted): where is the spawned agent registered, if anywhere?
+    eprintln!(
+        "R3-003-DIAG SPAWNED thread_spawn count={} next_cursor={:?}",
+        listed.data.len(),
+        listed.next_cursor
+    );
+    for thread in &listed.data {
+        eprintln!(
+            "R3-003-DIAG SPAWNED thread_spawn thread={}",
+            serde_json::to_string(thread)?
+        );
+    }
+    for (name, extra) in [
+        (
+            "indexed",
+            json!({"sourceKinds": [ThreadSourceKind::SubAgentThreadSpawn], "useStateDbOnly": true}),
+        ),
+        (
+            "children",
+            json!({"parentThreadId": parent_id, "useStateDbOnly": true}),
+        ),
+        (
+            "every_kind",
+            json!({"sourceKinds": [
+            ThreadSourceKind::SubAgent,
+            ThreadSourceKind::SubAgentReview,
+            ThreadSourceKind::SubAgentCompact,
+            ThreadSourceKind::SubAgentThreadSpawn,
+            ThreadSourceKind::SubAgentOther,
+            ThreadSourceKind::AppServer,
+            ThreadSourceKind::Cli
+        ], "useStateDbOnly": true}),
+        ),
+    ] {
+        let mut query = extra;
+        query["limit"] = json!(50);
+        let params: ThreadListParams = serde_json::from_value(query)?;
+        let listed: ThreadListResponse = app
+            .request(|request_id| ClientRequest::ThreadList { request_id, params })
+            .await?;
+        eprintln!(
+            "R3-003-DIAG SPAWNED {name} count={} next_cursor={:?}",
+            listed.data.len(),
+            listed.next_cursor
+        );
+        for thread in &listed.data {
+            eprintln!(
+                "R3-003-DIAG SPAWNED {name} thread={}",
+                serde_json::to_string(thread)?
+            );
+        }
+    }
     Ok(listed.data.iter().map(|thread| thread.id.clone()).collect())
 }
 
@@ -229,7 +282,7 @@ async fn spawned_agent_inherits_selected_executor_skill(
     let requests = responses::received_responses_requests(&server).await;
     let mut catalogs = Vec::new();
     // The child's thread is found where it is registered, because no request names it.
-    let child_thread_ids = spawned_thread_ids(&mut app_server).await?;
+    let child_thread_ids = spawned_thread_ids(&mut app_server, &parent_id).await?;
     let child_thread_id = child_thread_ids
         .first()
         .cloned()

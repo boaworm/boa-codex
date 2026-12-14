@@ -47,6 +47,15 @@ async fn reviewer_thread_ids(app: &mut TestAppServer) -> Result<Vec<String>> {
         let listed: ThreadListResponse = app
             .request(|request_id| ClientRequest::ThreadList { request_id, params })
             .await?;
+        // R3-003 DIAGNOSTIC (to be reverted): every thread the listing for this kind returns.
+        for thread in &listed.data {
+            eprintln!(
+                "R3-003-DIAG REVIEWER kind={} count={} thread={}",
+                serde_json::to_string(&kind).unwrap_or_default(),
+                listed.data.len(),
+                serde_json::to_string(thread).unwrap_or_default(),
+            );
+        }
         ids.extend(
             listed
                 .data
@@ -57,6 +66,22 @@ async fn reviewer_thread_ids(app: &mut TestAppServer) -> Result<Vec<String>> {
     }
     ids.sort();
     ids.dedup();
+    // R3-003 DIAGNOSTIC (to be reverted): the unfiltered listing, to see a reviewer that is
+    // registered under a source kind these two queries do not ask for.
+    let params = serde_json::from_value(json!({ "limit": 50, "useStateDbOnly": true }))?;
+    let listed: ThreadListResponse = app
+        .request(|request_id| ClientRequest::ThreadList { request_id, params })
+        .await?;
+    eprintln!(
+        "R3-003-DIAG REVIEWER unfiltered count={}",
+        listed.data.len()
+    );
+    for thread in &listed.data {
+        eprintln!(
+            "R3-003-DIAG REVIEWER any thread={}",
+            serde_json::to_string(thread).unwrap_or_default(),
+        );
+    }
     Ok(ids)
 }
 

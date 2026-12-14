@@ -25,6 +25,17 @@ use std::time::Duration;
 use tempfile::TempDir;
 use tokio::time::timeout;
 
+/// R3-003 DIAGNOSTIC (to be reverted): keep one JSON blob on one short line.
+fn one_line(text: &str, limit: usize) -> String {
+    let flat = text.replace('\n', " ");
+    let flat = flat.trim();
+    if flat.chars().count() > limit {
+        format!("{}...", flat.chars().take(limit).collect::<String>())
+    } else {
+        flat.to_owned()
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn managed_unified_exec_disabled_preserves_approved_command_execution() -> Result<()> {
     skip_if_no_network!(Ok(()));
@@ -81,6 +92,23 @@ decision = "prompt"
         .with_codex_home(home.path())
         .build_initialized_with_timeout(read_timeout)
         .await?;
+    // R3-003 DIAGNOSTIC (to be reverted): did the managed requirements layer load at all? If the
+    // server reports no requirements, the `[[rules.prefix_rules]]` entry in the fixture's
+    // requirements.toml never reached the process and no approval can be expected.
+    let requirements_id = app.send_request("configRequirements/read", None).await?;
+    match timeout(
+        read_timeout,
+        app.read_response::<serde_json::Value>(requirements_id),
+    )
+    .await
+    {
+        Ok(Ok(requirements)) => eprintln!(
+            "R3-003-DIAG REQUIREMENTS ok={}",
+            one_line(&requirements.to_string(), 1500)
+        ),
+        Ok(Err(err)) => eprintln!("R3-003-DIAG REQUIREMENTS failed={err:#}"),
+        Err(_) => eprintln!("R3-003-DIAG REQUIREMENTS no answer"),
+    }
     let environment_id = app.auto_env_params()?.environment_id;
     let thread = app.start_thread(ThreadStartParams::default()).await?.thread;
     let request_id = app
