@@ -1,5 +1,6 @@
 //! Exercises EMA activation and registration ownership through real configuration layers.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -208,6 +209,10 @@ client_id = "mcp-client"
         workspace.path().join(".codex/config.toml"),
         format!("[mcp_servers.enterprise]\nauth = {project_auth:?}\n"),
     )?;
+    // A file inside the project may not declare an MCP server until the user has approved that
+    // exact declaration; without the approval the declaration is dropped on the way in and the
+    // rule under test never sees it.
+    approve_project_mcp_server(home.path(), &format!("auth = {project_auth:?}"))?;
     let error = builder
         .build()
         .await
@@ -218,5 +223,21 @@ client_id = "mcp-client"
         message.ends_with("one non-project config layer"),
         "{message}"
     );
+    Ok(())
+}
+
+/// Writes the user's `[mcp_server_approvals.enterprise]` for one project declaration.
+fn approve_project_mcp_server(home: &Path, declaration: &str) -> Result<()> {
+    let declaration: toml::Value = toml::from_str(declaration)?;
+    let hash = codex_config::version_for_toml(&declaration);
+    let path = home.join("config.toml");
+    let mut text = std::fs::read_to_string(&path)?;
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(&format!(
+        "\n[mcp_server_approvals.enterprise]\nhash = \"{hash}\"\n"
+    ));
+    std::fs::write(&path, text)?;
     Ok(())
 }
