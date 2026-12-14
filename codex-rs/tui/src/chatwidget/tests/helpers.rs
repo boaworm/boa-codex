@@ -279,6 +279,21 @@ pub(crate) fn set_active_cell(chat: &mut ChatWidget, cell: Box<dyn HistoryCell>)
     chat.transcript.active_cell = Some(cell);
 }
 
+/// boa-codex: starting a session asks before it loads a `.codex` folder or an `AGENTS.md` found
+/// above the cwd (`crate::parent_items`), and a `--lib` test has nobody to answer it: opening the
+/// question installs a terminal input reader, and there is no terminal here, so the question
+/// fails and the session never starts. The question walks the folders above the cwd and stops at
+/// `/`, so whether it is asked at all depends on what the host keeps above the folder
+/// [`test_config`] gives every widget - on a machine with `/tmp/.codex`, it always is. A test that
+/// walks a session transition declines the question here. Only outside *reads* are lifted, so
+/// writes stay confined, which is what those tests measure.
+pub(crate) fn decline_the_parent_item_question(chat: &mut ChatWidget) {
+    chat.config
+        .features
+        .enable(codex_features::Feature::AllowOutsideReads)
+        .expect("a test configuration can lift outside reads");
+}
+
 // ChatWidget may emit other `Op`s (e.g. history/logging updates) on the same channel; this helper
 // filters until we see a submission op.
 pub(super) fn next_submit_op(op_rx: &mut tokio::sync::mpsc::UnboundedReceiver<Op>) -> Op {
