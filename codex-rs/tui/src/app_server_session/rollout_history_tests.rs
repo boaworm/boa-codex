@@ -43,7 +43,12 @@ async fn resume_with_saved_server_profile() -> Result<()> {
     let home = tempfile::tempdir()?;
     std::fs::write(
         home.path().join("config.toml"),
-        "default_permissions = \":workspace\"\n[permissions.server-only]\nextends = \":read-only\"\n",
+        // While the cwd confinement is active a model never answers an approval prompt, so
+        // `approvals_reviewer` is forced back to `user` however it was saved
+        // (`core/src/config/mod.rs`, "is ignored: while the cwd confinement is active"). This
+        // test is about the saved reviewer surviving a resume, so lift the confinement the way
+        // the product's own warning tells a user to.
+        "default_permissions = \":workspace\"\nfeatures.allow_outside_writes = true\n[permissions.server-only]\nextends = \":read-only\"\n",
     )?;
     let config = build_config(&home).await;
     let client_config = ConfigBuilder::default()
