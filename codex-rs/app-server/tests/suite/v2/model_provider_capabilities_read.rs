@@ -18,9 +18,15 @@ async fn read_local_endpoint_provider_capabilities() -> Result<()> {
     // `amazon-bedrock` / `amazon-bedrock-runtime` cases that lived here are retired ids, so a
     // configured local endpoint stands in: an OpenAI-compatible server gets neither capability.
     let codex_home = TempDir::new()?;
+    // boa-codex: a `[model_providers.<id>]` block alone does not make the endpoint usable —
+    // `register_providers` only lets a session fall back to an id that `local_endpoints`
+    // names (`model-provider-info/src/lib.rs`), so without the line the spawned server exits
+    // with "no model provider is configured" before the first request.
     std::fs::write(
         codex_home.path().join("config.toml"),
-        "[model_providers.office]\nname = \"Office gateway\"\nbase_url = \"http://127.0.0.1:9/v1\"\n",
+        "local_endpoints = [\"office\"]\n\
+         [model_providers.office]\nname = \"Office gateway\"\n\
+         base_url = \"http://127.0.0.1:9/v1\"\n",
     )?;
     let mut mcp = TestAppServer::builder()
         .with_codex_home(codex_home.path())

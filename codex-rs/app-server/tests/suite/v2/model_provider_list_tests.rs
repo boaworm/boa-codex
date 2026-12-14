@@ -66,6 +66,10 @@ async fn list_local_endpoint_and_custom_providers_with_editable_settings() -> Re
     std::fs::write(
         home.path().join("config.toml"),
         r#"
+# boa-codex: every provider a session may fall back to has to be named in `local_endpoints`
+# (`model-provider-info/src/lib.rs`, `register_providers`); a `[model_providers.<id>]` block on
+# its own leaves the spawned server with no provider and it exits before answering.
+local_endpoints = ["office", "basic", "external", "query", "team"]
 [model_providers.office]
 name = "Office gateway"
 base_url = "http://127.0.0.1:9/v1"
