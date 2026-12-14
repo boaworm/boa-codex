@@ -5,10 +5,124 @@ use codex_utils_cargo_bin::runfiles;
 use pretty_assertions::assert_eq;
 use socks5_protocol::CommandRequest;
 use socks5_protocol::sync::FromIO;
+use std::io;
+use std::os::unix::process::CommandExt;
+use std::sync::OnceLock;
 use tokio::io::AsyncBufReadExt;
 use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWriteExt;
 use tokio::io::BufReader;
+
+/// What this host must allow before the transparent TCP launcher can run at all:
+/// the private user and network namespace `tcp_namespace::create()` asks for, and
+/// the TUN device it attaches. Both are host capabilities rather than product
+/// behaviour, so the tests skip with a printed reason when one is missing.
+///
+/// The namespace probe is the same `unshare(2)` call the launcher's setup stage
+/// makes, run in a forked child that reports the result and exits before exec, so
+/// the test process itself keeps its own namespaces. It is probed once per test
+/// process; a host that restricts unprivileged user namespaces (Ubuntu keeps
+/// `apparmor_restrict_unprivileged_userns` on) refuses exactly that call.
+/// A host that allowed the namespaces but refused the ID map writes that follow
+/// would still run these tests, and the launcher names that step in its error.
+fn managed_tcp_skip_reason() -> Option<&'static str> {
+    static REASON: OnceLock<Option<String>> = OnceLock::new();
+    REASON
+        .get_or_init(|| private_namespace_skip_reason().or_else(tun_device_skip_reason))
+        .as_deref()
+}
+
+fn private_namespace_skip_reason() -> Option<String> {
+    let mut command = std::process::Command::new("/bin/true");
+    unsafe {
+        // SAFETY: the child calls `unshare(2)` and `_exit(2)`, both
+        // async-signal-safe, and never returns to the inherited runtime. A
+        // refused namespace reaches the parent as the spawn error, with its
+        // errno, which is what `codex sandbox --transparent-tcp` would hit.
+        command.pre_exec(|| {
+            let flags = libc::CLONE_NEWUSER | libc::CLONE_NEWNET;
+            if libc::unshare(flags) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            libc::_exit(0);
+        });
+    }
+    match command.spawn() {
+        // The child answers before exec, so reaching this point already means
+        // `unshare(2)` returned. A wait failure only says another reaper took the
+        // child, which must not skip these tests on a host that allowed it.
+        Ok(mut child) => match child.wait() {
+            Ok(status) if status.success() => None,
+            Ok(status) => Some(format!(
+                "this host refused the private user and network namespace that transparent TCP \
+                 needs: the namespace probe child exited with {status}"
+            )),
+            Err(err) => {
+                eprintln!("transparent TCP namespace probe child could not be waited for: {err}");
+                None
+            }
+        },
+        Err(err) => Some(format!(
+            "{}{}",
+            namespace_unavailable_reason(&err),
+            codex_linux_sandbox::apparmor_userns_denial_hint(&err).unwrap_or_default()
+        )),
+    }
+}
+
+/// The first half of the reason a refused namespace prints, kept apart so the
+/// whole line can be checked without a host that refuses one.
+fn namespace_unavailable_reason(error: &io::Error) -> String {
+    format!(
+        "this host cannot create the private user and network namespace that transparent TCP \
+         needs: unshare(CLONE_NEWUSER | CLONE_NEWNET): {error}"
+    )
+}
+
+/// Check the line a refusing host prints, without needing one. The launcher
+/// reports the same refusal through `tcp_namespace::create()`.
+#[test]
+fn the_namespace_skip_reason_names_the_setting_a_host_restricts() {
+    let refused = io::Error::from_raw_os_error(libc::EPERM);
+    let reason = format!(
+        "{}{}",
+        namespace_unavailable_reason(&refused),
+        codex_linux_sandbox::apparmor_userns_denial_hint(&refused).unwrap_or_default()
+    );
+    eprintln!("namespace skip reason on a refusing host: {reason}");
+    assert!(
+        reason.contains(
+            "unshare(CLONE_NEWUSER | CLONE_NEWNET): Operation not permitted (os error 1)"
+        ),
+        "{reason}"
+    );
+    assert_eq!(
+        reason.contains("apparmor_restrict_unprivileged_userns"),
+        std::fs::read_to_string("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
+            .is_ok_and(|value| value.trim() == "1"),
+        "{reason}"
+    );
+}
+
+fn tun_device_skip_reason() -> Option<String> {
+    // Container device policies can expose the node but deny opening it.
+    match std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/net/tun")
+    {
+        Ok(_) => None,
+        Err(err)
+            if matches!(
+                err.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+            ) || err.raw_os_error() == Some(libc::ENODEV) =>
+        {
+            Some(format!("/dev/net/tun is unavailable: {err}"))
+        }
+        Err(err) => panic!("failed to open /dev/net/tun: {err}"),
+    }
+}
 
 #[tokio::test]
 async fn transparent_tcp_rejects_incompatible_options_and_untrusted_proxy_ports() {
@@ -53,21 +167,9 @@ async fn managed_tcp_native_client_uses_attributed_socks_and_preserves_restricti
     pid_options: &[&str],
     kill_relay: bool,
 ) {
-    // Container device policies can expose the node but deny opening it.
-    if let Err(err) = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open("/dev/net/tun")
-    {
-        if matches!(
-            err.kind(),
-            std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
-        ) || err.raw_os_error() == Some(libc::ENODEV)
-        {
-            eprintln!("skipping transparent TCP integration test: /dev/net/tun: {err}");
-            return;
-        }
-        panic!("failed to open /dev/net/tun: {err}");
+    if let Some(reason) = managed_tcp_skip_reason() {
+        eprintln!("skipping managed TCP sandbox test: {reason}");
+        return;
     }
     let mut env = create_env_from_core_vars();
     strip_proxy_env(&mut env);
