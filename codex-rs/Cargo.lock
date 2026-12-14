@@ -3027,6 +3027,7 @@ dependencies = [
  "codex-mcp",
  "codex-plugin",
  "codex-protocol",
+ "codex-test-provider-support",
  "codex-utils-absolute-path",
  "codex-utils-path-uri",
  "core_test_support",

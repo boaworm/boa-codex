@@ -1,5 +1,15 @@
 use std::sync::Arc;
 
+// Local patch: registers a local endpoint for this test binary, which builds a `Config` with
+// no provider. See `test-provider-support`.
+use codex_test_provider_support as _;
+
+// The same codex-home guard the unit tests use; one copy, see `src/test_support.rs`.
+#[path = "../src/test_support.rs"]
+mod test_support;
+
+use test_support::assert_test_codex_home;
+
 use codex_config::test_support::loader_overrides_with_system_requirements;
 use codex_core::McpManager;
 use codex_core::config::Config;
@@ -30,6 +40,7 @@ async fn hosted_plugin_runtime_is_not_contributed_for_chatgpt_auth() -> TestResu
         ])
         .build()
         .await?;
+    assert_test_codex_home(&config);
     let auth = CodexAuth::create_dummy_chatgpt_auth_for_testing();
     let manager = installed_manager(&config, Some(auth.clone()));
 
@@ -60,6 +71,7 @@ async fn runtime_overlay_removes_disabled_reserved_server() -> TestResult {
         ))
         .build()
         .await?;
+    assert_test_codex_home(&config);
     let auth = CodexAuth::create_dummy_chatgpt_auth_for_testing();
     let manager = installed_manager(&config, Some(auth.clone()));
 
@@ -98,6 +110,7 @@ async fn reserved_config_is_removed_without_an_extension() -> TestResult {
         ])
         .build()
         .await?;
+    assert_test_codex_home(&config);
     let auth = CodexAuth::create_dummy_chatgpt_auth_for_testing();
     let manager = McpManager::new(Arc::new(plugins_manager_for_config(
         &config,
@@ -120,6 +133,7 @@ async fn later_extension_can_remove_same_name_registration() -> TestResult {
         .cli_overrides(vec![("features.apps".to_string(), true.into())])
         .build()
         .await?;
+    assert_test_codex_home(&config);
     let auth = CodexAuth::create_dummy_chatgpt_auth_for_testing();
     let mut builder = ExtensionRegistryBuilder::new();
     codex_mcp_extension::install(&mut builder);
@@ -148,6 +162,7 @@ async fn hosted_apps_mcp_requires_chatgpt_auth() -> TestResult {
         .cli_overrides(vec![("features.apps".to_string(), true.into())])
         .build()
         .await?;
+    assert_test_codex_home(&config);
     let auth = CodexAuth::from_api_key("test");
     let manager = installed_manager(&config, Some(auth.clone()));
 
@@ -172,6 +187,7 @@ async fn disabled_apps_remove_reserved_server_config_for_all_hosts() -> TestResu
         ])
         .build()
         .await?;
+    assert_test_codex_home(&config);
     let managers = [
         installed_manager(&config, /*auth*/ None),
         McpManager::new(Arc::new(plugins_manager_for_config(

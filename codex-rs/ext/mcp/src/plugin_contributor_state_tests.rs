@@ -3,6 +3,7 @@
 use super::*;
 use crate::PluginProviders;
 use crate::plugin_contributor::PluginContributor;
+use crate::test_support::assert_test_codex_home;
 use codex_core::config::ConfigBuilder;
 use codex_core_plugins::ExecutorPluginProvider;
 use codex_core_plugins::PluginCatalog;
@@ -210,6 +211,7 @@ async fn projection_respects_discovery_mode_and_preserves_enabled_plugins() -> a
         .fallback_cwd(Some(home.path().to_path_buf()))
         .build()
         .await?;
+    assert_test_codex_home(&config);
     config.features.enable(Feature::Plugins)?;
     let environments = Arc::new(EnvironmentManager::default_for_tests());
     let roots = vec![SelectedCapabilityRoot {
@@ -376,6 +378,7 @@ async fn projection_respects_discovery_mode_and_preserves_enabled_plugins() -> a
         .fallback_cwd(Some(home.path().to_path_buf()))
         .build()
         .await?;
+    assert_test_codex_home(&config);
     config.features.enable(Feature::Plugins)?;
     config
         .features

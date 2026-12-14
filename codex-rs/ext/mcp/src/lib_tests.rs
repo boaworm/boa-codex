@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::assert_test_codex_home;
 use codex_core::config::ConfigBuilder;
 use codex_extension_api::ExtensionData;
 use codex_extension_api::ExtensionDataInit;
@@ -17,6 +18,7 @@ async fn hosted_plugin_runtime_removes_the_hosted_apps_server()
         ])
         .build()
         .await?;
+    assert_test_codex_home(&config);
     let thread_init = ExtensionDataInit::new();
     let thread_store = ExtensionData::new("thread");
 

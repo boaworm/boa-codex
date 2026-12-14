@@ -1,3 +1,13 @@
+// Local patch: registers a local endpoint for this test binary, which builds a `Config` with
+// no provider. See `test-provider-support`.
+use codex_test_provider_support as _;
+
+// The same codex-home guard the unit tests use; one copy, see `src/test_support.rs`.
+#[path = "../src/test_support.rs"]
+mod test_support;
+
+use test_support::assert_test_codex_home;
+
 use codex_config::AppToolApproval;
 use codex_config::McpServerToolConfig;
 use codex_config::test_support::loader_overrides_with_system_requirements;
@@ -81,6 +91,7 @@ command = "expected-command"
         ))
         .build()
         .await?;
+    assert_test_codex_home(&config);
 
     let contributions = selected_plugin_contributions(&config, plugin_root.path()).await?;
 
@@ -135,6 +146,7 @@ async fn selected_plugin_package_is_contributed_without_servers_or_connectors() 
         .fallback_cwd(Some(codex_home.path().to_path_buf()))
         .build()
         .await?;
+    assert_test_codex_home(&config);
 
     let contributions = raw_selected_plugin_contributions(&config, plugin_root.path()).await?;
     let package = contributions
@@ -195,6 +207,7 @@ async fn denied_malformed_plugin_retains_identity_without_capabilities() -> Test
             .fallback_cwd(Some(codex_home.path().to_path_buf()))
             .build()
             .await?;
+        assert_test_codex_home(&config);
         config.features.set_enabled(Feature::ExecutorCapabilityDiscovery, discovery_enabled)?;
 
         let expected = if expected_denied {
@@ -316,6 +329,7 @@ async fn selected_root_ownership_retries_errors_and_caches_success() -> TestResu
             .fallback_cwd(Some(codex_home.path().to_path_buf()))
             .build()
             .await?;
+        assert_test_codex_home(&config);
         // Neither incomplete nor legacy complete discovery proves that a marker is absent.
         // The scoped metadata probe fails here; later readable roots must retry ownership.
         let discovery = (phase < 2).then(|| {
@@ -405,6 +419,7 @@ plugins = false
         ))
         .build()
         .await?;
+    assert_test_codex_home(&config);
     assert!(!config.features.enabled(Feature::Plugins));
 
     let direct = raw_selected_plugin_contributions(&config, plugin_root.path()).await?;
@@ -498,6 +513,7 @@ default_tools_approval_mode = "auto"
         .fallback_cwd(Some(codex_home.path().to_path_buf()))
         .build()
         .await?;
+    assert_test_codex_home(&config);
     let existing = selected_plugin_contributions(&config, plugin_root.path()).await?;
     let mut servers = raw_selected_plugin_contributions(&config, plugin_root.path())
         .await?
