@@ -678,6 +678,408 @@ fn missing_read_only_subpath_uses_empty_file_bind_data() {
     );
 }
 
+/// boa-codex: a protected name that exists while the arguments are built is bound read-only, but
+/// the bind reads a path that a writable root can write to, and the empty mount target left by a
+/// sandbox that mounted over a *missing* name is removed again when that sandbox's command exits.
+/// Bubblewrap stops on a bind source that is gone with "Can't find source path", which is how an
+/// extra writable root without `.agents` failed a session at `thread/start`, so the source is
+/// read again before the exec and becomes the mount a name that never existed gets.
+#[test]
+fn protected_name_that_is_gone_before_bwrap_mounts_it_is_masked_instead() {
+    let temp_dir = TempDir::new().expect("temp dir");
+    let project = temp_dir.path().join("project");
+    let agents = project.join(".agents");
+    std::fs::create_dir_all(&agents).expect("create .agents");
+    std::fs::write(agents.join("instructions.md"), "instructions").expect("write instructions");
+
+    let mut args = empty_bwrap_args();
+    append_read_only_subpath_args(&mut args, &agents, &[project.clone()], &BTreeSet::new())
+        .expect("read-only subpath args");
+    assert_read_only_bind(&args.args, &agents);
+    assert_eq!(args.reread_mount_sources.len(), 1);
+
+    std::fs::remove_dir_all(&agents).expect("remove the .agents mount target");
+    refresh_reread_mount_sources(&mut args).expect("refresh mount sources");
+
+    assert!(
+        !is_read_only_bound(&args.args, &agents),
+        "a source that is gone must not stay a bind: {:#?}",
+        args.args
+    );
+    assert_empty_directory_mounted_read_only(&args.args, &agents);
+    assert_eq!(synthetic_mount_target_paths(&args), vec![agents.clone()]);
+    assert_no_missing_bind_source(&args.args);
+}
+
+/// The protection is the read-only mount, so a `.agents` that is still there keeps its bind - the
+/// command inside the sandbox must keep reading it - and only gains a hold that stops another
+/// sandbox's cleanup from removing the directory out from under the mount.
+#[test]
+fn protected_name_that_is_there_keeps_its_bind_and_is_held() {
+    let temp_dir = TempDir::new().expect("temp dir");
+    let project = temp_dir.path().join("project");
+    let agents = project.join(".agents");
+    std::fs::create_dir_all(&agents).expect("create .agents");
+    std::fs::write(agents.join("instructions.md"), "instructions").expect("write instructions");
+
+    let mut args = empty_bwrap_args();
+    append_read_only_subpath_args(&mut args, &agents, &[project.clone()], &BTreeSet::new())
+        .expect("read-only subpath args");
+    refresh_reread_mount_sources(&mut args).expect("refresh mount sources");
+
+    assert_read_only_bind(&args.args, &agents);
+    let agents_path = path_to_string(&agents);
+    assert!(
+        !args
+            .args
+            .windows(4)
+            .any(|window| window == ["--perms", "555", "--tmpfs", agents_path.as_str()]),
+        "a .agents with content must not be hidden behind an empty directory: {:#?}",
+        args.args
+    );
+    assert_eq!(args.synthetic_mount_targets.len(), 1);
+    let target = &args.synthetic_mount_targets[0];
+    assert_eq!(target.kind(), SyntheticMountTargetKind::ReadOnlyBind);
+    assert!(
+        !target.should_remove_after_bwrap(&std::fs::symlink_metadata(&agents).expect("metadata")),
+        "the host directory belongs to somebody else, so cleanup must leave it alone",
+    );
+    assert_no_missing_bind_source(&args.args);
+}
+
+/// A root that never had the name is masked, which is what keeps a command from creating it, and
+/// there is no source to lose.
+#[test]
+fn writable_root_without_the_protected_name_never_binds_it() {
+    let temp_dir = TempDir::new().expect("temp dir");
+    let extra = temp_dir.path().join("extra");
+    std::fs::create_dir_all(&extra).expect("create extra");
+    let agents = extra.join(".agents");
+
+    let mut args = empty_bwrap_args();
+    append_read_only_subpath_args(&mut args, &agents, &[extra.clone()], &BTreeSet::new())
+        .expect("read-only subpath args");
+
+    assert_empty_directory_mounted_read_only(&args.args, &agents);
+    assert!(
+        !is_read_only_bound(&args.args, &agents),
+        "a missing name must never be bound: {:#?}",
+        args.args
+    );
+    assert!(
+        args.reread_mount_sources.is_empty(),
+        "nothing was mounted from the host, so nothing has to be read again"
+    );
+    refresh_reread_mount_sources(&mut args).expect("refresh mount sources");
+    assert_no_missing_bind_source(&args.args);
+}
+
+/// Several roots are decided on their own: the root that has a `.agents` keeps its read-only bind,
+/// the root that has none is masked, and losing the first one still leaves both names unmountable
+/// and unwritable for the command inside the sandbox.
+#[test]
+fn several_writable_roots_are_bound_or_masked_on_their_own() {
+    let temp_dir = TempDir::new().expect("temp dir");
+    let project = temp_dir.path().join("project");
+    let extra = temp_dir.path().join("extra");
+    let project_agents = project.join(".agents");
+    let extra_agents = extra.join(".agents");
+    std::fs::create_dir_all(&project_agents).expect("create project .agents");
+    std::fs::write(project_agents.join("instructions.md"), "instructions").expect("write doc");
+    std::fs::create_dir_all(&extra).expect("create extra");
+
+    let allowed = vec![project.clone(), extra.clone()];
+    let mut args = empty_bwrap_args();
+    for root in &allowed {
+        append_read_only_subpath_args(&mut args, &root.join(".agents"), &allowed, &BTreeSet::new())
+            .expect("read-only subpath args");
+    }
+    assert_read_only_bind(&args.args, &project_agents);
+    assert_empty_directory_mounted_read_only(&args.args, &extra_agents);
+    assert_eq!(args.reread_mount_sources.len(), 1);
+    assert_no_missing_bind_source(&args.args);
+
+    std::fs::remove_dir_all(&project_agents).expect("remove the project .agents");
+    refresh_reread_mount_sources(&mut args).expect("refresh mount sources");
+
+    assert!(!is_read_only_bound(&args.args, &project_agents));
+    assert_empty_directory_mounted_read_only(&args.args, &project_agents);
+    assert_empty_directory_mounted_read_only(&args.args, &extra_agents);
+    assert_no_missing_bind_source(&args.args);
+}
+
+/// The whole argument list for a session like the one that failed: a workspace plus an added
+/// directory, only one of which has an `.agents`.
+#[test]
+fn workspace_with_an_extra_root_without_agents_mounts_no_missing_source() {
+    if codex_uds::prepare_shared_daemon_socket_directory().is_err() {
+        // `create_filesystem_args` starts from the shared daemon socket directory, which needs
+        // `/tmp`; a sandbox without one cannot build any whole argument list. Skip instead of
+        // failing, so this reports the sandbox and still runs for real everywhere else.
+        eprintln!("skipped: no shared daemon socket directory here (no /tmp in this sandbox)");
+        return;
+    }
+    let temp_dir = TempDir::new().expect("temp dir");
+    let project = temp_dir.path().join("project");
+    let extra = temp_dir.path().join("extra");
+    let project_agents = project.join(".agents");
+    std::fs::create_dir_all(&project_agents).expect("create project .agents");
+    std::fs::write(project_agents.join("instructions.md"), "instructions").expect("write doc");
+    std::fs::create_dir_all(&extra).expect("create extra");
+
+    let entry = |path: &Path, access: FileSystemAccessMode| FileSystemSandboxEntry {
+        path: AbsolutePathBuf::from_absolute_path(path)
+            .expect("absolute path")
+            .into(),
+        access,
+        missing_path_behavior: None,
+    };
+    let policy = FileSystemSandboxPolicy::restricted(vec![
+        FileSystemSandboxEntry {
+            path: FileSystemPath::Special {
+                value: FileSystemSpecialPath::Root,
+            },
+            access: FileSystemAccessMode::Read,
+            missing_path_behavior: None,
+        },
+        entry(&project, FileSystemAccessMode::Write),
+        entry(&extra, FileSystemAccessMode::Write),
+    ]);
+
+    let mut args = create_filesystem_args(&policy, temp_dir.path(), BwrapOptions::default())
+        .expect("filesystem args");
+    assert_read_only_bind(&args.args, &project_agents);
+    assert_empty_directory_mounted_read_only(&args.args, &extra.join(".agents"));
+    assert_no_missing_bind_source(&args.args);
+
+    std::fs::remove_dir_all(&project_agents).expect("remove the project .agents");
+    refresh_reread_mount_sources(&mut args).expect("refresh mount sources");
+
+    assert!(
+        !is_read_only_bound(&args.args, &project_agents),
+        "the gone `.agents` must not stay a bind: {:#?}",
+        args.args
+    );
+    assert_empty_directory_mounted_read_only(&args.args, &project_agents);
+    assert_empty_directory_mounted_read_only(&args.args, &extra.join(".agents"));
+    assert_no_missing_bind_source(&args.args);
+}
+
+/// One policy can mount the same name twice: a read grant of `<root>/.agents` (the read-root list)
+/// and the protected name of the writable root that holds it (`append_read_only_subpath_args`)
+/// are decided apart, with the writable bind of the root in between. Rewriting only one of them
+/// would leave the other pointing at the gone source, and the stand-in has to land where the last
+/// mount was, after the writable bind, or the bind of the root would cover it again.
+#[test]
+fn every_mount_of_a_gone_protected_name_is_replaced_by_one_mask_after_the_root_bind() {
+    let temp_dir = TempDir::new().expect("temp dir");
+    let project = temp_dir.path().join("project");
+    let agents = project.join(".agents");
+    std::fs::create_dir_all(&agents).expect("create .agents");
+    std::fs::write(agents.join("instructions.md"), "instructions").expect("write instructions");
+
+    let mut args = empty_bwrap_args();
+    // The read grant of the name, as the read-root list of the builder mounts it.
+    args.args.extend([
+        "--ro-bind".to_string(),
+        path_to_string(&agents),
+        path_to_string(&agents),
+    ]);
+    push_reread_mount_source(
+        &mut args.reread_mount_sources,
+        reread_for_metadata_path(&agents, /*mask_when_missing*/ true).expect("protected name"),
+    );
+    // The writable root, then its protected name - in that order, as the builder emits them.
+    args.args.extend([
+        "--bind".to_string(),
+        path_to_string(&project),
+        path_to_string(&project),
+    ]);
+    append_read_only_subpath_args(&mut args, &agents, &[project.clone()], &BTreeSet::new())
+        .expect("read-only subpath args");
+    assert_eq!(read_only_bind_positions(&args.args, &agents).len(), 2);
+    assert_eq!(args.reread_mount_sources.len(), 1);
+
+    std::fs::remove_dir_all(&agents).expect("remove the .agents");
+    refresh_reread_mount_sources(&mut args).expect("refresh mount sources");
+
+    assert!(
+        read_only_bind_positions(&args.args, &agents).is_empty(),
+        "no mount may keep the gone source: {:#?}",
+        args.args
+    );
+    let agents_arg = path_to_string(&agents);
+    assert_eq!(
+        args.args
+            .windows(4)
+            .filter(|window| *window == ["--perms", "555", "--tmpfs", agents_arg.as_str()])
+            .count(),
+        1,
+        "exactly one stand-in mask: {:#?}",
+        args.args
+    );
+    let mask_at = args
+        .args
+        .iter()
+        .rposition(|arg| arg == &agents_arg)
+        .expect("the mask names the path");
+    let root_bind_at = args
+        .args
+        .iter()
+        .position(|arg| arg == &path_to_string(&project))
+        .expect("the writable root bind");
+    assert!(
+        mask_at > root_bind_at,
+        "the mask must come after the writable bind of the root, or that bind covers it: {:#?}",
+        args.args
+    );
+    assert_no_missing_bind_source(&args.args);
+}
+
+/// The stand-in mask belongs to a name the writable root itself keeps out of the command's reach:
+/// one level under the root, and only while no rule writes it. Anything else is a read grant that
+/// may go away, and must not gain a mount the policy never asked for.
+#[test]
+fn only_a_protected_name_of_its_own_root_stands_in_for_a_lost_source() {
+    let temp_dir = TempDir::new().expect("temp dir");
+    let root = temp_dir.path().join("project");
+    std::fs::create_dir_all(root.join(".agents")).expect("create .agents");
+    let root_abs = AbsolutePathBuf::from_absolute_path(&root).expect("absolute root");
+    let protects = |path: &Path, protected: Vec<String>| {
+        writable_root_protects_metadata_name(
+            Some(&WritableRoot {
+                root: root_abs.clone(),
+                read_only_subpaths: Vec::new(),
+                protected_metadata_names: protected,
+            }),
+            path,
+        )
+    };
+
+    assert!(protects(&root.join(".agents"), vec![".agents".to_string()]));
+    assert!(
+        !protects(&root.join(".agents"), Vec::new()),
+        "a rule writes the name, so the command may write it",
+    );
+    assert!(
+        !protects(
+            &root.join("nested").join(".agents"),
+            vec![".agents".to_string()],
+        ),
+        "only the name one level under the root is protected",
+    );
+    assert!(
+        !protects(&root.join("docs"), vec!["docs".to_string()]),
+        "an ordinary read grant is not a protected name",
+    );
+    assert!(
+        !writable_root_protects_metadata_name(None, &root.join(".agents")),
+        "outside every writable root there is nothing to mask",
+    );
+}
+
+/// A read grant outside any writable root loses its mount and gains no mask: nothing inside the
+/// sandbox can write there, and mounting an empty directory would show a `.agents` that the host
+/// does not have.
+#[test]
+fn read_grant_of_a_gone_metadata_path_is_dropped_without_a_mask() {
+    let temp_dir = TempDir::new().expect("temp dir");
+    let private = temp_dir.path().join("private");
+    let agents = private.join(".agents");
+    std::fs::create_dir_all(&agents).expect("create .agents");
+
+    let mut args = BwrapArgs {
+        args: vec![
+            "--ro-bind".to_string(),
+            path_to_string(&agents),
+            path_to_string(&agents),
+        ],
+        preserved_files: Vec::new(),
+        synthetic_mount_targets: Vec::new(),
+        reread_mount_sources: vec![RereadMountSource {
+            path: agents.clone(),
+            mask_when_missing: false,
+        }],
+    };
+    std::fs::remove_dir_all(&agents).expect("remove the .agents");
+    refresh_reread_mount_sources(&mut args).expect("refresh mount sources");
+
+    assert!(
+        args.args.is_empty(),
+        "a read grant that is gone is simply not mounted: {:#?}",
+        args.args
+    );
+    assert!(args.synthetic_mount_targets.is_empty());
+    assert_no_missing_bind_source(&args.args);
+}
+
+/// Only the protected names are watched, and only the ones that carry a write protection with
+/// them: `.agents` inside a writable root must stay impossible to create, a plain read grant is
+/// just a mount that may go away.
+#[test]
+fn only_protected_names_are_read_again_before_bwrap_starts() {
+    let temp_dir = TempDir::new().expect("temp dir");
+    let root = temp_dir.path().join("project");
+    std::fs::create_dir_all(&root).expect("create project");
+
+    let agents = reread_for_metadata_path(&root.join(".agents"), /*mask_when_missing*/ true)
+        .expect("a protected name is read again");
+    assert_eq!(agents.path, root.join(".agents"));
+    assert!(agents.mask_when_missing);
+    let read_only_agents =
+        reread_for_metadata_path(&root.join(".agents"), /*mask_when_missing*/ false)
+            .expect("a protected read grant is read again too");
+    assert!(!read_only_agents.mask_when_missing);
+    for name in [".git", ".codex", ".aws"] {
+        assert!(
+            reread_for_metadata_path(&root.join(name), false).is_some(),
+            "{name}"
+        );
+    }
+    assert!(reread_for_metadata_path(&root.join("src"), false).is_none());
+    assert!(reread_for_metadata_path(&root.join("agents"), false).is_none());
+}
+
+fn empty_bwrap_args() -> BwrapArgs {
+    BwrapArgs {
+        args: Vec::new(),
+        preserved_files: Vec::new(),
+        synthetic_mount_targets: Vec::new(),
+        reread_mount_sources: Vec::new(),
+    }
+}
+
+fn is_read_only_bound(args: &[String], path: &Path) -> bool {
+    let path = path_to_string(path);
+    args.windows(3)
+        .any(|window| window == ["--ro-bind", path.as_str(), path.as_str()])
+}
+
+fn assert_read_only_bind(args: &[String], path: &Path) {
+    assert!(
+        is_read_only_bound(args, path),
+        "expected {} to be bound read-only: {args:#?}",
+        path.display()
+    );
+}
+
+/// Bubblewrap fails on a bind whose source is gone, so no source may be missing once the
+/// arguments leave the builder. `--ro-bind-data` takes a descriptor and `--bind-try` is the
+/// documented way to bind a path that may be absent, so both are left alone here.
+fn assert_no_missing_bind_source(args: &[String]) {
+    for window in args.windows(3) {
+        if !matches!(window[0].as_str(), "--ro-bind" | "--bind" | "--dev-bind") {
+            continue;
+        }
+        let source = Path::new(&window[1]);
+        assert!(
+            source.exists(),
+            "bubblewrap would stop on the missing source {}: {args:#?}",
+            source.display()
+        );
+    }
+}
+
 /// boa-codex: `.git/commondir` says which folder git reads its configuration and hooks from, so
 /// a missing one is masked like any other protected name — but git stops with `failed to read`
 /// on an empty or unreadable `commondir`, so its stand-in has to say "the git directory itself".
