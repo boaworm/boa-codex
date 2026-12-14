@@ -27,6 +27,9 @@ const EXEC_SERVER_START_TIMEOUT: Duration = Duration::from_secs(30);
 const STDERR_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 /// Bound on the stderr kept for startup diagnostics.
 const MAX_CAPTURED_STDERR: usize = 64 * 1024;
+/// Set at startup only: the fixture reads it once, when it builds its runtime paths.
+#[cfg(target_os = "linux")]
+const CODEX_LINUX_SANDBOX_EXE_ENV_VAR: &str = "CODEX_TEST_LINUX_SANDBOX_EXE";
 
 pub struct ExecServerProcess {
     _codex_home: TempDir,
@@ -47,6 +50,7 @@ impl ExecServerProcess {
     pub async fn start_with_env(env: &[(&str, &str)]) -> Result<Self> {
         let codex_home = TempDir::new()?;
         let mut command = Command::new(exec_server_program()?);
+        configure_linux_sandbox_exe(&mut command)?;
         command.envs(env.iter().copied());
         Self::start_command(command, codex_home).await
     }
@@ -66,6 +70,7 @@ impl ExecServerProcess {
             serde_json::to_vec(&serde_json::json!({"version": version}))?,
         )?;
         let mut command = Command::new(executable);
+        configure_linux_sandbox_exe(&mut command)?;
         // V2 must not discover skills installed in the developer's home directory.
         command
             .env("HOME", codex_home.path())
@@ -144,6 +149,29 @@ fn exec_server_program() -> Result<PathBuf> {
         "exec-server fixture is not built; run `cargo build -p codex-app-server --bin exec-server` \
          or test the whole workspace",
     )
+}
+
+/// Gives the fixture the Linux sandbox helper that the in-process executor already gets from
+/// `core/tests/common/test_codex.rs`. A restricted permission profile can only be enforced with
+/// it: without one the exec-server fails while preparing the sandbox, so a copy whose endpoint
+/// has captured permissions reports `copy failed; ...: invalid input parameter` before reading
+/// or writing anything. Set before the caller's environment, so `start_with_env` still wins.
+#[cfg(target_os = "linux")]
+fn configure_linux_sandbox_exe(command: &mut Command) -> Result<()> {
+    if std::env::var_os(CODEX_LINUX_SANDBOX_EXE_ENV_VAR).is_none() {
+        command.env(
+            CODEX_LINUX_SANDBOX_EXE_ENV_VAR,
+            crate::find_codex_linux_sandbox_exe()
+                .context("should find binary for exec-server Linux sandbox helper")?,
+        );
+    }
+    Ok(())
+}
+
+/// macOS enforces a permission profile in the exec-server process itself and needs no helper.
+#[cfg(not(target_os = "linux"))]
+fn configure_linux_sandbox_exe(_command: &mut Command) -> Result<()> {
+    Ok(())
 }
 
 /// Drains the child's stderr so it cannot block, and keeps the tail for startup errors.
