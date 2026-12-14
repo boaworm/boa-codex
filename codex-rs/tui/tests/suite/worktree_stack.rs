@@ -16,7 +16,6 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 use std::time::Instant;
-use wiremock::matchers::body_string_contains;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn picker_side_worktree_fork_and_cd_run_on_the_production_stack() -> Result<()> {
@@ -73,24 +72,27 @@ async fn picker_side_worktree_fork_and_cd_run_on_the_production_stack() -> Resul
             server.uri()
         ),
     )?;
-    // Title generation can include the user prompt and race the actual user turn.
-    let _title = responses::mount_sse_once_match(
-        &server,
-        body_string_contains(r#"\"thread_source\":\"thread_title\""#),
-        responses::sse(vec![
-            responses::ev_assistant_message("title", r#"{"title":"Stack transition test"}"#),
-            responses::ev_completed("title-response"),
-        ]),
-    )
-    .await;
-    let _reply = responses::mount_sse_once_match(
-        &server,
-        body_string_contains(r#"\"thread_source\":\"user\""#),
-        responses::sse(vec![
-            responses::ev_assistant_message("saved", "STACK_SAVED_HISTORY"),
-            responses::ev_completed("saved-response"),
-        ]),
-    )
+    // Title generation can include the user prompt and race the actual user turn, so the reply is
+    // taken from the request: a title request names the shape it wants back, and a conversation
+    // turn does not.
+    //
+    // boa-codex: the turn's own metadata cannot tell the two apart any more. What was here before
+    // matched `"thread_source"` inside a JSON string in the request body, which is where the Codex
+    // turn metadata blob used to ride along as `client_metadata`; this fork sends no
+    // `client_metadata` at all (`core/src/client.rs`: "No client_metadata: it carried the
+    // installation id, the session, thread, turn and window ids ..."), so neither of those
+    // matchers could ever match and the first turn got the mock server's own 404.
+    let _turns = responses::mount_response_handler(&server, |request| {
+        let (id, message) = if request.body_json()["text"]["format"]["type"] == "json_schema" {
+            ("title", r#"{"title":"Stack transition test"}"#)
+        } else {
+            ("saved", "STACK_SAVED_HISTORY")
+        };
+        responses::sse_response(responses::sse(vec![
+            responses::ev_assistant_message(id, message),
+            responses::ev_completed(id),
+        ]))
+    })
     .await;
 
     let worktrees = WorktreeManager::new(WorktreeSettings::for_cli(
