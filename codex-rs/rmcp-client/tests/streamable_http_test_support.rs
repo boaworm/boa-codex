@@ -43,6 +43,7 @@ use rmcp::model::ProtocolVersion;
 use serde_json::json;
 use tempfile::TempDir;
 use tokio::io::AsyncBufReadExt;
+use tokio::io::AsyncReadExt;
 use tokio::io::BufReader;
 use tokio::process::Child;
 use tokio::process::Command;
@@ -55,6 +56,12 @@ const INITIALIZED_NOTIFICATION_POST_FAILURE_CONTROL_PATH: &str =
 
 fn streamable_http_server_bin() -> Result<PathBuf, CargoBinError> {
     codex_utils_cargo_bin::cargo_bin("test_streamable_http_server")
+}
+
+/// boa-codex has no `codex exec-server` subcommand, so the remote-executor tests start the
+/// standalone exec-server fixture, which listens on `ws://127.0.0.1:0` without any arguments.
+fn exec_server_bin() -> Result<PathBuf, CargoBinError> {
+    codex_utils_cargo_bin::cargo_bin("exec-server")
 }
 
 fn init_params() -> InitializeRequestParams {
@@ -347,16 +354,28 @@ impl Drop for ExecServerProcess {
 /// Starts a local exec-server and connects an initialized `ExecServerClient`.
 pub(crate) async fn spawn_exec_server() -> anyhow::Result<ExecServerProcess> {
     let codex_home = TempDir::new()?;
-    let mut child = Command::new(codex_utils_cargo_bin::cargo_bin("codex")?)
-        .args(["exec-server", "--listen", "ws://127.0.0.1:0"])
+    let program = exec_server_bin().context(
+        "exec-server fixture is not built; run `cargo build -p codex-app-server --bin exec-server` \
+         or test the whole workspace",
+    )?;
+    let mut child = Command::new(&program)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
+        .stderr(Stdio::piped())
         .kill_on_drop(true)
         .env("CODEX_HOME", codex_home.path())
-        .spawn()?;
+        .spawn()
+        .with_context(|| {
+            format!(
+                "failed to start the exec-server fixture at {}",
+                program.display()
+            )
+        })?;
 
-    let websocket_url = read_exec_server_listen_url(&mut child).await?;
+    let stderr = child.stderr.take();
+    let mut starting = StartingExecServer { child, stderr };
+    let websocket_url = starting.listen_url().await?;
+    let StartingExecServer { child, .. } = starting;
     let client = ExecServerClient::connect_websocket(RemoteExecServerConnectArgs::new(
         websocket_url,
         "rmcp-client-remote-http-test".to_string(),
@@ -371,29 +390,77 @@ pub(crate) async fn spawn_exec_server() -> anyhow::Result<ExecServerProcess> {
     })
 }
 
-/// Reads the websocket URL printed by `codex exec-server --listen`.
-async fn read_exec_server_listen_url(child: &mut Child) -> anyhow::Result<String> {
-    let stdout = child
-        .stdout
-        .take()
-        .context("failed to capture exec-server stdout")?;
-    let mut lines = BufReader::new(stdout).lines();
-    let deadline = Instant::now() + Duration::from_secs(10);
+/// The exec-server child while it publishes its listen URL. Its stderr is kept aside so a
+/// failed start can say why rather than only reporting that stdout closed.
+struct StartingExecServer {
+    child: Child,
+    stderr: Option<tokio::process::ChildStderr>,
+}
 
-    loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            anyhow::bail!("timed out waiting for exec-server listen URL");
-        }
+impl StartingExecServer {
+    /// Reads the websocket URL printed by the exec-server fixture.
+    async fn listen_url(&mut self) -> anyhow::Result<String> {
+        let stdout = self
+            .child
+            .stdout
+            .take()
+            .context("failed to capture exec-server stdout")?;
+        let mut lines = BufReader::new(stdout).lines();
+        let deadline = Instant::now() + Duration::from_secs(10);
 
-        let line = tokio::time::timeout(remaining, lines.next_line())
-            .await
-            .context("timed out waiting for exec-server stdout")??
-            .context("exec-server stdout closed before emitting listen URL")?;
-        let listen_url = line.trim();
-        if listen_url.starts_with("ws://") {
-            return Ok(listen_url.to_string());
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(self.startup_failure("timed out").await);
+            }
+
+            let line = match tokio::time::timeout(remaining, lines.next_line()).await {
+                Err(_) => return Err(self.startup_failure("timed out").await),
+                Ok(Err(err)) => {
+                    return Err(
+                        anyhow::Error::new(err).context("failed to read exec-server stdout")
+                    );
+                }
+                Ok(Ok(None)) => return Err(self.startup_failure("stdout closed").await),
+                Ok(Ok(Some(line))) => line,
+            };
+            let listen_url = line.trim();
+            if listen_url.starts_with("ws://") {
+                return Ok(listen_url.to_string());
+            }
         }
+    }
+
+    /// Collects what the child said on its way out. A stalled child has to die before its
+    /// stderr reaches end of file.
+    async fn startup_failure(&mut self, reason: &str) -> anyhow::Error {
+        let _ = self.child.start_kill();
+        let status = match tokio::time::timeout(Duration::from_secs(5), self.child.wait()).await {
+            Ok(Ok(status)) => format!("exit status {status}"),
+            Ok(Err(err)) => format!("status unavailable: {err}"),
+            Err(_) => "still running".to_string(),
+        };
+        let mut stderr = String::new();
+        if let Some(stream) = self.stderr.as_mut() {
+            let _ =
+                tokio::time::timeout(Duration::from_secs(5), stream.read_to_string(&mut stderr))
+                    .await;
+        }
+        let lines = stderr.lines().collect::<Vec<_>>();
+        let tail = lines
+            .iter()
+            .rev()
+            .take(10)
+            .rev()
+            .copied()
+            .collect::<Vec<_>>()
+            .join("\n");
+        let tail = if tail.is_empty() {
+            String::new()
+        } else {
+            format!("; last stderr:\n{tail}")
+        };
+        anyhow::anyhow!("exec-server {reason} before emitting its listen URL ({status}{tail})")
     }
 }
 

@@ -13,7 +13,6 @@ use crossterm::event::KeyEvent;
 use crossterm::event::KeyModifiers;
 use pretty_assertions::assert_eq;
 
-
 #[tokio::test]
 async fn widget_replacement_preserves_mention_usage_with_history_disabled() -> Result<()> {
     let (mut app, _events, _ops) = make_test_app_with_channels().await;
@@ -194,7 +193,6 @@ async fn plan_implementation_handles_unavailable_attachment() -> Result<()> {
     Ok(())
 }
 
-
 async fn assert_plan_implementation_with_unavailable_attachment(
     write_fails: bool,
     oversized: bool,
@@ -279,7 +277,6 @@ async fn assert_plan_implementation_with_unavailable_attachment(
     Ok(())
 }
 
-
 #[tokio::test]
 async fn create_statusline_keeps_the_draft_editable() -> Result<()> {
     let (mut app, mut events, mut ops) = make_test_app_with_channels().await;
@@ -287,6 +284,13 @@ async fn create_statusline_keeps_the_draft_editable() -> Result<()> {
     // tests in this file use. A real folder (the temporary home) would make the fresh
     // session below ask about the instruction files and `.codex` folders of its parent
     // folders, and a test TUI has no input reader to answer with.
+    //
+    // That walk is not limited to a real cwd: it reads the parents of the fixture cwd too, so a
+    // machine that keeps an `AGENTS.md` or a `.codex` folder in `/tmp` makes `start_fresh_session`
+    // stop and ask, and the new session never starts. Nothing in this test is about the cwd
+    // confinement, so lift the read half of it, as the core fixture does for its sessions.
+    app.config.features.enable(Feature::AllowOutsideReads)?;
+    app.chat_widget.sync_plugin_mentions_config(&app.config);
     let user_skill = app.config.codex_home.join("skills/create-statusline");
     std::fs::create_dir_all(&user_skill)?;
     std::fs::write(
@@ -325,7 +329,12 @@ async fn create_statusline_keeps_the_draft_editable() -> Result<()> {
     tui.pause_events();
     let mut server = crate::start_embedded_app_server_for_picker(&app.config).await?;
     app.handle_event(&mut tui, &mut server, create).await?;
-    assert_ne!(app.chat_widget.thread_id(), Some(source));
+    assert_ne!(
+        app.chat_widget.thread_id(),
+        Some(source),
+        "the statusline session did not start; screen:\n{}",
+        crate::app::test_support::side_frame(&mut app, &mut tui, Size::new(100, 24))?
+    );
     let draft = app.chat_widget.composer_draft_snapshot();
     assert!(draft.text.contains("$create-statusline"));
     let home = app.config.codex_home.canonicalize()?.abs();
