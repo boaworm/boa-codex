@@ -1400,3 +1400,80 @@ async fn file_system_copy_rejects_standalone_fifo_source(
 
     Ok(())
 }
+
+/// Names each sandboxed file operation the multi-environment copy tool relies on.
+///
+/// A copy reads its source with [`ExecutorFileSystem::read_file_stream`] and writes its target with
+/// [`ExecutorFileSystem::write_file_stream`], both under the source and target permission profiles.
+/// On Linux a restricted read root cannot be enforced in the executor's own process, so a restricted
+/// read is served by the fs sandbox helper: `read_file` asks the helper over its JSON request pipe,
+/// while `read_file_stream` starts the helper and takes back the opened descriptor over a unix
+/// socket. The two paths fail differently when the helper cannot start, so a failing copy needs to
+/// say which one it used.
+#[test_case(FileSystemImplementation::Local ; "local")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sandboxed_copy_operations_name_their_errors(
+    implementation: FileSystemImplementation,
+) -> Result<()> {
+    use codex_exec_server::ExecutorFileSystem;
+    use futures::StreamExt;
+    use futures::stream;
+
+    let context = create_file_system_context(implementation).await?;
+    let file_system: std::sync::Arc<dyn ExecutorFileSystem> = context.file_system;
+
+    let tmp = TempDir::new()?;
+    let root = tmp.path().canonicalize()?;
+    std::fs::create_dir(root.join("cwd"))?;
+    let file = root.join("source.bin");
+    std::fs::write(&file, b"payload")?;
+    // The copy fixture grants its environment root and runs with a folder of that root as cwd, so
+    // the payload is readable but outside the working directory.
+    let cwd = PathUri::from_host_native_path(root.join("cwd"))?;
+    let mut reads = read_only_sandbox(root.clone());
+    reads.cwd = cwd.clone();
+    let mut writes = workspace_write_sandbox(root.clone());
+    writes.cwd = cwd.clone();
+    let source = PathUri::from_host_native_path(&file)?;
+    let target = PathUri::from_host_native_path(root.join("target.bin"))?;
+
+    let outcome = match file_system
+        .read_file(&source, Default::default(), Some(&reads))
+        .await
+    {
+        Ok(contents) => format!("ok: {} bytes", contents.len()),
+        Err(error) => format!("err kind={:?}: {error}", error.kind()),
+    };
+    println!("sandboxed read_file (helper JSON pipe): {outcome}");
+
+    let outcome = match file_system.read_file_stream(&source, Some(&reads)).await {
+        Ok(mut stream) => {
+            let mut bytes = Vec::new();
+            let mut failure = None;
+            while let Some(chunk) = stream.next().await {
+                match chunk {
+                    Ok(chunk) => bytes.extend_from_slice(&chunk),
+                    Err(error) => {
+                        failure = Some(format!("err kind={:?}: {error}", error.kind()));
+                        break;
+                    }
+                }
+            }
+            failure.unwrap_or_else(|| format!("ok: {} bytes", bytes.len()))
+        }
+        Err(error) => format!("err kind={:?}: {error}", error.kind()),
+    };
+    println!("sandboxed read_file_stream (helper descriptor): {outcome}");
+
+    let body = stream::iter(vec![Ok(bytes::Bytes::from_static(b"payload"))]).boxed();
+    let outcome = match file_system
+        .write_file_stream(&target, body, Some(&writes))
+        .await
+    {
+        Ok(bytes) => format!("ok: {bytes} bytes"),
+        Err(error) => format!("err kind={:?}: {error}", error.kind()),
+    };
+    println!("sandboxed write_file_stream: {outcome}");
+
+    Ok(())
+}
