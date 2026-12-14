@@ -105,7 +105,9 @@ fn agents_reject_inputs_that_cannot_be_applied() -> Result<()> {
 
 #[test]
 fn app_server_emits_json_info_events() -> Result<()> {
-    let codex_home = TempDir::new()?;
+    // Not TempDir::new(): the stderr of this run is parsed as JSONL, and a home inside the
+    // process temp dir adds a PATH-alias warning line in front of the events.
+    let codex_home = common::test_codex_home()?;
     common::write_provider_config(codex_home.path())?;
     let event = app_server_json_shutdown_event("codex", &["app-server"], codex_home.path())?;
 
@@ -184,31 +186,53 @@ fn app_server_preserves_the_existing_sqlite_logs_symlink() -> Result<()> {
     Ok(())
 }
 
+/// boa-codex: a project's `.codex/config.toml` keeps only the keys on
+/// `PROJECT_LOCAL_CONFIG_ALLOWLIST`, and the login policy is not one of them, so a trusted
+/// repository cannot restrict how the user signs in (see
+/// `config/src/loader/tests.rs::project_config_keys_outside_the_allowlist_have_no_effect`).
+/// The restriction has to come from the user's own `config.toml`, and
+/// `--print-startup-config` reports it from there.
 #[test]
-fn print_startup_config_preserves_project_login_restrictions() -> Result<()> {
+fn print_startup_config_keeps_the_login_restriction_out_of_the_project_layer() -> Result<()> {
     let home = TempDir::new()?;
     let project = TempDir::new()?;
     let project_key =
         serde_json::to_string(&codex_config::loader::project_trust_key(project.path()))?;
-    std::fs::write(
-        home.path().join("config.toml"),
-        format!("[projects.{project_key}]\ntrust_level = \"trusted\"\n"),
-    )?;
     std::fs::create_dir(project.path().join(".git"))?;
     std::fs::create_dir(project.path().join(".codex"))?;
+    let print_startup_config = |sign_out: Option<&str>| -> Result<serde_json::Value> {
+        let mut command = codex_command(home.path())?;
+        command
+            .current_dir(project.path())
+            .args(["app-server", "--print-startup-config"])
+            .args(sign_out);
+        let output = command.assert().success();
+        Ok(serde_json::from_slice(&output.get_output().stdout)?)
+    };
     for method in ["chatgpt", "api"] {
         std::fs::write(
             project.path().join(".codex/config.toml"),
             format!("forced_login_method = '{method}'\n"),
         )?;
+        std::fs::write(
+            home.path().join("config.toml"),
+            format!("[projects.{project_key}]\ntrust_level = \"trusted\"\n"),
+        )?;
         for sign_out in [None, Some("--startup-sign-out")] {
-            let mut command = codex_command(home.path())?;
-            command
-                .current_dir(project.path())
-                .args(["app-server", "--print-startup-config"])
-                .args(sign_out);
-            let output = command.assert().success();
-            let value: serde_json::Value = serde_json::from_slice(&output.get_output().stdout)?;
+            // Nothing was restricted, so there are no requirements to report at all.
+            let value = print_startup_config(sign_out)?;
+            assert_eq!(value["configRequirements"]["requirements"], json!(null));
+        }
+        // The same restriction in the user layer survives, sign-out included.
+        std::fs::write(
+            home.path().join("config.toml"),
+            format!(
+                "forced_login_method = \"{method}\"\n[projects.{project_key}]\n\
+                 trust_level = \"trusted\"\n"
+            ),
+        )?;
+        for sign_out in [None, Some("--startup-sign-out")] {
+            let value = print_startup_config(sign_out)?;
             assert_eq!(
                 value["configRequirements"]["requirements"]["allowedLoginMethods"],
                 json!([method])
