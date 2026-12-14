@@ -131,6 +131,11 @@ impl MockResponsesConfig {
             format!("[features]\n{feature_entries}\n\n")
         };
 
+        // boa-codex: `local_endpoints` lists the provider as well as the `[model_providers.…]`
+        // block writing it, because a session may only fall back to an endpoint the list names
+        // (`model-provider-info/src/lib.rs`, `register_providers`). With the list missing,
+        // `Config::load` stops with "no model provider is configured" and the app-server that
+        // the test just spawned is gone before the first request.
         std::fs::write(
             codex_home.join("config.toml"),
             format!(
@@ -140,6 +145,7 @@ approval_policy = "{approval_policy}"
 sandbox_mode = "{sandbox_mode}"
 {root_config}
 model_provider = "{provider_id}"
+local_endpoints = ["{provider_id}"]
 
 {feature_config}[model_providers.{provider_id}]
 name = "{provider_name}"

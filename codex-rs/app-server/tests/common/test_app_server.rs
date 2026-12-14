@@ -156,8 +156,19 @@ pub struct TestAppServer {
 }
 
 pub const DEFAULT_CLIENT_NAME: &str = "codex-app-server-tests";
+// `codex-app-server` declares `--disable-plugin-startup-tasks-for-tests` behind
+// `#[cfg(debug_assertions)]` (`app-server/src/main.rs`), so a release build of the server
+// rejects it and exits at once with "unexpected argument". The suite is also run with
+// `--release`, where cargo builds the server and this binary with the same profile, so the
+// argument goes along only when this crate was compiled with debug assertions. Nothing is
+// lost: with the argument absent the release server keeps `PluginStartupTasks::Start`, whose
+// only task is `maybe_start_curated_repo_sync_for_config`, and that is a stub in boa-codex.
+#[cfg(debug_assertions)]
 const DISABLE_PLUGIN_STARTUP_TASKS_ARG: &str = "--disable-plugin-startup-tasks-for-tests";
+#[cfg(debug_assertions)]
 pub const DEFAULT_APP_SERVER_TEST_ARGS: [&str; 1] = [DISABLE_PLUGIN_STARTUP_TASKS_ARG];
+#[cfg(not(debug_assertions))]
+pub const DEFAULT_APP_SERVER_TEST_ARGS: [&str; 0] = [];
 const DISABLE_MANAGED_CONFIG_ENV_VAR: &str = "CODEX_APP_SERVER_DISABLE_MANAGED_CONFIG";
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -297,6 +308,10 @@ impl TestAppServer {
                 "-c",
                 "model_providers.local-test={name=\"Local test endpoint\",base_url=\"http://127.0.0.1:9/v1\"}",
             ]);
+            // boa-codex: the block alone is not enough — `register_providers` only makes an
+            // id the session can fall back to when `local_endpoints` names it, so without this
+            // the server exits with "no model provider is configured".
+            cmd.args(["-c", "local_endpoints=[\"local-test\"]"]);
         }
         cmd.args(args);
 
