@@ -3388,6 +3388,9 @@ async fn permission_request_hook_allows_apply_patch_with_write_alias() -> Result
         });
     let test = builder.build(&server).await?;
     let outside = test.workspace_path(outside_folder);
+    // The name is fixed, so a run that died before its own cleanup could leave the file behind and
+    // make this `*** Add File` patch fail for that reason alone.
+    let _ = fs::remove_dir_all(&outside);
     fs::create_dir_all(&outside).context("create the out-of-workspace folder for the patch")?;
     let target_path = outside.join(file_name);
 
