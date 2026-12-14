@@ -188,3 +188,104 @@ decision = "prompt"
     app.shutdown_gracefully().await?;
     Ok(())
 }
+
+/// R3-003 DIAGNOSTIC (to be reverted): does a rule written in `requirements.toml` reach the exec
+/// policy at all? The scenario above waits for a prompt that never arrives, which is what a missing
+/// rule looks like as well as a `prompt` rule that no path consults. So ask the same command a
+/// `forbidden` rule instead: when rules do arrive, the command cannot run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn diag_managed_requirement_rule_reaches_exec_policy() -> Result<()> {
+    use codex_app_server_protocol::JSONRPCMessage;
+
+    skip_if_no_network!(Ok(()));
+
+    let read_timeout = Duration::from_secs(/*secs*/ 60);
+    let server = responses::start_mock_server().await;
+    let home = TempDir::new()?;
+    std::fs::write(
+        home.path().join("requirements.toml"),
+        r#"
+[features]
+unified_exec = false
+shell_tool = true
+
+[[rules.prefix_rules]]
+pattern = [{ token = "echo" }]
+decision = "forbidden"
+"#,
+    )?;
+    MockResponsesConfig::new(&server.uri())
+        .with_approval_policy("on-request")
+        .with_sandbox_mode("workspace-write")
+        .write(home.path())?;
+
+    let call_id = "managed-exec";
+    let command = "echo managed-exec-ok";
+    let command_response = responses::mount_sse_once(
+        &server,
+        responses::sse(vec![
+            responses::ev_response_created("command"),
+            responses::ev_function_call(
+                call_id,
+                "exec_command",
+                &json!({"cmd": command, "timeout_ms": 10_000}).to_string(),
+            ),
+            responses::ev_completed("command"),
+        ]),
+    )
+    .await;
+    let continuation = responses::mount_sse_once(
+        &server,
+        responses::sse(vec![
+            responses::ev_assistant_message("done", "Command completed"),
+            responses::ev_completed("completed"),
+        ]),
+    )
+    .await;
+
+    let mut app = TestAppServer::builder()
+        .with_codex_home(home.path())
+        .build_initialized_with_timeout(read_timeout)
+        .await?;
+    let environment_id = app.auto_env_params()?.environment_id;
+    let thread = app.start_thread(ThreadStartParams::default()).await?.thread;
+    eprintln!(
+        "R3-003-DIAG FORBID thread={} environment={environment_id}",
+        thread.id
+    );
+    let request_id = app
+        .send_turn_start_request(TurnStartParams {
+            thread_id: thread.id.clone(),
+            input: vec![UserInput::Text {
+                text: "Run the command".to_string(),
+                text_elements: Vec::new(),
+            }],
+            ..Default::default()
+        })
+        .await?;
+    let _: TurnStartResponse = timeout(read_timeout, app.read_response(request_id)).await??;
+
+    for _ in 0..40 {
+        let message = match timeout(read_timeout, app.read_next_message()).await {
+            Ok(result) => result?,
+            Err(_) => {
+                eprintln!("R3-003-DIAG FORBID no more messages");
+                break;
+            }
+        };
+        let flat = serde_json::to_string(&message).unwrap_or_else(|_| format!("{message:?}"));
+        if let JSONRPCMessage::Notification(notification) = &message
+            && notification.method == "turn/completed"
+        {
+            eprintln!("R3-003-DIAG FORBID {}", one_line(&flat, 600));
+            break;
+        }
+        eprintln!("R3-003-DIAG FORBID {}", one_line(&flat, 400));
+    }
+    eprintln!(
+        "R3-003-DIAG FORBID command_requests={} continuation_requests={}",
+        command_response.requests().len(),
+        continuation.requests().len()
+    );
+    Ok(())
+}
