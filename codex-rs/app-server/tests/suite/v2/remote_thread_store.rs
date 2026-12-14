@@ -792,11 +792,14 @@ fn assert_no_local_persistence_artifacts(codex_home: &Path) -> Result<()> {
     // persistence.
     entries.remove(".sandbox_migration");
     entries.remove("shell_snapshots");
+    // boa-codex creates no `installation_id`: a random UUID carried by every request is a
+    // persistent tracking id, so nothing asks for one and nothing writes one
+    // (`runtime-agent-instance/src/installation_id.rs`). The startup that used to create it on
+    // the way to the paid backend is gone, so the file is not expected here.
     assert_eq!(
         entries,
         BTreeSet::from([
             "config.toml".to_string(),
-            "installation_id".to_string(),
             "skills".to_string(),
         ]),
         "non-local thread persistence should not create unexpected files in codex_home"
