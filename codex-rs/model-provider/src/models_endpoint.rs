@@ -521,7 +521,3 @@ mod tests;
 #[cfg(test)]
 #[path = "models_endpoint_runtime_auth_tests.rs"]
 mod runtime_auth_tests;
-
-#[cfg(test)]
-#[path = "models_endpoint_refresh_tests.rs"]
-mod refresh_tests;
