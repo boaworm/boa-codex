@@ -3926,66 +3926,43 @@ async fn turn_start_emits_spawn_agent_item_with_model_metadata_v2() -> Result<()
     let from_spawned_model = |request: &responses::ResponsesRequest| {
         request.body_json()["model"].as_str() == Some(REQUESTED_MODEL)
     };
-    // Of the child's own requests, ask for the one that carries a turn marker: a turn marks the items
-    // it produces, and the child's first request holds only the context and the prompt it was spawned
-    // with, which name no turn because no turn had produced them yet.
-    let found = timeout(DEFAULT_READ_TIMEOUT, async {
+    // The child's request is the one that names the model the spawn asked for. It is the only proof
+    // this build leaves that the child's own session reached its endpoint.
+    let child = timeout(DEFAULT_READ_TIMEOUT, async {
         loop {
-            if let Some(request) = recorded_requests().into_iter().find(|request| {
-                from_spawned_model(request)
-                    && !responses::body_item_turn_ids(&request.body_json()).is_empty()
-            }) {
+            if let Some(request) = recorded_requests()
+                .into_iter()
+                .find(|request| from_spawned_model(request))
+            {
                 return Ok::<responses::ResponsesRequest, anyhow::Error>(request);
             }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
     })
-    .await;
-    // R3-003 DIAGNOSTIC (to be reverted): every request that names the spawned model, and the turn
-    // marker each of its items carries.
-    for (index, request) in recorded_requests()
-        .into_iter()
-        .filter(from_spawned_model)
-        .enumerate()
-    {
-        let body = request.body_json();
-        eprintln!(
-            "R3-003-DIAG CHILDREQ #{index} subagent={:?} items={}",
-            request.header("x-openai-subagent"),
-            body["input"]
-                .as_array()
-                .map(|items| {
-                    items
-                        .iter()
-                        .map(|item| {
-                            format!(
-                                "{}({}):{}",
-                                item["type"].as_str().unwrap_or("?"),
-                                item["role"].as_str().unwrap_or("-"),
-                                item["internal_chat_message_metadata_passthrough"]["turn_id"]
-                                    .as_str()
-                                    .unwrap_or("-")
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                        .join(",")
-                })
-                .unwrap_or_default(),
-        );
-    }
-    let child = found
-        .map_err(anyhow::Error::from)
-        .and_then(|request| request)
-        .context("the spawned agent should send a model request whose items mark its turn")?;
+    .await
+    .map_err(anyhow::Error::from)
+    .and_then(|request| request)
+    .context("the spawned agent should send a model request of its own")?;
     assert!(
         child.header("x-openai-subagent").is_some(),
         "a subagent's request says which kind of agent is asking, and that is all it says"
     );
     let child_request = child.body_json();
-    let child_turn_id = responses::body_item_turn_ids(&child_request)
-        .pop()
-        .context("the items of the child's turn mark it, which the request above was chosen for")?;
-    assert_ne!(child_turn_id, turn.turn.id);
+    // boa-codex: a turn used to mark the items it produced with its own turn id, in each item's
+    // `internal_chat_message_metadata_passthrough`. That marker is session identity, and a configured
+    // endpoint is sent none of it: `ModelClient::build_responses_request` drops the whole metadata
+    // object from every input item unless the provider is OpenAI's own service
+    // (`core/src/client.rs`, `if !is_openai { item.clear_internal_chat_message_metadata_passthrough() }`),
+    // and boa-codex has no such endpoint (`ModelProviderInfo::is_openai` is the provider name, and
+    // `is_first_party_endpoint` says what a configured endpoint may be sent). So the child's request
+    // proves its turn only by the model it asks for and the subagent label above: no item names a
+    // turn, and nothing here can compare the child's turn with the parent's.
+    responses::assert_no_codex_identity(&child_request)?;
+    assert!(
+        responses::body_item_turn_ids(&child_request).is_empty(),
+        "a configured endpoint is sent no turn marker, in the child's request or anywhere else: {:?}",
+        responses::body_item_turn_ids(&child_request)
+    );
 
     // Reuse this live spawn setup to cover thread/delete's ThreadManager descendant path.
     let _: ThreadDeleteResponse = mcp
