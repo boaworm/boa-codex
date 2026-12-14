@@ -1150,7 +1150,12 @@ async fn thread_resume_preserves_persisted_approvals_reviewer(
 ) -> Result<()> {
     let server = create_mock_responses_server_repeating_assistant("Done").await;
     let codex_home = TempDir::new()?;
-    mock_responses_config(&server.uri()).write(codex_home.path())?;
+    // boa-codex: the subject here is the reviewer a thread persists across a restart, and a
+    // confined session answers `approvals_reviewer = "auto_review"` with "is ignored"
+    // (core/src/config/mod.rs), so confined it would persist `user` whatever was asked for.
+    mock_responses_config(&server.uri())
+        .lift_cwd_confinement()
+        .write(codex_home.path())?;
 
     let requirements_path = codex_home.path().join("requirements.toml");
     std::fs::write(
@@ -1369,6 +1374,9 @@ async fn thread_resume_preserves_goal_first_and_fork_approvals_reviewer() -> Res
     let codex_home = TempDir::new()?;
     mock_responses_config(&server.uri())
         .enable_feature(Feature::Goals)
+        // boa-codex: the thread starts as its own reviewer and the restart has to hand that on;
+        // a confined session refuses `approvals_reviewer = "auto_review"` and persists `user`.
+        .lift_cwd_confinement()
         .write(codex_home.path())?;
 
     let (thread_id, fork_thread_id) = {
@@ -1499,7 +1507,12 @@ async fn thread_resume_preserves_acknowledged_model_effort_and_approvals_reviewe
     let updated_workspace = TempDir::new()?;
     let persisted_cwd = normalized_existing_path(updated_workspace.path())?;
     let live_cwd = normalized_existing_path(codex_home.path())?;
-    mock_responses_config(&server.uri()).write(codex_home.path())?;
+    // boa-codex: the turn switches the thread to `auto_review` and the acknowledged update has
+    // to survive the restart, which a confined session refuses with
+    // `approvals_reviewer = "auto_review" is ignored`.
+    mock_responses_config(&server.uri())
+        .lift_cwd_confinement()
+        .write(codex_home.path())?;
     let config_path = codex_home.path().join("config.toml");
     let config_toml = std::fs::read_to_string(&config_path)?;
     std::fs::write(
