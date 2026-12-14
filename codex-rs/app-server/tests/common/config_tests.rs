@@ -27,6 +27,7 @@ fn mock_responses_config_composes_model_provider_features_and_extra_tables() {
         "sandbox_mode = \"workspace-write\"",
         "chatgpt_base_url = \"http://127.0.0.1:1234\"",
         "model_provider = \"openai-custom\"",
+        "local_endpoints = [\"openai-custom\"]",
         "shell_snapshot = false",
         "fast_mode = true",
         "[model_providers.openai-custom]\nname = \"OpenAI (test)\"",

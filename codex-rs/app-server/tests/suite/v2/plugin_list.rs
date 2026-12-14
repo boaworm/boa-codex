@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use anyhow::Result;
 use app_test_support::TestAppServer;
-use app_test_support::to_response;
 use app_test_support::declare_marketplace_roots;
+use app_test_support::to_response;
 use codex_app_server_protocol::JSONRPCResponse;
 use codex_app_server_protocol::PluginAuthPolicy;
 use codex_app_server_protocol::PluginInstallParams;
@@ -1553,10 +1553,7 @@ enabled = true
         set_project_trust_level(codex_home.path(), later_repo.path(), TrustLevel::Trusted)?;
         cwds.push(AbsolutePathBuf::try_from(later_repo.path())?);
     }
-    declare_marketplace_roots(
-        codex_home.path(),
-        &[repo_root.path()],
-    )?;
+    declare_marketplace_roots(codex_home.path(), &[repo_root.path()])?;
 
     let mut mcp = TestAppServer::builder()
         .with_codex_home(codex_home.path())
