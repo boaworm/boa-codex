@@ -1148,6 +1148,19 @@ async fn mcp_server_status_list_uses_thread_project_local_config() -> Result<()>
             ..Default::default()
         })
         .await?;
+    // An approved declaration starts with the thread, so wait for the handshake before asking
+    // for the list - the way `mcp_server_status_list_reports_thread_runtime_connections` does -
+    // instead of racing the list against the client's startup.
+    timeout(
+        DEFAULT_READ_TIMEOUT,
+        mcp.read_stream_until_matching_notification("project MCP server ready", |notification| {
+            notification.method == "mcpServer/startupStatus/updated"
+                && notification.params.as_ref().is_some_and(|params| {
+                    params["name"] == "project-server" && params["status"] == "ready"
+                })
+        }),
+    )
+    .await??;
 
     let threadless_response: ListMcpServerStatusResponse = mcp
         .request(|request_id| ClientRequest::McpServerStatusList {
@@ -1182,7 +1195,10 @@ async fn mcp_server_status_list_uses_thread_project_local_config() -> Result<()>
     assert_eq!(thread_response.data.len(), 1);
     let status = &thread_response.data[0];
     assert_eq!(status.name, "project-server");
-    assert_eq!(status.runtime_status, None);
+    assert_eq!(
+        status.runtime_status,
+        Some(McpServerConnectionStatus::Connected)
+    );
     assert_eq!(
         status.tools.keys().cloned().collect::<BTreeSet<_>>(),
         BTreeSet::from(["project_lookup".to_string()])
