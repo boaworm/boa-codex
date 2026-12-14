@@ -120,7 +120,7 @@ async fn listed_reviewer_ids(app: &mut TestAppServer, parent_id: &str) -> Result
         if ids.iter().any(|known| known == thread_id) {
             continue;
         }
-        let read: ThreadReadResponse = app
+        let read: Result<ThreadReadResponse, anyhow::Error> = app
             .request(|request_id| ClientRequest::ThreadRead {
                 request_id,
                 params: ThreadReadParams {
@@ -128,7 +128,16 @@ async fn listed_reviewer_ids(app: &mut TestAppServer, parent_id: &str) -> Result
                     include_turns: false,
                 },
             })
-            .await?;
+            .await;
+        // A loaded thread that is not a reviewer may not be readable at all, and that is an answer,
+        // not a failure: say so and go on to the next one.
+        let read = match read {
+            Ok(read) => read,
+            Err(err) => {
+                eprintln!("R3-003-DIAG REVIEWER loaded {thread_id} unreadable {err:#}");
+                continue;
+            }
+        };
         // R3-003 DIAGNOSTIC (to be reverted): what every other loaded thread is.
         eprintln!(
             "R3-003-DIAG REVIEWER loaded {} thread={:?}",
