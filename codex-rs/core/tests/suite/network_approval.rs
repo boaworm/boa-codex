@@ -663,9 +663,13 @@ PY"#
     assert!(elapsed.parse::<u128>()? > 0);
     let message = &output[output.find(prefix).context("missing disconnect prefix")?..];
     let message = &message[..prefix.len() + elapsed.len() + suffix.len()];
-    insta::assert_snapshot!(message.replacen(elapsed, "<elapsed>", 1), @r"
-    Network request disconnected after <elapsed> ms, before approval could complete
-    ");
+    // The two `test_case` cases share this assertion, so insta sees the same inline snapshot twice
+    // in one process and refuses it as a loop. Both cases produce the same message.
+    insta::allow_duplicates! {
+        insta::assert_snapshot!(message.replacen(elapsed, "<elapsed>", 1), @r"
+        Network request disconnected after <elapsed> ms, before approval could complete
+        ");
+    }
     Ok(())
 }
 
