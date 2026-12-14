@@ -84,7 +84,9 @@ async fn statusline_reads_the_selected_stdio_resource_on_the_displayed_thread() 
         }
         fs::write(&barrier, "")?;
         if mode == Setup::ProjectShadow {
-            terminal.wait_for_screen("Status line unavailable · /statusline")?;
+            terminal
+                .wait_for_screen("Status line unavailable · /statusline")
+                .with_context(|| format!("{mode:?} shadowed provider"))?;
             assert!(!receipt.exists());
             assert!(!shadow.exists());
         } else {
@@ -137,7 +139,9 @@ async fn statusline_reads_the_selected_stdio_resource_on_the_displayed_thread() 
                     toml::Value::String("replacement".into());
                 fs::write(&local_config, toml::to_string(&config)?)?;
                 terminal.write_input(b"/new\r")?;
-                terminal.wait_for_screen("Status line unavailable · /statusline")?;
+                terminal
+                    .wait_for_screen("Status line unavailable · /statusline")
+                    .with_context(|| format!("{mode:?} missing tool after /new"))?;
             }
             assert_eq!(state["thread"]["workspace"], json!({"cwd": cwd}));
         }
