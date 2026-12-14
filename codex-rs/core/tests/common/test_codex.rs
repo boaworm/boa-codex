@@ -1117,10 +1117,7 @@ fn lift_cwd_confinement(loader_overrides: &mut LoaderOverrides, home: &Path) -> 
 /// Adds `allow_outside_writes` to the `[features]` table of a system layer a test wrote, leaving
 /// the rest of that layer as it is.
 fn with_allow_outside_writes(contents: &str) -> Result<String> {
-    let mut config: toml::Value = contents.parse().context("test system config is TOML")?;
-    let table = config
-        .as_table_mut()
-        .context("test system config is a TOML table")?;
+    let mut table: toml::Table = contents.parse().context("test system config is TOML")?;
     let features = table
         .entry("features")
         .or_insert_with(|| toml::Value::Table(toml::map::Map::new()));
@@ -1131,7 +1128,7 @@ fn with_allow_outside_writes(contents: &str) -> Result<String> {
             "allow_outside_writes".to_string(),
             toml::Value::Boolean(true),
         );
-    Ok(config.to_string())
+    Ok(table.to_string())
 }
 
 pub fn configure_scenario_catalog(config: &mut Config) {
