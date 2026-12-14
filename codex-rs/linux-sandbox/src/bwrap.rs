@@ -750,6 +750,11 @@ fn create_filesystem_args(
     // Binds of `.git`, `.agents`, `.codex` and `.aws` are decided from a stat done here. Keep
     // the paths so the source can be read again just before bubblewrap starts.
     let mut reread_mount_sources: Vec<RereadMountSource> = Vec::new();
+    // The parts of the file system the sandbox view can see: filled in only for a view built
+    // from `--tmpfs /`, and `None` for one that shows the whole file system. A deny mask is a
+    // mount, so it can only be placed where the view has a destination; see
+    // `masked_path_reaches_the_sandbox_view`.
+    let mut mounted_view_roots: Option<Vec<PathBuf>> = None;
     let mut args = if resolved.has_full_disk_read_access {
         // Read-only root, then mount a minimal device tree.
         // In bubblewrap (`bubblewrap.c`, `SETUP_MOUNT_DEV`), `--dev /dev`
@@ -843,6 +848,7 @@ fn create_filesystem_args(
                     &writable_roots,
                 );
             }
+            mounted_view_roots = Some(mounted_read_roots);
         }
 
         args
@@ -1039,8 +1045,19 @@ fn create_filesystem_args(
         }
     }
 
+    // What a restricted view can see: the read roots mounted above, the writable roots bound
+    // above, and the device tree every view gets. `None` is the view that shows the whole
+    // file system, where no denied name is out of reach.
+    let mounted_view_roots = mounted_view_roots.map(|mut roots| {
+        roots.extend(allowed_write_paths.iter().cloned());
+        roots.push(PathBuf::from("/dev"));
+        roots
+    });
     let mut rootless_unreadable_roots: Vec<PathBuf> = unreadable_roots
         .iter()
+        // Only names the view can actually hold a mount on; the rest are already hidden by
+        // the empty root, and mounting on them would stop bubblewrap before the command runs.
+        .filter(|path| masked_path_reaches_the_sandbox_view(path, mounted_view_roots.as_deref()))
         .filter(|path| {
             let unreadable_root = path.as_path();
             !allowed_write_paths
@@ -1844,6 +1861,45 @@ fn writable_root_protects_metadata_name(
             .protected_metadata_names
             .iter()
             .any(|protected| Path::new(protected.as_str()) == Path::new(name))
+}
+
+/// Is there a destination in the sandbox view for a deny mask on `path`?
+///
+/// A deny mask is a mount, and bubblewrap mounts only on a destination that exists inside the
+/// new root. A restricted-read view is built from `--tmpfs /` and knows nothing but the roots
+/// mounted into it, so a denied name outside every one of them has no destination at all:
+/// bubblewrap stops with `Can't mount tmpfs on <path>: No such file or directory` and the
+/// command never starts. Dropping the mask hides nothing - the bytes were never in the view -
+/// and the name cannot be created on the host from inside, because what the command would
+/// write sits in the empty root.
+///
+/// A mount destination is the location a path opens, not its name: masking a symlinked
+/// directory mounts on whatever the link points at. The confinement denies both names (see
+/// `codex_protocol::cwd_confinement::secret_denial_locations`), so a `sessions` folder
+/// symlinked out of the Codex home used to put an unreachable mask in every confined command
+/// of the session, which killed them all.
+fn masked_path_reaches_the_sandbox_view(
+    path: &Path,
+    mounted_view_roots: Option<&[PathBuf]>,
+) -> bool {
+    let Some(mounted_view_roots) = mounted_view_roots else {
+        return true;
+    };
+    let is_in_the_view = |candidate: &Path| {
+        mounted_view_roots
+            .iter()
+            .any(|root| candidate.starts_with(root.as_path()))
+    };
+    // Both halves have to be there: bubblewrap mounts at `<new root>/<name>`, and the kernel
+    // resolves that name through every symlink in it before it mounts.
+    if !is_in_the_view(path) {
+        return false;
+    }
+    match canonical_target_if_symlinked_path(path) {
+        Some(target) => is_in_the_view(&target),
+        // Not a name that opens somewhere else: the name is the location.
+        None => true,
+    }
 }
 
 fn append_unreadable_root_args(
