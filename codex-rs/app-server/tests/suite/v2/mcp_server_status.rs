@@ -1116,9 +1116,27 @@ async fn mcp_server_status_list_uses_thread_project_local_config() -> Result<()>
         start_mcp_server("project_lookup", /*tools_error*/ None).await?;
     let codex_home = TempDir::new()?;
     let workspace = TempDir::new()?;
-    mock_responses_config(&server.uri()).write(codex_home.path())?;
+    // The project's declaration and the user's answer to it. A file inside the project may name
+    // an MCP server, but only a `[mcp_server_approvals]` entry in the user's own configuration
+    // lets that exact declaration start (`config/src/loader/mod.rs`,
+    // `gate_project_mcp_servers`); without it the declaration is dropped on the way in.
+    let declaration = format!("url = \"{mcp_server_url}/mcp\"");
+    mock_responses_config(&server.uri())
+        .with_extra_config(&core_test_support::mcp_approvals::approval_entry(
+            "project-server",
+            &declaration,
+        )?)
+        .write(codex_home.path())?;
     std::fs::create_dir_all(workspace.path().join(".git"))?;
     set_project_trust_level(codex_home.path(), workspace.path(), TrustLevel::Trusted)?;
+    // The thread reads the project configuration once, when it starts, so the folder has to be
+    // there before `thread/start` and not afterwards.
+    let project_config_dir = workspace.path().join(".codex");
+    std::fs::create_dir_all(&project_config_dir)?;
+    std::fs::write(
+        project_config_dir.join("config.toml"),
+        format!("[mcp_servers.project-server]\n{declaration}\n"),
+    )?;
 
     let mut mcp = TestAppServer::builder()
         .with_codex_home(codex_home.path())
@@ -1130,18 +1148,6 @@ async fn mcp_server_status_list_uses_thread_project_local_config() -> Result<()>
             ..Default::default()
         })
         .await?;
-
-    let project_config_dir = workspace.path().join(".codex");
-    std::fs::create_dir_all(&project_config_dir)?;
-    std::fs::write(
-        project_config_dir.join("config.toml"),
-        format!(
-            r#"
-[mcp_servers.project-server]
-url = "{mcp_server_url}/mcp"
-"#
-        ),
-    )?;
 
     let threadless_response: ListMcpServerStatusResponse = mcp
         .request(|request_id| ClientRequest::McpServerStatusList {
