@@ -39,7 +39,9 @@ use wiremock::matchers::path;
 /// spawned agent is found where it is registered rather than on the request it sends.
 async fn spawned_thread_ids(app: &mut TestAppServer, parent_id: &str) -> Result<Vec<String>> {
     let params = serde_json::from_value(json!({
+        "parentThreadId": parent_id,
         "sourceKinds": [ThreadSourceKind::SubAgentThreadSpawn],
+        "useStateDbOnly": true,
         "limit": 50,
     }))?;
     let listed: ThreadListResponse = app
@@ -47,17 +49,21 @@ async fn spawned_thread_ids(app: &mut TestAppServer, parent_id: &str) -> Result<
         .await?;
     // R3-003 DIAGNOSTIC (to be reverted): where is the spawned agent registered, if anywhere?
     eprintln!(
-        "R3-003-DIAG SPAWNED thread_spawn count={} next_cursor={:?}",
+        "R3-003-DIAG SPAWNED parent+kind count={} next_cursor={:?}",
         listed.data.len(),
         listed.next_cursor
     );
     for thread in &listed.data {
         eprintln!(
-            "R3-003-DIAG SPAWNED thread_spawn thread={}",
+            "R3-003-DIAG SPAWNED parent+kind thread={}",
             serde_json::to_string(thread)?
         );
     }
     for (name, extra) in [
+        (
+            "top_level_kind",
+            json!({"sourceKinds": [ThreadSourceKind::SubAgentThreadSpawn]}),
+        ),
         (
             "indexed",
             json!({"sourceKinds": [ThreadSourceKind::SubAgentThreadSpawn], "useStateDbOnly": true}),
