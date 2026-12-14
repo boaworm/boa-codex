@@ -1183,6 +1183,172 @@ fn git_commondir_that_is_gone_before_bwrap_mounts_it_keeps_the_git_stand_in() {
     assert_no_missing_bind_source(&args.args);
 }
 
+/// boa-codex: a folder's writability in the sandbox view is decided by the mount that last
+/// touched it or a folder above it, which is a question about the order of the arguments rather
+/// than about the policy that produced them.
+#[test]
+fn the_view_reports_which_folders_can_hold_a_new_name() {
+    let plan = |mounts: &[&[&str]]| -> Vec<String> {
+        mounts
+            .concat()
+            .iter()
+            .map(|word| (*word).to_string())
+            .collect()
+    };
+    let folder = Path::new("/project/sub");
+    let can_hold_a_name = |mounts: &[&[&str]]| folder_can_hold_a_new_name(&plan(mounts), folder);
+
+    assert!(
+        can_hold_a_name(&[]),
+        "with nothing mounted the base the view was built on decides"
+    );
+    assert!(
+        !can_hold_a_name(&[&["--ro-bind", "/", "/"]]),
+        "the whole file system mounted read-only holds nothing new"
+    );
+    assert!(
+        can_hold_a_name(&[
+            &["--ro-bind", "/", "/"],
+            &["--bind", "/project", "/project"]
+        ]),
+        "a writable root inside the read-only view can hold a new name"
+    );
+    assert!(
+        !can_hold_a_name(&[
+            &["--ro-bind", "/", "/"],
+            &["--bind", "/project", "/project"],
+            &["--ro-bind", "/project/sub", "/project/sub"],
+        ]),
+        "a read grant of a folder inside that root takes it back: a mask planned there is the \
+         `Can't mkdir ...: Read-only file system` that stopped the session"
+    );
+    assert!(
+        can_hold_a_name(&[&["--tmpfs", "/"]]),
+        "an empty root is writable until something remounts it"
+    );
+    assert!(
+        !can_hold_a_name(&[&["--tmpfs", "/"], &["--remount-ro", "/"]]),
+        "a remount is what makes a tmpfs mask read-only"
+    );
+    assert!(
+        !can_hold_a_name(&[
+            &["--bind", "/project", "/project"],
+            &["--tmpfs", "/project/sub"],
+            &["--remount-ro", "/project/sub"],
+        ]),
+        "a mask over the folder itself hides the writable bind under it"
+    );
+    assert!(
+        !can_hold_a_name(&[&["--ro-bind", "/", "/"], &["--dir", "/project/sub"]]),
+        "creating a folder needs the folder above it to be writable, so --dir changes nothing"
+    );
+    assert!(
+        can_hold_a_name(&[
+            &["--ro-bind", "/", "/"],
+            &["--bind", "/project", "/project"],
+            &["--"]
+        ]),
+        "after the separator comes the command, and its words are not mounts"
+    );
+}
+
+/// boa-codex: masking a protected name that is not there yet is a mount whose destination
+/// bubblewrap has to create, so the folder that holds it has to be writable in the view at that
+/// point in the plan. A project folder that a read grant made read-only inside a writable root is
+/// the case that came out of `codex exec`: bubblewrap stopped with
+/// `Can't mkdir <project>/.agents: Read-only file system` while `AGENTS.md` was being read, and
+/// the session never started. The folder is read-only for the command inside as well, so the
+/// name cannot be created from either side and the mask protects nothing.
+#[test]
+fn a_missing_name_in_a_folder_the_view_made_read_only_gets_no_mount() {
+    let temp_dir = TempDir::new().expect("temp dir");
+    let outer = temp_dir.path().join("outer");
+    let project = outer.join("project");
+    std::fs::create_dir_all(&project).expect("create the project folder");
+    let agents = project.join(".agents");
+
+    let mut args = empty_bwrap_args();
+    args.args.extend(self_mount("--bind", &outer));
+    args.args.extend(self_mount("--ro-bind", &project));
+
+    append_read_only_subpath_args(&mut args, &agents, &[outer], &BTreeSet::new())
+        .expect("read-only subpath args");
+
+    let agents = path_to_string(&agents);
+    assert!(
+        !args.args.iter().any(|arg| arg == &agents),
+        "a mount bubblewrap cannot make is a session that never starts: {:#?}",
+        args.args
+    );
+    assert!(
+        args.synthetic_mount_targets.is_empty(),
+        "nothing may be created on the host for a mount that is not placed: {:#?}",
+        args.synthetic_mount_targets
+    );
+}
+
+/// The other half: where the view does leave the folder writable, the mask is what keeps a
+/// confined command from creating the protected name itself, and it stays.
+#[test]
+fn a_missing_name_in_a_writable_folder_keeps_its_mask() {
+    let temp_dir = TempDir::new().expect("temp dir");
+    let outer = temp_dir.path().join("outer");
+    let project = outer.join("project");
+    std::fs::create_dir_all(&project).expect("create the project folder");
+    let agents = project.join(".agents");
+
+    let mut args = empty_bwrap_args();
+    args.args.extend(self_mount("--bind", &outer));
+
+    append_read_only_subpath_args(&mut args, &agents, &[outer], &BTreeSet::new())
+        .expect("read-only subpath args");
+
+    assert!(
+        args.args
+            .windows(2)
+            .any(|pair| pair[0] == "--tmpfs" && pair[1] == path_to_string(&agents)),
+        "a writable folder keeps its read-only mask for a name that is not there: {:#?}",
+        args.args
+    );
+    assert_eq!(synthetic_mount_target_paths(&args), vec![agents]);
+}
+
+/// A `commondir` that is missing has the same problem as any other name that is not there yet,
+/// and its folder is the one the plan always mounts read-only before it: the stand-in goes in
+/// only where bubblewrap can put it, which is what the second half of
+/// `git_commondir_that_is_gone_before_bwrap_mounts_it_keeps_the_git_stand_in` is about.
+#[test]
+fn a_missing_git_commondir_under_a_read_only_git_folder_gets_no_mount() {
+    let temp_dir = TempDir::new().expect("temp dir");
+    let repo = temp_dir.path().join("repo");
+    let git_dir = repo.join(".git");
+    std::fs::create_dir_all(&git_dir).expect("create .git");
+    let commondir = git_dir.join("commondir");
+
+    let mut args = empty_bwrap_args();
+    args.args.extend(self_mount("--bind", &repo));
+    args.args.extend(self_mount("--ro-bind", &git_dir));
+
+    append_read_only_subpath_args(&mut args, &commondir, &[repo], &BTreeSet::new())
+        .expect("read-only subpath args");
+
+    assert!(
+        !args
+            .args
+            .iter()
+            .any(|arg| arg == &path_to_string(&commondir)),
+        "git reads the folder it is in when there is no `commondir`, exactly as outside: {:#?}",
+        args.args
+    );
+    assert!(args.synthetic_mount_targets.is_empty());
+}
+
+/// A mount of `path` onto itself, the shape this builder emits for its own binds.
+fn self_mount(flag: &str, path: &Path) -> Vec<String> {
+    let path = path_to_string(path);
+    vec![flag.to_string(), path.clone(), path]
+}
+
 /// The bytes a `--ro-bind-data` mount of `path` carries, read back from the descriptor kept for
 /// the launch.
 fn bind_data_contents(args: &BwrapArgs, path: &Path) -> Option<Vec<u8>> {

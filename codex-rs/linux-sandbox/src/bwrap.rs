@@ -1516,6 +1516,7 @@ fn append_read_only_subpath_args(
     if is_maskable_git_commondir(subpath)
         && is_within_allowed_write_paths(subpath, allowed_write_paths)
         && is_absent_or_empty_file(subpath)
+        && mount_reaches_the_view(&bwrap_args.args, subpath)
     {
         append_bind_data_args(bwrap_args, subpath, GIT_COMMONDIR_SELF)?;
         match subpath.symlink_metadata() {
@@ -1555,6 +1556,10 @@ fn append_read_only_subpath_args(
     if !subpath.exists() {
         if let Some(first_missing_component) = find_first_non_existent_component(subpath)
             && is_within_allowed_write_paths(&first_missing_component, allowed_write_paths)
+            // A read-only folder cannot take the destination this mask needs, and a confined
+            // command cannot create the name there either: mounting it would stop bubblewrap
+            // before the command starts, for nothing.
+            && mount_reaches_the_view(&bwrap_args.args, &first_missing_component)
         {
             append_missing_read_only_subpath_args(bwrap_args, &first_missing_component)?;
         }
@@ -1709,7 +1714,9 @@ fn append_existing_empty_directory_args(
 /// adds: an empty `.agents` can only be removed while nobody holds it. A source that is still
 /// there is held for as long as bubblewrap runs; a source that is gone becomes exactly the mount
 /// the builder would have built for a name that never existed, so a command still cannot create
-/// or write the name inside a writable root.
+/// or write the name inside a writable root - where the view can hold that mount. Where it
+/// cannot, the folder was read-only for the command inside from the start and the bind is
+/// dropped, which is [`mount_reaches_the_view`] rather than a new decision.
 pub(crate) fn refresh_reread_mount_sources(bwrap_args: &mut BwrapArgs) -> Result<()> {
     for source in std::mem::take(&mut bwrap_args.reread_mount_sources) {
         let already_mounted = bwrap_args
@@ -1728,16 +1735,22 @@ pub(crate) fn refresh_reread_mount_sources(bwrap_args: &mut BwrapArgs) -> Result
             continue;
         }
         let mounts = read_only_bind_positions(&bwrap_args.args, &source.path);
-        if mounts.is_empty() {
+        let Some(&last_mount) = mounts.last() else {
             continue;
-        }
+        };
         // Only the mount that has to keep the "cannot create this name" guarantee is replaced.
         // A plain read grant of a path that is gone is not mounted at all, exactly as when the
         // path was already missing while the arguments were built, and a missing component above
         // the name is the writable root itself going away, which no mount at the name can fix.
+        //
+        // The stand-in is a mount too, and it sits where the bind sat, so the plan that runs up to
+        // that point is the one that has to be able to hold it. Where it cannot, the gone bind is
+        // dropped and the name stays as missing as the host has it - which is what a folder that
+        // the view made read-only promised all along.
         let stands_in = source.mask_when_missing
             && find_first_non_existent_component(&source.path).as_deref()
-                == Some(source.path.as_path());
+                == Some(source.path.as_path())
+            && mount_reaches_the_view(&bwrap_args.args[..last_mount], &source.path);
         let mut stand_in = BwrapArgs {
             args: Vec::new(),
             preserved_files: Vec::new(),
@@ -1861,6 +1874,64 @@ fn writable_root_protects_metadata_name(
             .protected_metadata_names
             .iter()
             .any(|protected| Path::new(protected.as_str()) == Path::new(name))
+}
+
+/// Can bubblewrap create a new name inside `folder`, with the mounts planned so far?
+///
+/// The answer is in the order of the arguments. The mount that last touched `folder` - or a
+/// folder above it, which shadows everything mounted below it earlier - is what the command
+/// inside sees at that place, and only a mount the plan left writable can hold a new name. A
+/// mount for a name that is not there yet has to create its destination before it can mount, so
+/// a read-only folder stops bubblewrap with `Can't mkdir <name>: Read-only file system` and the
+/// command never starts. The same read-only folder means the command inside cannot create the
+/// name either, so a mount there would hide nothing and protect nothing, and the plan is better
+/// off without it.
+///
+/// This reads the plan back from the arguments it has been given, rather than from a list kept
+/// beside it, so it cannot fall behind a mount added elsewhere. `--dir` creates a folder and
+/// `--perms` belongs to the mount after it, and neither changes what the view can write to.
+fn folder_can_hold_a_new_name(bwrap_args: &[String], folder: &Path) -> bool {
+    // With nothing mounted over it the folder is part of the base the view was built on, and a
+    // plan that mounts nothing at all is the plan that binds the host file system into it.
+    let mut writable = true;
+    let mut index = 0;
+    while index < bwrap_args.len() {
+        let (destination, mounted_writable, next_index) = match bwrap_args[index].as_str() {
+            "--ro-bind" | "--ro-bind-data" => (bwrap_args.get(index + 2), false, index + 3),
+            "--bind" | "--bind-try" | "--dev-bind-try" => {
+                (bwrap_args.get(index + 2), true, index + 3)
+            }
+            "--tmpfs" | "--dev" | "--proc" => (bwrap_args.get(index + 1), true, index + 2),
+            "--remount-ro" => (bwrap_args.get(index + 1), false, index + 2),
+            "--dir" | "--perms" => (None, true, index + 2),
+            // Everything after the separator is the command, not the mount plan.
+            "--" => break,
+            // Any other flag: only a mount destination can change the answer, and the flags
+            // above are every one this builder emits. An unknown flag's own arguments are read
+            // as plain words, which is what they are here.
+            _ => (None, true, index + 1),
+        };
+        if let Some(destination) = destination
+            && folder.starts_with(Path::new(destination.as_str()))
+        {
+            writable = mounted_writable;
+        }
+        index = next_index;
+    }
+    writable
+}
+
+/// Can a mount for `path` be placed at all, with the mounts planned so far?
+///
+/// A name that is there already has a destination: the folder that holds it was mounted from the
+/// host, and mounting on an existing name asks nothing more of that folder. A name that is not
+/// there has to be created first, which only a folder the view left writable can do - see
+/// [`folder_can_hold_a_new_name`].
+fn mount_reaches_the_view(bwrap_args: &[String], path: &Path) -> bool {
+    path.exists()
+        || path
+            .parent()
+            .is_some_and(|folder| folder_can_hold_a_new_name(bwrap_args, folder))
 }
 
 /// Is there a destination in the sandbox view for a deny mask on `path`?
