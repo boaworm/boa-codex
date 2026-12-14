@@ -777,7 +777,6 @@ async fn load_config_resolves_token_budget_config() -> std::io::Result<()> {
             r#"
 [features.token_budget]
 enabled = true
-use_history_notes_extension = true
 reminder_threshold_tokens = 16000
 reminder_message_template = "Custom reminder: {n_remaining} tokens."
 guidance_message = "Preserve important state before compaction."
@@ -785,7 +784,6 @@ auto_compact_fallback_prompt = "  Write notes immediately.  "
 auto_compact_fallback_buffer_tokens = 8000
 "#,
             Some(TokenBudgetConfig {
-                use_history_notes_extension: true,
                 context_window_as_tool_output: false,
                 reminder_threshold_tokens: Some(16_000),
                 reminder_message_template: "Custom reminder: {n_remaining} tokens.".to_string(),
@@ -813,6 +811,30 @@ auto_compact_fallback_buffer_tokens = 8000
         }
         assert_eq!(config.token_budget, expected);
     }
+    Ok(())
+}
+
+/// The history and notes extension is gone. A config that still sets its key must load, must
+/// resolve to the same token budget as if the key were absent, and must say the key is ignored.
+#[tokio::test]
+async fn load_config_ignores_the_removed_history_notes_key() -> std::io::Result<()> {
+    let without = load_config_from_toml("[features.token_budget]\nenabled = true\n").await?;
+    let with = load_config_from_toml(
+        "[features.token_budget]\nenabled = true\nuse_history_notes_extension = true\n",
+    )
+    .await?;
+
+    assert_eq!(with.token_budget, without.token_budget);
+    let is_removed_key_warning = |warning: &String| {
+        warning.starts_with("`[features.token_budget].use_history_notes_extension` is removed")
+    };
+    assert!(
+        with.startup_warnings.iter().any(is_removed_key_warning),
+        "the removed key is reported: {:?}",
+        with.startup_warnings
+    );
+    assert!(!without.startup_warnings.iter().any(is_removed_key_warning));
+
     Ok(())
 }
 
