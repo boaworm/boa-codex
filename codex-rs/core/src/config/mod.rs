@@ -4067,15 +4067,7 @@ impl Config {
         // resumed with the wider configured profile. A saved managed profile that reads
         // concrete paths, writes nothing and has no network is read-only: restore it as such.
         let persisted_permission_profile = persisted_permission_profile.map(|profile| {
-            let file_system = profile.file_system_sandbox_policy();
-            let confined_read_only = matches!(profile, PermissionProfile::Managed { .. })
-                && !profile.network_sandbox_policy().is_enabled()
-                && !file_system.has_full_disk_write_access()
-                && !file_system.entries.iter().any(|entry| entry.access.can_write())
-                && file_system.entries.iter().any(|entry| {
-                    entry.access.can_read() && matches!(entry.path, FileSystemPath::Path { .. })
-                });
-            if confined_read_only {
+            if profile.is_confined_read_only() {
                 PermissionProfile::read_only()
             } else {
                 profile

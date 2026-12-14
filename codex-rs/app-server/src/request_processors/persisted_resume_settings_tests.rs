@@ -9,6 +9,12 @@ use codex_protocol::config_types::ModeKind;
 use codex_protocol::config_types::Settings;
 use codex_protocol::models::ActivePermissionProfile;
 use codex_protocol::models::PermissionProfile;
+use codex_protocol::permissions::FileSystemAccessMode;
+use codex_protocol::permissions::FileSystemPath;
+use codex_protocol::permissions::FileSystemSandboxEntry;
+use codex_protocol::permissions::FileSystemSandboxPolicy;
+use codex_protocol::permissions::FileSystemSpecialPath;
+use codex_protocol::permissions::NetworkSandboxPolicy;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::ThreadSettingsAppliedEvent;
@@ -255,5 +261,93 @@ fn an_unattributed_snapshot_restores_only_portable_read_only_permissions() {
     event.thread_settings.permission_profile = PermissionProfile::Disabled;
     let settings =
         PersistedResumeSettings::from_history(&[item], thread_id).expect("legacy settings");
+    assert_eq!(settings.unnamed_permission_profile, None);
+}
+
+/// A read-only profile as the cwd confinement leaves it in a saved session: concrete paths it may
+/// read, no writes, no network (`protocol/src/cwd_confinement.rs`, `CwdConfinement::apply`). It
+/// is not the canonical read-only profile, and a resume that cannot see past that restores the
+/// host's configured profile over a session that ran read-only - which is what
+/// `exec/tests/suite/resume.rs::exec_resume_restores_unnamed_read_only_from_legacy_history` ends
+/// up running.
+#[test]
+fn a_confined_read_only_snapshot_restores_read_only() {
+    let confined = PermissionProfile::from_runtime_permissions(
+        &FileSystemSandboxPolicy::restricted(vec![
+            FileSystemSandboxEntry::new(
+                FileSystemPath::Special {
+                    value: FileSystemSpecialPath::Minimal,
+                },
+                FileSystemAccessMode::Read,
+            ),
+            FileSystemSandboxEntry::new(
+                FileSystemPath::Path { path: cwd().into() },
+                FileSystemAccessMode::Read,
+            ),
+        ]),
+        NetworkSandboxPolicy::Restricted,
+    );
+    assert_ne!(confined, PermissionProfile::read_only());
+
+    let mut snapshot = settings_item(
+        /*thread_id*/ None,
+        AskForApproval::Never,
+        ApprovalsReviewer::User,
+        /*active_permission_profile*/ None,
+    );
+    let RolloutItem::EventMsg(EventMsg::ThreadSettingsApplied(event)) = &mut snapshot else {
+        unreachable!("fixture must be a settings update");
+    };
+    event.thread_settings.permission_profile = confined.clone();
+    let settings = PersistedResumeSettings::from_history(&[snapshot], ThreadId::new())
+        .expect("unattributed settings");
+    assert_eq!(
+        settings.unnamed_permission_profile,
+        Some(PermissionProfile::read_only())
+    );
+
+    // A legacy rollout has nothing but the turn contexts of the turns it ran.
+    let mut turn = turn_context_item(
+        "turn-1",
+        AskForApproval::Never,
+        /*approvals_reviewer*/ None,
+        /*active_permission_profile*/ None,
+    );
+    let RolloutItem::TurnContext(context) = &mut turn else {
+        unreachable!("fixture must be a turn context");
+    };
+    context.permission_profile = confined;
+    let settings = latest_persisted_resume_settings(std::slice::from_ref(&turn))
+        .expect("turn context settings");
+    assert_eq!(
+        settings.unnamed_permission_profile,
+        Some(PermissionProfile::read_only())
+    );
+}
+
+/// The shape is read-only only while it writes nothing. A confined profile with one concrete
+/// write stays out of the resume, as every other concrete profile does.
+#[test]
+fn a_confined_profile_that_writes_something_is_not_read_only() {
+    let confined_workspace = PermissionProfile::from_runtime_permissions(
+        &FileSystemSandboxPolicy::restricted(vec![FileSystemSandboxEntry::new(
+            FileSystemPath::Path { path: cwd().into() },
+            FileSystemAccessMode::Write,
+        )]),
+        NetworkSandboxPolicy::Restricted,
+    );
+
+    let mut snapshot = settings_item(
+        /*thread_id*/ None,
+        AskForApproval::Never,
+        ApprovalsReviewer::User,
+        /*active_permission_profile*/ None,
+    );
+    let RolloutItem::EventMsg(EventMsg::ThreadSettingsApplied(event)) = &mut snapshot else {
+        unreachable!("fixture must be a settings update");
+    };
+    event.thread_settings.permission_profile = confined_workspace;
+    let settings = PersistedResumeSettings::from_history(&[snapshot], ThreadId::new())
+        .expect("unattributed settings");
     assert_eq!(settings.unnamed_permission_profile, None);
 }

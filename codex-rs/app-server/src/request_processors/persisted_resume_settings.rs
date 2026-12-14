@@ -127,8 +127,13 @@ fn unattributed_read_only_profile(
 ) -> Option<PermissionProfile> {
     // Unattributed history can preserve built-in read-only access. Other concrete
     // profiles may carry grants that belong to another thread or executor.
+    // boa-codex: read-only saved by a confined session names the concrete paths it may read, so
+    // it is never the canonical profile; `PermissionProfile::is_confined_read_only` is the one
+    // test for it, shared with the resume in `Config` (core/src/config/mod.rs). Both must agree,
+    // or a session that ran read-only comes back with the host's configured profile instead.
     let read_only = PermissionProfile::read_only();
-    (active_profile.is_none() && *profile == read_only).then_some(read_only)
+    let saved_read_only = *profile == read_only || profile.is_confined_read_only();
+    (active_profile.is_none() && saved_read_only).then_some(read_only)
 }
 
 pub(super) fn latest_persisted_model_settings(
