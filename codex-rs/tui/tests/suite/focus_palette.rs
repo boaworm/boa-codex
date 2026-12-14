@@ -377,9 +377,32 @@ pub(super) struct PtyCodex {
     cursor_answered: bool,
     palette_answered: bool,
     keyboard_answered: bool,
+    /// The parent-folder question currently on screen, and what the harness already did about it.
+    parent_item_question: Option<OpenParentItemQuestion>,
     _codex_home: TempDir,
     /// Kept for as long as the child, which probes it at startup.
     _endpoint: Option<LocalEndpoint>,
+}
+
+/// How long a parent-folder question must stay on screen before the harness answers it. Opening
+/// the question drops whatever input typed before it appeared, and that drain keeps reading
+/// while input keeps arriving (`tui/src/tui/input_boundary.rs`), so an answer typed at once can
+/// be thrown away. The drain ends about 10 ms after stdin goes quiet.
+const PARENT_ITEM_ANSWER_AFTER: Duration = Duration::from_millis(/*millis*/ 150);
+
+/// Answers the harness will send for one question before it gives up. Without an upper bound a
+/// question the harness mis-reads would keep typing `n` into the composer later in the test.
+const PARENT_ITEM_MAX_ANSWERS: u8 = 3;
+
+/// The parent-folder question the harness is waiting on.
+struct OpenParentItemQuestion {
+    /// What question this is: which item, and of how many. A redraw of the same question keeps
+    /// the same signature, the next item does not get a second answer by accident.
+    signature: String,
+    first_seen: Instant,
+    answers: u8,
+    /// Output length when the harness last answered, so a retry waits for the child to draw.
+    output_len_at_answer: usize,
 }
 
 impl PtyCodex {
@@ -488,6 +511,7 @@ impl PtyCodex {
             cursor_answered: false,
             palette_answered: false,
             keyboard_answered: false,
+            parent_item_question: None,
             _codex_home: codex_home,
             _endpoint: endpoint,
         })
@@ -571,6 +595,13 @@ impl PtyCodex {
     }
 
     pub(super) fn read_output(&mut self, timeout: Duration) -> Result<()> {
+        self.read_terminal_output(timeout)?;
+        // Every wait goes through here, so the parent-folder question is answered however the
+        // test reads the terminal.
+        self.answer_parent_item_question()
+    }
+
+    fn read_terminal_output(&mut self, timeout: Duration) -> Result<()> {
         let timeout_ms = timeout.as_millis().min(libc::c_int::MAX as u128) as libc::c_int;
         let mut descriptor = libc::pollfd {
             fd: self.master.as_raw_fd(),
@@ -614,6 +645,53 @@ impl PtyCodex {
         self.parser.screen().contents()
     }
 
+    /// Answers the parent-folder question with `n`, once per question.
+    ///
+    /// boa-codex asks before it loads a `.codex` folder or an `AGENTS.md` found above the cwd
+    /// (`tui/src/parent_items.rs`), and a PTY test's temp dirs sit under whatever the machine has
+    /// above them (`/tmp/.codex` on one host, `~/.codex` on another, and nothing on a third), so
+    /// without an answer the startup screen the test waits for never appears and the result
+    /// depends on the host. Nothing here belongs to the test, so the harness answers `n`: the
+    /// same thing the product records when nobody answers. The question is still asked, and a
+    /// test that wants an item loaded answers `y` itself.
+    fn answer_parent_item_question(&mut self) -> Result<()> {
+        let Some(signature) = parent_item_question_on_screen(&self.parser.screen().contents())
+        else {
+            self.parent_item_question = None;
+            return Ok(());
+        };
+        let output_len = self.output.len();
+        let open = || OpenParentItemQuestion {
+            signature: signature.clone(),
+            first_seen: Instant::now(),
+            answers: 0,
+            output_len_at_answer: 0,
+        };
+        let answer_now = match &mut self.parent_item_question {
+            // A different question is a different item: the answer to the previous one landed.
+            Some(question) if question.signature == signature => {
+                let due = parent_item_answer_is_due(
+                    question.first_seen.elapsed(),
+                    question.answers,
+                    output_len > question.output_len_at_answer,
+                );
+                if due {
+                    question.answers += 1;
+                    question.output_len_at_answer = output_len;
+                }
+                due
+            }
+            slot => {
+                *slot = Some(open());
+                false
+            }
+        };
+        if answer_now {
+            self.write_input(b"n")?;
+        }
+        Ok(())
+    }
+
     pub(super) fn wait_for_screen(&mut self, text: &str) -> Result<()> {
         let deadline = Instant::now() + STARTUP_TIMEOUT;
         while Instant::now() < deadline {
@@ -649,6 +727,91 @@ impl Drop for PtyCodex {
 fn contains_bytes(buffer: &[u8], needle: &[u8]) -> bool {
     buffer.windows(needle.len()).any(|window| window == needle)
 }
+
+/// The parent-folder question on the screen, as `"<which> of <total> <path>"`, or `None` while no
+/// question is open. `tui/src/parent_items.rs` draws the count on the first line and the path on
+/// the next non-empty line; both change from one item to the next, and neither changes when the
+/// same question is redrawn.
+fn parent_item_question_on_screen(screen: &str) -> Option<String> {
+    const HEAD: &str = "Found in a parent folder (";
+    let mut lines = screen.lines();
+    let head = lines.find(|line| line.contains(HEAD))?;
+    let count = head
+        .split_once(HEAD)?
+        .1
+        .split(')')
+        .next()
+        .filter(|count| !count.is_empty())?
+        .to_string();
+    let path = lines
+        .map(str::trim)
+        .find(|line| !line.is_empty())?
+        .to_string();
+    Some(format!("{count} {path}"))
+}
+
+/// Whether the harness may answer now: `elapsed` since the question first appeared, `answers`
+/// sent for it so far, and whether the child drew anything since the last answer.
+///
+/// Opening a question drops input typed before it appeared, and that drain keeps reading while
+/// input keeps arriving (`tui/src/tui/input_boundary.rs`), so the first answer waits the drain
+/// out. A retry needs a fresh draw: a question that is still on screen after the child has drawn
+/// again was not answered, and one that is unchanged since the answer needs nothing.
+fn parent_item_answer_is_due(
+    elapsed: Duration,
+    answers: u8,
+    drawn_since_answer: bool,
+) -> bool {
+    if answers >= PARENT_ITEM_MAX_ANSWERS {
+        return false;
+    }
+    let wait = PARENT_ITEM_ANSWER_AFTER * u32::from(answers + 1);
+    elapsed >= wait && (answers == 0 || drawn_since_answer)
+}
+
+#[test]
+fn parent_item_question_is_answered_once_after_the_input_drain() {
+    let question = "Found in a parent folder (1 of 2):\n\n  /tmp/.codex\n\nwarning\n\nanswer\n";
+    assert_eq!(
+        parent_item_question_on_screen(question),
+        Some("1 of 2 /tmp/.codex".to_string())
+    );
+    // A redraw of the same item is the same question, the next item is not.
+    assert_eq!(
+        parent_item_question_on_screen(&question.replace("(1 of 2)", "(2 of 2)")),
+        Some("2 of 2 /tmp/.codex".to_string())
+    );
+    assert_eq!(parent_item_question_on_screen("Boa-Codex\nready"), None);
+
+    // Not before the input drain ends, once after it, and at most `PARENT_ITEM_MAX_ANSWERS` times.
+    assert!(!parent_item_answer_is_due(
+        Duration::from_millis(/*millis*/ 50),
+        /*answers*/ 0,
+        /*drawn_since_answer*/ false
+    ));
+    assert!(parent_item_answer_is_due(
+        PARENT_ITEM_ANSWER_AFTER,
+        /*answers*/ 0,
+        /*drawn_since_answer*/ false
+    ));
+    // A retried answer waits for the child to draw, so an answer that did land is not repeated.
+    assert!(!parent_item_answer_is_due(
+        Duration::from_millis(/*millis*/ 600),
+        /*answers*/ 1,
+        /*drawn_since_answer*/ false
+    ));
+    assert!(parent_item_answer_is_due(
+        Duration::from_millis(/*millis*/ 600),
+        /*answers*/ 1,
+        /*drawn_since_answer*/ true
+    ));
+    assert!(!parent_item_answer_is_due(
+        Duration::from_secs(/*secs*/ 60),
+        PARENT_ITEM_MAX_ANSWERS,
+        /*drawn_since_answer*/ true
+    ));
+}
+
 
 pub(super) fn write_test_config_with_bundled_models(
     codex_home: &Path,
