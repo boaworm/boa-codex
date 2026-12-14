@@ -229,11 +229,16 @@ async fn catalog_reload_recovers_original_project_after_startup_fallback() -> an
     std::fs::write(
         home.path().join("config.toml"),
         toml::to_string(&serde_json::json!({
-            "projects": {project_path.to_string_lossy(): {"trust_level": "trusted"}}
+            "projects": {project_path.to_string_lossy(): {"trust_level": "trusted"}},
+            // boa-codex: a project's own `.codex/config.toml` keeps only the keys listed in
+            // `PROJECT_LOCAL_CONFIG_ALLOWLIST` (`config/src/loader/mod.rs`), and
+            // `model_catalog_json` is not one of them, so the user layer points at the
+            // catalog that lives in the project.
+            "model_catalog_json": project_path.join(".codex/catalog.json").display().to_string(),
         }))?,
     )?;
     let project_config = project_path.join(".codex/config.toml");
-    std::fs::write(&project_config, "model_catalog_json = [")?;
+    std::fs::write(&project_config, "model_reasoning_effort = [")?;
     let manager = crate::config_manager::ConfigManager::without_managed_config_for_tests(
         home.path().to_path_buf(),
     );
@@ -261,7 +266,7 @@ async fn catalog_reload_recovers_original_project_after_startup_fallback() -> an
         project_path.join(".codex/catalog.json"),
         serde_json::to_vec(&serde_json::json!({"models": [model]}))?,
     )?;
-    std::fs::write(&project_config, "model_catalog_json = 'catalog.json'")?;
+    std::fs::write(&project_config, "model_reasoning_effort = 'high'")?;
     catalog.invalidate().await;
     let (config, _) = catalog.current().await?;
     assert_eq!(config.cwd.as_path(), project_path);

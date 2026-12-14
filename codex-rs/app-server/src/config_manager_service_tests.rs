@@ -11,6 +11,7 @@ use codex_config::test_support::loader_overrides_with_system_requirements;
 use codex_config::types::OtelExporterKind;
 use codex_http_client::HttpClientFactory;
 use codex_http_client::OutboundProxyPolicy;
+use codex_http_client::ProviderProxyRouting;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use pretty_assertions::assert_eq;
 use tempfile::tempdir;
@@ -734,9 +735,14 @@ async fn psp_feature_configures_first_party_routing() -> Result<()> {
     assert!(config.features.enabled(codex_features::Feature::Psp));
     assert_eq!(
         config.http_client_factory(),
+        // boa-codex: the selected endpoint declares no `proxy`, so the factory keeps
+        // `DirectForLocalEndpoints` (`core/src/config/mod.rs`,
+        // `http_client_factory_for_provider`) and a token for a local endpoint never
+        // detours through `HTTPS_PROXY`.
         HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault)
             .with_system_proxy_fallback()
             .with_network_policy(config.application_network_policy.clone())
+            .with_provider_proxy_routing(ProviderProxyRouting::DirectForLocalEndpoints)
             .with_chatgpt_cookies([HeaderValue::from_static("oai-chat-psp=true")])
     );
     assert_eq!(
