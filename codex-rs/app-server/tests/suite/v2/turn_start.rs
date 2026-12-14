@@ -3926,17 +3926,57 @@ async fn turn_start_emits_spawn_agent_item_with_model_metadata_v2() -> Result<()
     let from_spawned_model = |request: &responses::ResponsesRequest| {
         request.body_json()["model"].as_str() == Some(REQUESTED_MODEL)
     };
-    timeout(DEFAULT_READ_TIMEOUT, async {
-        while !recorded_requests().iter().any(from_spawned_model) {
+    // Of the child's own requests, ask for the one that carries a turn marker: a turn marks the items
+    // it produces, and the child's first request holds only the context and the prompt it was spawned
+    // with, which name no turn because no turn had produced them yet.
+    let found = timeout(DEFAULT_READ_TIMEOUT, async {
+        loop {
+            if let Some(request) = recorded_requests().into_iter().find(|request| {
+                from_spawned_model(request)
+                    && !responses::body_item_turn_ids(&request.body_json()).is_empty()
+            }) {
+                return Ok::<responses::ResponsesRequest, anyhow::Error>(request);
+            }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
     })
-    .await
-    .context("the spawned agent should send a model request")?;
-    let child = recorded_requests()
+    .await;
+    // R3-003 DIAGNOSTIC (to be reverted): every request that names the spawned model, and the turn
+    // marker each of its items carries.
+    for (index, request) in recorded_requests()
         .into_iter()
-        .find(from_spawned_model)
-        .context("the spawned agent should send a model request")?;
+        .filter(from_spawned_model)
+        .enumerate()
+    {
+        let body = request.body_json();
+        eprintln!(
+            "R3-003-DIAG CHILDREQ #{index} subagent={:?} items={}",
+            request.header("x-openai-subagent"),
+            body["input"]
+                .as_array()
+                .map(|items| {
+                    items
+                        .iter()
+                        .map(|item| {
+                            format!(
+                                "{}({}):{}",
+                                item["type"].as_str().unwrap_or("?"),
+                                item["role"].as_str().unwrap_or("-"),
+                                item["internal_chat_message_metadata_passthrough"]["turn_id"]
+                                    .as_str()
+                                    .unwrap_or("-")
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(",")
+                })
+                .unwrap_or_default(),
+        );
+    }
+    let child = found
+        .map_err(anyhow::Error::from)
+        .and_then(|request| request)
+        .context("the spawned agent should send a model request whose items mark its turn")?;
     assert!(
         child.header("x-openai-subagent").is_some(),
         "a subagent's request says which kind of agent is asking, and that is all it says"
@@ -3944,7 +3984,7 @@ async fn turn_start_emits_spawn_agent_item_with_model_metadata_v2() -> Result<()
     let child_request = child.body_json();
     let child_turn_id = responses::body_item_turn_ids(&child_request)
         .pop()
-        .context("the items of the child's turn mark it")?;
+        .context("the items of the child's turn mark it, which the request above was chosen for")?;
     assert_ne!(child_turn_id, turn.turn.id);
 
     // Reuse this live spawn setup to cover thread/delete's ThreadManager descendant path.
