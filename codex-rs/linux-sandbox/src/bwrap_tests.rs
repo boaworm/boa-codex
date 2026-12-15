@@ -3870,9 +3870,9 @@ fn ssh_config_dropins_are_mounted_as_copies_of_themselves() {
         Some(b"Host vsock/*\n    ProxyCommand none\n".to_vec()),
     );
     assert_eq!(
-        bind_data_contents(&args, &linked),
+        bind_data_contents(&args, &target),
         Some(b"SendEnv LANG\n".to_vec()),
-        "a symlinked drop-in is copied from what it opens"
+        "a symlinked drop-in is copied from what it opens, and mounted there"
     );
     let destinations: Vec<&str> = args
         .args
@@ -3882,7 +3882,7 @@ fn ssh_config_dropins_are_mounted_as_copies_of_themselves() {
         .collect();
     assert_eq!(
         destinations,
-        vec![path_to_string(&proxy), path_to_string(&linked)],
+        vec![path_to_string(&proxy), path_to_string(&target)],
         "only regular `*.conf` files, in name order: {:#?}",
         args.args
     );
@@ -3897,6 +3897,72 @@ fn ssh_config_dropins_are_mounted_as_copies_of_themselves() {
     );
     assert_bind_data_uses_distinct_preserved_fds(&args);
     assert!(args.synthetic_mount_targets.is_empty());
+}
+
+/// The drop-in folder comes from `BwrapOptions`: the default mounts no copies (so the argv the
+/// other tests pin does not depend on the ssh configuration of the machine running them), and a
+/// folder that is set is copied in both the full-filesystem and the restricted layout.
+#[test]
+fn ssh_config_dropin_copies_follow_the_option_in_every_layout() {
+    let temp_dir = TempDir::new().expect("temp dir");
+    let root = temp_dir.path().canonicalize().expect("canonical temp dir");
+    let dropins = root.join("ssh_config.d");
+    std::fs::create_dir(&dropins).expect("drop-in folder");
+    let dropin = dropins.join("10-a.conf");
+    std::fs::write(&dropin, "SendEnv LANG\n").expect("write drop-in");
+    let restricted = FileSystemSandboxPolicy::restricted(vec![FileSystemSandboxEntry {
+        path: AbsolutePathBuf::try_from(root.as_path())
+            .expect("absolute root")
+            .into(),
+        access: FileSystemAccessMode::Read,
+        missing_path_behavior: None,
+    }]);
+    // An unrestricted policy with full network runs without bubblewrap at all; an isolated
+    // network is what gives it the full-filesystem layout.
+    let isolated = BwrapOptions {
+        network_mode: BwrapNetworkMode::Isolated,
+        ..Default::default()
+    };
+    let with_dropins = BwrapOptions {
+        ssh_config_dropin_dir: Some(dropins.clone()),
+        ..isolated.clone()
+    };
+
+    let full = create_bwrap_command_args(
+        vec!["/bin/true".to_string()],
+        &FileSystemSandboxPolicy::unrestricted(),
+        Path::new("/"),
+        Path::new("/"),
+        with_dropins.clone(),
+    )
+    .expect("full-filesystem args");
+    assert_eq!(
+        bind_data_contents(&full, &dropin),
+        Some(b"SendEnv LANG\n".to_vec())
+    );
+    let scoped = create_filesystem_args(&restricted, &root, with_dropins).expect("restricted args");
+    assert_eq!(
+        bind_data_contents(&scoped, &dropin),
+        Some(b"SendEnv LANG\n".to_vec())
+    );
+
+    let full_default = create_bwrap_command_args(
+        vec!["/bin/true".to_string()],
+        &FileSystemSandboxPolicy::unrestricted(),
+        Path::new("/"),
+        Path::new("/"),
+        isolated,
+    )
+    .expect("full-filesystem args");
+    let scoped_default = create_filesystem_args(&restricted, &root, BwrapOptions::default())
+        .expect("restricted args");
+    for args in [&full_default, &scoped_default] {
+        assert!(
+            !args.args.iter().any(|arg| arg.contains("ssh_config.d")),
+            "{:#?}",
+            args.args
+        );
+    }
 }
 
 /// A drop-in the policy denies stays hidden, and one the sandbox view cannot hold gets no mount.
@@ -4002,5 +4068,90 @@ fn ssh_accepts_an_included_root_owned_file_once_it_is_copied() {
     assert!(
         with.contains(&included.display().to_string()),
         "ssh went on to read the copy: {with}"
+    );
+}
+
+/// v35 regression: Ubuntu's `20-systemd-ssh-proxy.conf` is an absolute symlink into
+/// `/usr/lib/systemd`. A copy mounted on the link's own name made bubblewrap stop before the
+/// command ran (`Can't create file at ...: No such file or directory`), which broke every
+/// sandboxed launch, the AGENTS.md read at session start included. With the real `bwrap` and
+/// `ssh`, in a view built from `--tmpfs /` like the file-system helper's: the launch succeeds and
+/// ssh gets past the ownership check on the linked file.
+#[test]
+fn a_symlinked_ssh_dropin_does_not_stop_bubblewrap() {
+    use std::os::unix::fs::MetadataExt as _;
+    use std::process::Command;
+    let included = Path::new("/etc/host.conf");
+    let tool = |name: &str| {
+        std::env::var_os("PATH").and_then(|paths| {
+            std::env::split_paths(&paths)
+                .map(|dir| dir.join(name))
+                .find(|path| path.is_file())
+        })
+    };
+    let (Some(bwrap), Some(ssh)) = (tool("bwrap"), tool("ssh")) else {
+        eprintln!("skipping: bwrap or ssh is not installed");
+        return;
+    };
+    if included.metadata().map(|metadata| metadata.uid()).ok() != Some(0) {
+        eprintln!("skipping: no root-owned {}", included.display());
+        return;
+    }
+    let temp_dir = TempDir::new().expect("temp dir");
+    let root = temp_dir.path().canonicalize().expect("canonical temp dir");
+    let dropins = root.join("ssh_config.d");
+    std::fs::create_dir(&dropins).expect("drop-in folder");
+    let link = dropins.join("20-link.conf");
+    std::os::unix::fs::symlink(included, &link).expect("absolute symlink drop-in");
+    let config = root.join("ssh_config");
+    std::fs::write(&config, format!("Include {}\n", link.display())).expect("write config");
+
+    let mut args = empty_bwrap_args();
+    args.args
+        .extend(["--tmpfs", "/", "--dev", "/dev"].map(str::to_string));
+    for read_root in ["/bin", "/sbin", "/usr", "/etc", "/lib", "/lib64"] {
+        if Path::new(read_root).exists() {
+            args.args
+                .extend(["--ro-bind", read_root, read_root].map(str::to_string));
+        }
+    }
+    args.args.extend([
+        "--ro-bind".to_string(),
+        path_to_string(&root),
+        path_to_string(&root),
+    ]);
+    args.args.push("--unshare-user".to_string());
+    append_ssh_config_dropin_copies(
+        &mut args,
+        &dropins,
+        Some(&[PathBuf::from("/usr"), PathBuf::from("/etc"), root.clone()]),
+        /*unreadable_roots*/ &[],
+    );
+    args.args.push("--".to_string());
+    args.args.push(path_to_string(&ssh));
+    args.args.extend(["-G", "-F"].map(str::to_string));
+    args.args.push(path_to_string(&config));
+    args.args.push("example.invalid".to_string());
+    crate::exec_util::make_files_inheritable(&args.preserved_files);
+    let output = Command::new(&bwrap)
+        .args(&args.args)
+        .output()
+        .expect("run bwrap");
+    drop(args.preserved_files);
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    if stderr.contains("No permissions to")
+        || stderr.contains("Operation not permitted")
+        || stderr.contains("setting up uid map")
+    {
+        eprintln!("skipping: this host does not allow an unprivileged user namespace: {stderr}");
+        return;
+    }
+    assert!(
+        !stderr.starts_with("bwrap:"),
+        "bubblewrap set up the sandbox: {stderr}"
+    );
+    assert!(
+        !stderr.contains("Bad owner or permissions"),
+        "the copy behind the link passes ssh's ownership check: {stderr}"
     );
 }

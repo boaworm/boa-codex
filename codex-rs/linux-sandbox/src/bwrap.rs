@@ -66,7 +66,7 @@ pub(crate) const WSL_INTEROP_DIR: &str = "/run/WSL";
 pub(crate) const WSLG_DISTRO_ROOT: &str = "/mnt/wslg/distro";
 /// The folder OpenSSH's own `/etc/ssh/ssh_config` pulls in with `Include`. See
 /// [`append_ssh_config_dropin_copies`].
-const SSH_CONFIG_DROPIN_DIR: &str = "/etc/ssh/ssh_config.d";
+pub(crate) const SSH_CONFIG_DROPIN_DIR: &str = "/etc/ssh/ssh_config.d";
 /// A drop-in larger than this is not copied: ssh configuration is a few lines, and the copy is
 /// held in memory for the launch.
 const MAX_SSH_CONFIG_DROPIN_BYTES: u64 = 1024 * 1024;
@@ -103,6 +103,11 @@ pub(crate) struct BwrapOptions {
     /// the sandbox, so a restricted-read root built from `--tmpfs /` must leave this
     /// file visible or bubblewrap cannot start the command at all.
     pub helper_executable: Option<PathBuf>,
+    /// The ssh drop-in folder whose `*.conf` files are mounted as copies the sandbox user owns
+    /// (see [`append_ssh_config_dropin_copies`]): [`SSH_CONFIG_DROPIN_DIR`] for a real command,
+    /// which sets it explicitly. `None`, the default, mounts no copies, so an argv built in a test
+    /// does not depend on the ssh configuration of the machine running it.
+    pub ssh_config_dropin_dir: Option<PathBuf>,
 }
 
 impl Default for BwrapOptions {
@@ -117,6 +122,7 @@ impl Default for BwrapOptions {
             gpu_families: Vec::new(),
             gpu_host_root: PathBuf::from("/"),
             helper_executable: None,
+            ssh_config_dropin_dir: None,
         }
     }
 }
@@ -558,12 +564,14 @@ fn create_bwrap_flags_full_filesystem(command: Vec<String>, options: BwrapOption
         synthetic_mount_targets: Vec::new(),
         reread_mount_sources: Vec::new(),
     };
-    append_ssh_config_dropin_copies(
-        &mut bwrap_args,
-        Path::new(SSH_CONFIG_DROPIN_DIR),
-        /*mounted_view_roots*/ None,
-        /*unreadable_roots*/ &[],
-    );
+    if let Some(dropin_dir) = options.ssh_config_dropin_dir.as_deref() {
+        append_ssh_config_dropin_copies(
+            &mut bwrap_args,
+            dropin_dir,
+            /*mounted_view_roots*/ None,
+            /*unreadable_roots*/ &[],
+        );
+    }
     bwrap_args.args.push("--cap-drop".to_string());
     bwrap_args.args.push("ALL".to_string());
     bwrap_args.args.push("--".to_string());
@@ -1107,12 +1115,14 @@ fn create_filesystem_args(
         ]);
     }
 
-    append_ssh_config_dropin_copies(
-        &mut bwrap_args,
-        Path::new(SSH_CONFIG_DROPIN_DIR),
-        mounted_view_roots.as_deref(),
-        &unreadable_roots,
-    );
+    if let Some(dropin_dir) = options.ssh_config_dropin_dir.as_deref() {
+        append_ssh_config_dropin_copies(
+            &mut bwrap_args,
+            dropin_dir,
+            mounted_view_roots.as_deref(),
+            &unreadable_roots,
+        );
+    }
 
     Ok(bwrap_args)
 }
@@ -1529,7 +1539,8 @@ fn append_sandbox_helper_executable_args(
 /// owned by neither root nor the caller - before it looks at which host it was asked for, so
 /// what the file says never matters.
 ///
-/// Each drop-in is mounted over itself as a copy made here, from the same bytes: inside the
+/// Each drop-in is mounted over itself (a symlinked one over the file it opens) as a copy made
+/// here, from the same bytes: inside the
 /// sandbox the copy belongs to the caller and is not writable by group or others, which is
 /// what ssh asks for, and ssh reads exactly the settings it reads on the host. Nothing on the
 /// host changes. A drop-in the policy denies, one outside the sandbox view, and one that cannot
@@ -1552,9 +1563,18 @@ fn append_ssh_config_dropin_copies(
         })
         .collect();
     names.sort();
+    let mut mounted: Vec<PathBuf> = Vec::new();
     for path in names {
-        // A symlinked drop-in (the systemd one is) is mounted where it opens.
+        // A symlinked drop-in (the systemd one is) is mounted where it opens, never on the
+        // link: bubblewrap creates a mount target before it moves into the new root, so an
+        // absolute link such as `20-systemd-ssh-proxy.conf -> /usr/lib/systemd/...` resolves
+        // against bubblewrap's own setup root, where nothing is, and the launch fails with
+        // `Can't create file at ...: No such file or directory`. ssh follows the link inside
+        // the sandbox and reads the copy at its target.
         let location = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        if mounted.contains(&location) {
+            continue;
+        }
         let denied = unreadable_roots
             .iter()
             .any(|root| path.starts_with(root) || location.starts_with(root));
@@ -1572,11 +1592,13 @@ fn append_ssh_config_dropin_copies(
         };
         bwrap_args.args.push("--perms".to_string());
         bwrap_args.args.push("644".to_string());
-        if append_bind_data_args(bwrap_args, &path, &contents).is_err() {
+        if append_bind_data_args(bwrap_args, &location, &contents).is_err() {
             // The copy could not be made: take the `--perms` back, so it does not change the
             // mount after it, and leave this drop-in as the host has it.
             bwrap_args.args.truncate(bwrap_args.args.len() - 2);
+            continue;
         }
+        mounted.push(location);
     }
 }
 

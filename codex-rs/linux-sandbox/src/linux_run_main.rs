@@ -390,6 +390,7 @@ pub fn run_main() -> ! {
                     .unwrap_or_else(|err| exit_with_bwrap_build_error(err.into())),
             gpu_families: gpu.clone(),
             helper_executable,
+            ssh_config_dropin_dir: Some(PathBuf::from(crate::bwrap::SSH_CONFIG_DROPIN_DIR)),
             ..Default::default()
         };
         if options.mask_wslg_distro
