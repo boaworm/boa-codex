@@ -556,6 +556,7 @@ fn gate_for(words: &[String], depth: usize) -> Option<NetworkGate> {
     }
     match program {
         "git" => git_gate(args, depth, written),
+        "rustup" => rustup_gate(args, written),
         "yarn" if first_word(args).is_none() => Some(standard("yarn", written)),
         _ if ALWAYS_ONLINE.contains(&program) => Some(standard(program, written)),
         "pip3" => subcommand_gate("pip", program, args),
@@ -572,6 +573,36 @@ fn subcommand_gate(program: &str, written: &str, args: &[String]) -> Option<Netw
     subcommands
         .contains(&subcommand)
         .then(|| standard(&format!("{program} {subcommand}"), written))
+}
+
+/// boa-codex: the `rustup` subcommands that download: installing or updating a toolchain,
+/// adding a component or a target, updating rustup itself, and checking for updates. Some of
+/// them are two words deep (`rustup toolchain install`), which `ONLINE_SUBCOMMANDS` cannot
+/// say. Everything else (`rustup show`, `rustup default 1.100`, `rustup run`) works offline,
+/// or fails to connect and the model asks, as any program this list does not know.
+fn rustup_gate(args: &[String], written: &str) -> Option<NetworkGate> {
+    let mut words = args
+        .iter()
+        .map(String::as_str)
+        .filter(|word| !word.starts_with('-') && !word.starts_with('+'));
+    let subcommand = words.next()?;
+    let label = match subcommand {
+        "update" | "upgrade" | "install" | "check" => format!("rustup {subcommand}"),
+        "toolchain" | "component" | "target" | "self" => {
+            let action = words.next()?;
+            let online = match subcommand {
+                "toolchain" => matches!(action, "install" | "add" | "update"),
+                "component" | "target" => matches!(action, "add" | "install"),
+                _ => matches!(action, "update" | "upgrade"),
+            };
+            if !online {
+                return None;
+            }
+            format!("rustup {subcommand} {action}")
+        }
+        _ => return None,
+    };
+    Some(standard(&label, written))
 }
 
 /// The `git` gate: `written` is the program word, `args` what follows it.
@@ -671,10 +702,50 @@ fn standard(label: &str, program: &str) -> NetworkGate {
     }
 }
 
+/// boa-codex: what a confined command without the network prints when it tries to use it. It
+/// has a resolver configuration that names a server it cannot reach, so the first thing to go
+/// is the name lookup, and the error reads like a DNS fault rather than a missing permission.
+const OFFLINE_FAILURE_MARKERS: &[&str] = &[
+    "temporary failure in name resolution",
+    "could not resolve host",
+    "could not resolve hostname",
+    "name or service not known",
+    "failed to lookup address information",
+    "failed to resolve address",
+    "no address associated with hostname",
+    "getaddrinfo enotfound",
+    "getaddrinfo eai_again",
+    "network is unreachable",
+    "dns error",
+];
+
+/// The notice for a command that ran without the network, exited with an error, and printed
+/// what a missing network looks like. `None` otherwise. A command that is still running is not
+/// judged: some retry, and the notice comes with the exit.
+pub(crate) fn offline_failure_notice(exit_code: Option<i32>, output: &str) -> Option<String> {
+    if exit_code.is_none_or(|code| code == 0) {
+        return None;
+    }
+    let output = output.to_lowercase();
+    OFFLINE_FAILURE_MARKERS
+        .iter()
+        .any(|marker| output.contains(marker))
+        .then(|| {
+            "this command ran without network access: a command only has the network when it \
+             is approved for it. The name lookup or connection errors in the output come from \
+             that, not from a DNS fault. If it needs the network, run it again with \
+             `sandbox_permissions: \"with_additional_permissions\"` and \
+             `additional_permissions: {\"network\": {\"enabled\": true}}`; the user is asked."
+                .to_string()
+        })
+}
+
+/// The subcommand: the first word that is not an option, nor a rustup toolchain override
+/// (`cargo +1.100 fetch` fetches like `cargo fetch`).
 fn first_word(args: &[String]) -> Option<&str> {
     args.iter()
         .map(String::as_str)
-        .find(|arg| !arg.starts_with('-'))
+        .find(|arg| !arg.starts_with('-') && !arg.starts_with('+'))
 }
 
 fn program_name(program: &str) -> &str {

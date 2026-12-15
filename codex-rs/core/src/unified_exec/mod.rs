@@ -195,6 +195,9 @@ struct ProcessEntry {
     environment_id: String,
     permissions: TerminalPermissions,
     network_approval: Option<DeferredNetworkApproval>,
+    /// boa-codex: the process runs confined in a sandbox with no network; see
+    /// `network_gate::offline_failure_notice`.
+    ran_offline: bool,
     session: Weak<Session>,
     last_used: tokio::time::Instant,
 }

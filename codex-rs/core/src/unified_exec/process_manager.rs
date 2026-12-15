@@ -272,6 +272,7 @@ struct PreparedProcessHandles {
     tool_cwd: Option<PathUri>,
     process_id: i32,
     tty: bool,
+    ran_offline: bool,
 }
 
 struct InitialExecCommandGuard {
@@ -564,6 +565,13 @@ impl UnifiedExecProcessManager {
             settled,
         } = attempt;
         let process = Arc::new(process);
+        // boa-codex: a confined command in a sandbox has the network only when this launch was
+        // given it; outside the sandbox it has the host's.
+        let ran_offline = codex_protocol::cwd_confinement::active().is_some()
+            && process
+                .sandbox_type()
+                .is_some_and(|sandbox| sandbox != codex_protocol::sandbox::SandboxType::None)
+            && !permissions.grants_network();
         if let Some(completion) = completion.as_ref() {
             let _ = completion.process.set(Arc::clone(&process));
         }
@@ -650,6 +658,7 @@ impl UnifiedExecProcessManager {
                 initial_exec_command_guard.metrics_sidecar.take(),
                 Arc::clone(&output_buffer),
                 Arc::clone(&initial_exec_command_active),
+                ran_offline,
             )
             .await;
         }
@@ -878,7 +887,12 @@ impl UnifiedExecProcessManager {
             hook_command: Some(prepared.hook_command.clone()),
             tool_cwd: (!prepared.turn_environment.environment().is_remote())
                 .then(|| prepared.cwd.clone()),
-            notices: self.notices.take_for(/*own*/ None),
+            notices: with_offline_notice(
+                self.notices.take_for(/*own*/ None),
+                ran_offline,
+                exit_code,
+                &text,
+            ),
         };
 
         Ok(response)
@@ -1011,6 +1025,7 @@ impl UnifiedExecProcessManager {
             tool_cwd,
             process_id,
             tty,
+            ran_offline,
             ..
         } = self
             .prepare_process_handles(process_id, locked_process)
@@ -1139,6 +1154,12 @@ impl UnifiedExecProcessManager {
             }
         };
 
+        let notices = with_offline_notice(
+            self.notices.take_for(Some(request.terminal.process_id)),
+            ran_offline && process_id.is_none(),
+            exit_code,
+            &collected.text,
+        );
         let response = ExecCommandToolOutput {
             event_call_id,
             chunk_id,
@@ -1151,7 +1172,7 @@ impl UnifiedExecProcessManager {
             original_token_count: Some(original_token_count),
             hook_command: Some(hook_command),
             tool_cwd,
-            notices: self.notices.take_for(Some(request.terminal.process_id)),
+            notices,
         };
 
         let should_emit_interaction = !request.input.is_empty() || response.process_id.is_some();
@@ -1262,6 +1283,7 @@ impl UnifiedExecProcessManager {
                 .then(|| entry.cwd.clone()),
             process_id: entry.process_id,
             tty: entry.tty,
+            ran_offline: entry.ran_offline,
         })
     }
 
@@ -1284,6 +1306,7 @@ impl UnifiedExecProcessManager {
         metrics_sidecar: Option<PluginMetricsSidecar>,
         output_buffer: Arc<tokio::sync::Mutex<OutputBuffers>>,
         initial_exec_command_active: Arc<AtomicBool>,
+        ran_offline: bool,
     ) {
         let plugin_metrics_sidecar =
             metrics_sidecar.map(|sidecar| Arc::new(std::sync::Mutex::new(Some(sidecar))));
@@ -1300,6 +1323,7 @@ impl UnifiedExecProcessManager {
             environment_id,
             permissions,
             network_approval,
+            ran_offline,
             session: Arc::downgrade(&context.session),
             last_used: started_at,
         };
@@ -1436,11 +1460,7 @@ impl UnifiedExecProcessManager {
         let (program, args) = request
             .program_and_args()
             .ok_or(UnifiedExecError::MissingCommandLine)?;
-        let network_proxy_restricting_sid = {
-            {
-                None::<String>
-            }
-        };
+        let network_proxy_restricting_sid = { { None::<String> } };
         let windows_sandbox =
             request
                 .native_windows()
@@ -1921,6 +1941,22 @@ enum ProcessStatus {
         entry: Box<ProcessEntry>,
     },
     Unknown,
+}
+
+/// boa-codex: `notices` with the note that a command ran without the network added, when it
+/// did and its output says it tried to connect. See `network_gate::offline_failure_notice`.
+fn with_offline_notice(
+    mut notices: Vec<String>,
+    ran_offline: bool,
+    exit_code: Option<i32>,
+    output: &str,
+) -> Vec<String> {
+    if ran_offline
+        && let Some(notice) = crate::tools::network_gate::offline_failure_notice(exit_code, output)
+    {
+        notices.push(notice);
+    }
+    notices
 }
 
 #[cfg(test)]

@@ -63,18 +63,13 @@ impl PreparedPermissionRequest {
                 .map(RequestPermissionProfile::from)
                 .map_err(FunctionCallError::RespondToModel)?;
         // boa-codex: while confined, a grant made here lasts for the session, and the
-        // network is never given for longer than one command.
-        if codex_protocol::cwd_confinement::active().is_some()
-            && args.permissions.network.take().is_some()
-            && args.permissions.is_empty()
-        {
-            return Err(FunctionCallError::RespondToModel(
-                "network access cannot be requested for the session; it is approved one \
-                 command at a time. Run the command that needs it with `sandbox_permissions: \
-                 \"with_additional_permissions\"` and `additional_permissions: {\"network\": \
-                 {\"enabled\": true}}`."
-                    .to_string(),
-            ));
+        // network is never given for longer than one command. A request that asks for it is
+        // refused as a whole, also when it asks for files too: granting the files and dropping
+        // the network without a word left the model believing it had the network, and every
+        // command after that failed with what looked like a DNS fault.
+        if codex_protocol::cwd_confinement::active().is_some() {
+            refuse_session_network(&mut args.permissions)
+                .map_err(FunctionCallError::RespondToModel)?;
         }
         if args.permissions.is_empty() {
             return Err(FunctionCallError::RespondToModel(
@@ -113,6 +108,39 @@ impl PreparedPermissionRequest {
             permissions: self.permissions.clone(),
         }
     }
+}
+
+/// boa-codex: what a confined session does with the network part of a `request_permissions`
+/// call. The network is approved one command at a time, so a request that asks for it is
+/// refused as a whole, with what to do instead, also when it asks for files as well. A network
+/// entry that asks for nothing (`enabled` unset or false) is dropped.
+pub(crate) fn refuse_session_network(
+    permissions: &mut RequestPermissionProfile,
+) -> Result<(), String> {
+    match permissions.network.take() {
+        Some(network) if network.enabled == Some(true) => {
+            Err(network_is_per_command_message(!permissions.is_empty()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// What the model is told when it asks `request_permissions` for the network while confined.
+/// `with_other_permissions` says the request named files too, none of which were granted.
+fn network_is_per_command_message(with_other_permissions: bool) -> String {
+    let mut message = String::from(
+        "network access cannot be requested for the session; it is approved one command at a \
+         time. Run the command that needs it with `sandbox_permissions: \
+         \"with_additional_permissions\"` and `additional_permissions: {\"network\": \
+         {\"enabled\": true}}`.",
+    );
+    if with_other_permissions {
+        message.push_str(
+            " Nothing in this request was granted: ask for the file permissions again in a \
+             request without `network`.",
+        );
+    }
+    message
 }
 
 /// The first entry in `file_system` that asks to write more than one can answer for: the

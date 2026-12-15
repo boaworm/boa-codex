@@ -86,6 +86,20 @@ impl TerminalPolicy {
 }
 
 impl TerminalPermissions {
+    /// boa-codex: whether this launch was given the network, by an approved network command
+    /// or a grant that came with it. A confined command has none of its own.
+    pub(crate) fn grants_network(&self) -> bool {
+        [&self.additional_permissions, &self.internal_permissions]
+            .into_iter()
+            .flatten()
+            .any(|profile| {
+                profile
+                    .network
+                    .as_ref()
+                    .is_some_and(|network| network.enabled == Some(true))
+            })
+    }
+
     pub(crate) fn for_launch(
         environment: &TurnEnvironment,
         turn: &TurnContext,

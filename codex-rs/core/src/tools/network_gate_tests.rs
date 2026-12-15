@@ -121,14 +121,23 @@ fn the_gate_names_the_program_that_needs_the_network() {
     // `git fetch origin && python3 scripts/gen.py`, `python3` does not inherit it.
     let program = |script: &str| classify(&shell(script)).map(|gate| gate.program);
     assert_eq!(program("git fetch origin"), Some(Some("git".into())));
-    assert_eq!(program("/usr/bin/git fetch origin"), Some(Some("git".into())));
+    assert_eq!(
+        program("/usr/bin/git fetch origin"),
+        Some(Some("git".into()))
+    );
     assert_eq!(program("FOO=1 git fetch origin"), Some(Some("git".into())));
     assert_eq!(
         program("env FOO=1 timeout 5 wget x"),
         Some(Some("wget".into()))
     );
-    assert_eq!(program("python3 -m pip install x"), Some(Some("python3".into())));
-    assert_eq!(program("curl -s https://example.com"), Some(Some("curl".into())));
+    assert_eq!(
+        program("python3 -m pip install x"),
+        Some(Some("python3".into()))
+    );
+    assert_eq!(
+        program("curl -s https://example.com"),
+        Some(Some("curl".into()))
+    );
     assert_eq!(program("npm install left-pad"), Some(Some("npm".into())));
     assert_eq!(
         program("git fetch origin && python3 scripts/gen.py"),
@@ -306,12 +315,19 @@ fn lfs_and_submodules_are_judged_by_what_they_do() {
 // boa-codex: the prompt for a git transfer from the shell points at the broker.
 #[test]
 fn git_transfers_from_the_shell_mention_the_git_remote_tool() {
-    for script in ["git push origin main", "git pull --rebase", "git fetch origin"] {
+    for script in [
+        "git push origin main",
+        "git pull --rebase",
+        "git fetch origin",
+    ] {
         let gate = classify(&shell(script)).expect("gated");
         assert!(gate.has_git_remote_equivalent(), "{script}");
         assert!(gate.reason().contains("git_remote"), "{script}");
     }
-    for script in ["git clone https://example.com/a.git", "curl https://example.com"] {
+    for script in [
+        "git clone https://example.com/a.git",
+        "curl https://example.com",
+    ] {
         let gate = classify(&shell(script)).expect("gated");
         assert!(!gate.reason().contains("git_remote"), "{script}");
     }
@@ -390,8 +406,99 @@ fn real_network_commands_still_ask() {
     }
     // Known gaps, older than this change: a program run by `xargs` or by `find -exec` is not
     // looked at, so these ask for no network access.
-    for script in ["xargs curl < urls.txt", "find . -name '*.url' -exec curl {} +"] {
+    for script in [
+        "xargs curl < urls.txt",
+        "find . -name '*.url' -exec curl {} +",
+    ] {
         let command = vec!["bash".to_string(), "-lc".to_string(), script.to_string()];
         assert_eq!(classify(&command), None, "gap closed, move it up: {script}");
     }
+}
+
+/// boa-codex: a toolchain download ran without the network and failed with what looked like a
+/// DNS fault (`Temporary failure in name resolution`), because rustup was not on the list.
+#[test]
+fn rustup_downloads_are_asked_about() {
+    for (script, expected) in [
+        ("rustup update", "rustup update"),
+        ("rustup install 1.100", "rustup install"),
+        ("rustup check", "rustup check"),
+        (
+            "rustup toolchain install 1.100 --component rustfmt --component clippy",
+            "rustup toolchain install",
+        ),
+        (
+            "rustup -v toolchain update stable",
+            "rustup toolchain update",
+        ),
+        ("rustup component add rustfmt", "rustup component add"),
+        (
+            "rustup target add wasm32-unknown-unknown",
+            "rustup target add",
+        ),
+        ("rustup self update", "rustup self update"),
+        (
+            "/home/user/.cargo/bin/rustup toolchain install nightly",
+            "rustup toolchain install",
+        ),
+    ] {
+        assert_eq!(label(script), Some((expected.into(), false)), "{script}");
+    }
+    for script in [
+        "rustup show",
+        "rustup default 1.100",
+        "rustup toolchain list",
+        "rustup component list --toolchain 1.100",
+        "rustup target list",
+        "rustup run 1.100 cargo build",
+        "rustup",
+    ] {
+        assert_eq!(label(script), None, "{script}");
+    }
+}
+
+/// A `+toolchain` word in front of the subcommand is not the subcommand.
+#[test]
+fn a_toolchain_override_does_not_hide_the_subcommand() {
+    assert_eq!(
+        label("cargo +1.100 fetch"),
+        Some(("cargo fetch".into(), false))
+    );
+    assert_eq!(label("cargo +nightly build"), None);
+}
+
+/// boa-codex: a confined command without the network fails at the name lookup, which reads
+/// like a DNS fault. The notice says what it is, for an exited command that printed one of the
+/// usual messages, and stays out of the way otherwise.
+#[test]
+fn an_offline_failure_is_named_for_what_it_is() {
+    for output in [
+        "error: could not download file from 'https://static.rust-lang.org/dist/x': dns error: \
+         failed to lookup address information: Temporary failure in name resolution",
+        "fatal: unable to access 'https://github.com/a/b/': Could not resolve host: github.com",
+        "warning: spurious network error: failed to resolve address for github.com",
+        "ssh: Could not resolve hostname example.org: Name or service not known",
+        "npm error getaddrinfo ENOTFOUND registry.npmjs.org",
+        "connect: Network is unreachable",
+    ] {
+        let notice = offline_failure_notice(Some(1), output).expect(output);
+        assert!(
+            notice.contains("ran without network access") && notice.contains("\"network\""),
+            "{notice}"
+        );
+    }
+    assert_eq!(
+        offline_failure_notice(Some(0), "Could not resolve host: x"),
+        None,
+        "a command that succeeded needs no notice"
+    );
+    assert_eq!(
+        offline_failure_notice(None, "Could not resolve host: x"),
+        None,
+        "a command still running is judged when it exits"
+    );
+    assert_eq!(
+        offline_failure_notice(Some(1), "error[E0308]: mismatched types"),
+        None
+    );
 }

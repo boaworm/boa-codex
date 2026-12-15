@@ -278,7 +278,8 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
 - **Commands have no network until you say so.** Model-driven commands run without
   network access, whatever the profile (or `--yolo`) says. A command Codex recognises as
   needing it (`curl`, `wget`, `ssh`, `gh`, `npx`, `npm`/`pnpm`/`yarn` install and similar,
-  `pip install`, `cargo fetch`, `git fetch`/`clone`/`ls-remote`, ...) asks first: no, yes
+  `pip install`, `cargo fetch`, `rustup toolchain install`/`update`, `rustup component add`,
+  `git fetch`/`clone`/`ls-remote`, ...) asks first: no, yes
   once, or yes always, where always means that command (program and subcommand) until
   `/clear` or restart. `git push` and `git pull` always ask and cannot be remembered, also
   when run through an alias or with `-c alias.x=push`; the same goes for `git send-pack`,
@@ -286,10 +287,15 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
   are pointed at (`curl`, `wget`, `ssh`, `scp`, `rsync`, ...) and commands with options
   in front of the subcommand (`git -C dir fetch`) are remembered with their exact
   arguments, not by name. The network is never given for a whole session: a request for
-  it through the permissions tool is refused, and the model has to ask on the command
-  that needs it. Local git (`commit`, `branch`,
+  it through the permissions tool is refused, also when it asks for files as well (nothing
+  in that request is granted, and the model is told so), and the model has to ask on the
+  command that needs it. Local git (`commit`, `branch`,
   `reset`, ...) is not asked about. Recognition is by name: a script that pushes or a
-  program Codex does not know simply fails to connect, and the model has to ask. `codex exec`
+  program Codex does not know simply fails to connect, and the model has to ask. Without the
+  network the first thing to fail is the name lookup (`Temporary failure in name
+  resolution`, `Could not resolve host`), which reads like a DNS fault, so when a command
+  without the network exits with an error like that, its output carries a notice telling the
+  model that it ran without the network and how to ask for it. `codex exec`
   and other non-interactive clients cannot answer the push/pull question, so it is denied.
   For push, fetch and pull the model has the `git_remote` tool instead, see "Git push and
   fetch" below; the prompt for those commands from the shell says so.

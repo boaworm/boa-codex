@@ -95,3 +95,51 @@ fn the_whole_filesystem_as_a_special_path_is_refused_too() {
     // Reading `:root` is the usual "read everything" answer, which the user may give.
     assert_eq!(refused(&special_root(FileSystemAccessMode::Read)), None);
 }
+
+/// boa-codex: a request for files and the network together used to grant the files and drop
+/// the network without a word, so the model went on as if it had the network, and every
+/// command after that failed with what looked like a DNS fault. The whole request is refused,
+/// and the model is told that nothing was granted and what to do instead.
+#[test]
+fn a_session_request_with_network_is_refused_as_a_whole() {
+    let network = || {
+        Some(codex_protocol::models::NetworkPermissions {
+            enabled: Some(true),
+        })
+    };
+
+    let mut with_files = request(&[], &["/work/project/cache"]);
+    with_files.network = network();
+    let message = refuse_session_network(&mut with_files).expect_err("refused");
+    assert!(
+        message.contains("network access cannot be requested for the session")
+            && message.contains("Nothing in this request was granted"),
+        "{message}"
+    );
+
+    let mut network_only = RequestPermissionProfile {
+        network: network(),
+        ..Default::default()
+    };
+    let message = refuse_session_network(&mut network_only).expect_err("refused");
+    assert!(
+        message.contains("approved one command at a time")
+            && !message.contains("Nothing in this request was granted"),
+        "a request for the network alone has nothing else to ask again for: {message}"
+    );
+
+    let mut files_only = request(&[], &["/work/project/cache"]);
+    let expected = files_only.clone();
+    assert_eq!(refuse_session_network(&mut files_only), Ok(()));
+    assert_eq!(files_only, expected);
+
+    let mut network_off = request(&[], &["/work/project/cache"]);
+    network_off.network = Some(codex_protocol::models::NetworkPermissions {
+        enabled: Some(false),
+    });
+    assert_eq!(refuse_session_network(&mut network_off), Ok(()));
+    assert_eq!(
+        network_off, expected,
+        "an entry that asks for no network is dropped"
+    );
+}
