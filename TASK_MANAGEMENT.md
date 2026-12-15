@@ -3,7 +3,14 @@
 How to split a larger piece of work (a review's findings, a cleanup list, a port) into
 tasks that independent agents can run in parallel, each confined to its own directory.
 Written after the v30 security cleanup (`cleanup_tasks/`, 22 tasks), whose lessons are at
-the end.
+the end, and extended after the v34 test run (`test_tasks/`, 17 tasks in two rounds).
+
+The procedure and tooling are in the global Claude Code skill `skill-subtasks-fanout`
+(`~/.claude/skills/skill-subtasks-fanout/`: `SKILL.md`, `fanout.py`, `codex_driver.py`,
+templates). It covers creating a task set, the clones and task files, launching and supervising
+Codex sessions, verifying, merging and cleaning up. This file keeps the boa-codex rules and the
+reasons behind them. Note: the skill numbers tasks `001, 002, ...`; the older sets
+(`cleanup_tasks/`, `classifier_tasks/`, `test_tasks/`) use two digits.
 
 ## Layout
 
@@ -194,3 +201,46 @@ inside `$T` without new permissions.
   read-only and then cannot create the missing `.credentials.json` mount target).
 - **Debug builds rebuild everything.** Only the release profile had a warm cache; use
   `--release`, or copy a warm `target/` into the clone.
+
+## Lessons from `test_tasks/` (v34 failing tests, 2026-12)
+
+1,076 failing tests (5 hangs) in 11 tasks, Codex sessions (qwen on the local vLLM endpoint) in
+boa-codex's own sandbox, up to 5 at a time; a second round of 6 tasks built on round 1's branches.
+
+- **Group by cause, not by crate.** Most failures were tests never updated for deliberate
+  boa-codex choices (`local_endpoints`, no default provider, absolute MCP paths, the cwd
+  confinement); one helper fix covered dozens of tests. Grouping failures needs each test
+  binary's own `failures:` summary and a package map (`cargo test --no-run
+  --message-format=json`, `cargo metadata`); a regex over test names misattributed them.
+- **Say what is deliberate**, in every task file, so the agent changes the test and not the
+  product, and **label evidence**. Two task files had a wrong premise or path; the agents found
+  and reported it because the file asked them to.
+- **Agents cannot verify everything.** Inside the sandbox, socket binding and nested
+  bubblewrap fail. The lead re-runs each task's tests outside the sandbox, in the task's clone,
+  release build, and records before/after in `STATUS.md`. The numbers there are the lead's,
+  not the agent's.
+- **Check agents' claims about their own actions against the event log.** One agent said
+  "something outside this session" made a commit; `events.jsonl` showed its own `git commit`.
+- **Drivers take absolute paths.** A relative `CODEX_HOME` made every driver exit at once.
+- **Monitor on the driver's own markers** (`TURN COMPLETED`, `ERROR`, `APPROVAL NEEDED`),
+  never on words like "approval": agents type them in commands and flood the stream.
+- **An agent sees only its own task directory.** Under boa-codex's confinement the task
+  set's root shows just `NN/` and `drivers/`: the root `AGENTS.md`, other tasks' `NOTES.md` and
+  repos, and the main checkout do not exist for it (reported by task 13, matching every agent's
+  failed `cat AGENTS.md`). Restate the hard rules in the prompt and each TASK file, and copy
+  anything from another task (notes, a commit as a patch, logs) into `$T/tmp/evidence/`
+  before launch. A path to another task in a TASK file is useless to the agent.
+- **Later rounds start from earlier branches**, not from `main`, when they depend on that
+  work. Commits from another branch reach a task as patches exported by the lead into
+  `$T/tmp` (`git format-patch`, then `git am` by the agent): agents never fetch.
+- **Owner decisions go into the task file verbatim** (delete vs. ignore, keep a feature for
+  later). Branches that touch the same shared helper (`core/tests/common`) need a careful
+  merge; say so in `STATUS.md`.
+- **Machine artifacts leak into tests:** a stray `/tmp/.codex` made tests stop at a "load this
+  folder?" prompt when `TMPDIR` was `/tmp`. Give tasks `TMPDIR` under `$T`.
+- **A known boa-codex bug can stop a session at start** (`bwrap: Can't find source path
+  .../.agents`); a relaunch worked. Being worked on in `test_tasks/15`.
+- **Disk:** each task's `target/` grew 3-9 GB; check `df` before a round.
+- **Build environments:** Ubuntu 24.04 aarch64 with AppArmor
+  `apparmor_restrict_unprivileged_userns = 1` (this machine), macOS 27, Ubuntu 26.04 (AppArmor
+  state unknown). Host-dependent tests decide at run time, not by OS name.
