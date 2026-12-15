@@ -64,6 +64,12 @@ pub(super) const LINUX_PLATFORM_DEFAULT_READ_ROOTS: &[&str] = &[
 const MAX_UNREADABLE_GLOB_MATCHES: usize = 8192;
 pub(crate) const WSL_INTEROP_DIR: &str = "/run/WSL";
 pub(crate) const WSLG_DISTRO_ROOT: &str = "/mnt/wslg/distro";
+/// The folder OpenSSH's own `/etc/ssh/ssh_config` pulls in with `Include`. See
+/// [`append_ssh_config_dropin_copies`].
+const SSH_CONFIG_DROPIN_DIR: &str = "/etc/ssh/ssh_config.d";
+/// A drop-in larger than this is not copied: ssh configuration is a few lines, and the copy is
+/// held in memory for the launch.
+const MAX_SSH_CONFIG_DROPIN_BYTES: u64 = 1024 * 1024;
 
 /// Options that control how bubblewrap is invoked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -546,16 +552,23 @@ fn create_bwrap_flags_full_filesystem(command: Vec<String>, options: BwrapOption
         args.push("--proc".to_string());
         args.push("/proc".to_string());
     }
-    args.push("--cap-drop".to_string());
-    args.push("ALL".to_string());
-    args.push("--".to_string());
-    args.extend(command);
-    BwrapArgs {
+    let mut bwrap_args = BwrapArgs {
         args,
         preserved_files: Vec::new(),
         synthetic_mount_targets: Vec::new(),
         reread_mount_sources: Vec::new(),
-    }
+    };
+    append_ssh_config_dropin_copies(
+        &mut bwrap_args,
+        Path::new(SSH_CONFIG_DROPIN_DIR),
+        /*mounted_view_roots*/ None,
+        /*unreadable_roots*/ &[],
+    );
+    bwrap_args.args.push("--cap-drop".to_string());
+    bwrap_args.args.push("ALL".to_string());
+    bwrap_args.args.push("--".to_string());
+    bwrap_args.args.extend(command);
+    bwrap_args
 }
 
 /// Build the bubblewrap flags (everything after `argv[0]`).
@@ -1094,6 +1107,13 @@ fn create_filesystem_args(
         ]);
     }
 
+    append_ssh_config_dropin_copies(
+        &mut bwrap_args,
+        Path::new(SSH_CONFIG_DROPIN_DIR),
+        mounted_view_roots.as_deref(),
+        &unreadable_roots,
+    );
+
     Ok(bwrap_args)
 }
 
@@ -1497,6 +1517,67 @@ fn append_sandbox_helper_executable_args(
     args.push("--ro-bind".to_string());
     args.push(path_to_string(helper_executable));
     args.push(path_to_string(helper_executable));
+}
+
+/// boa-codex: every `ssh` in the sandbox stopped with
+/// `Bad owner or permissions on /etc/ssh/ssh_config.d/20-systemd-ssh-proxy.conf`.
+///
+/// The sandbox is a user namespace that maps one user, the one running Codex, so a file owned
+/// by root shows up inside as owned by the overflow user (`nobody`). OpenSSH reads
+/// `/etc/ssh/ssh_config`, which on Debian, Ubuntu and Gentoo says
+/// `Include /etc/ssh/ssh_config.d/*.conf`, and it refuses to run on an included file that is
+/// owned by neither root nor the caller - before it looks at which host it was asked for, so
+/// what the file says never matters.
+///
+/// Each drop-in is mounted over itself as a copy made here, from the same bytes: inside the
+/// sandbox the copy belongs to the caller and is not writable by group or others, which is
+/// what ssh asks for, and ssh reads exactly the settings it reads on the host. Nothing on the
+/// host changes. A drop-in the policy denies, one outside the sandbox view, and one that cannot
+/// be read are left as they are.
+fn append_ssh_config_dropin_copies(
+    bwrap_args: &mut BwrapArgs,
+    dropin_dir: &Path,
+    mounted_view_roots: Option<&[PathBuf]>,
+    unreadable_roots: &[PathBuf],
+) {
+    let Ok(entries) = fs::read_dir(dropin_dir) else {
+        return;
+    };
+    let mut names: Vec<PathBuf> = entries
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        // The glob ssh includes; nothing else in the folder is read by ssh.
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "conf")
+        })
+        .collect();
+    names.sort();
+    for path in names {
+        // A symlinked drop-in (the systemd one is) is mounted where it opens.
+        let location = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        let denied = unreadable_roots
+            .iter()
+            .any(|root| path.starts_with(root) || location.starts_with(root));
+        if denied || !masked_path_reaches_the_sandbox_view(&path, mounted_view_roots) {
+            continue;
+        }
+        let Ok(metadata) = fs::metadata(&path) else {
+            continue;
+        };
+        if !metadata.is_file() || metadata.len() > MAX_SSH_CONFIG_DROPIN_BYTES {
+            continue;
+        }
+        let Ok(contents) = fs::read(&path) else {
+            continue;
+        };
+        bwrap_args.args.push("--perms".to_string());
+        bwrap_args.args.push("644".to_string());
+        if append_bind_data_args(bwrap_args, &path, &contents).is_err() {
+            // The copy could not be made: take the `--perms` back, so it does not change the
+            // mount after it, and leave this drop-in as the host has it.
+            bwrap_args.args.truncate(bwrap_args.args.len() - 2);
+        }
+    }
 }
 
 /// Append mounts for a read-only path after writable-symlink validation.
