@@ -139,6 +139,71 @@ pub fn arg0_dispatch() -> Option<Arg0PathEntryGuard> {
     path_entry_guard
 }
 
+/// boa-codex: everything Codex starts (model commands, `!` commands, hooks, MCP servers,
+/// the shell snapshot) inherits `TMPDIR`, and the system's own temp folders (`/tmp`,
+/// macOS's per-user `/var/folders/.../T`) are outside the confinement. Point it at `tmp/`
+/// in the launch directory, the folder the confinement already gives commands as scratch
+/// space. Left alone when the launch directory cannot be worked out or `tmp/` cannot be
+/// created there: a read-only directory, or a Codex re-run inside a sandbox, which keeps
+/// the redirect it inherited.
+///
+/// Tools that ask the OS for the temp folder instead of reading `TMPDIR` (`getconf
+/// DARWIN_USER_TEMP_DIR`, `xcrun`) are not affected.
+fn redirect_tmpdir_to_launch_dir() {
+    let Ok(cwd) = std::env::current_dir() else {
+        return;
+    };
+    let Some(launch_dir) = launch_dir(std::env::args_os().skip(1), &cwd) else {
+        return;
+    };
+    let dir = launch_dir.join("tmp");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let mut value = dir.into_os_string();
+    value.push("/");
+    // It is safe to call set_var() because our process is single-threaded at
+    // this point in its execution.
+    unsafe {
+        std::env::set_var("TMPDIR", value);
+    }
+}
+
+/// The directory a session is launched in: the last `-C DIR` / `--cd DIR` before `--`,
+/// relative to `cwd`, else `cwd`. A named directory is returned resolved (no `..`, no
+/// symlinks). `None` when it does not exist; the command line is then rejected later
+/// anyway, and nothing should be created for it.
+fn launch_dir(args: impl IntoIterator<Item = OsString>, cwd: &Path) -> Option<PathBuf> {
+    let mut named: Option<PathBuf> = None;
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        let Some(text) = arg.to_str() else {
+            continue;
+        };
+        if text == "--" {
+            break;
+        }
+        if text == "-C" || text == "--cd" {
+            if let Some(value) = args.next() {
+                named = Some(PathBuf::from(value));
+            }
+        } else if let Some(value) = text.strip_prefix("--cd=") {
+            named = Some(PathBuf::from(value));
+        } else if !text.starts_with("--")
+            && let Some(value) = text.strip_prefix("-C")
+            && !value.is_empty()
+        {
+            named = Some(PathBuf::from(value.strip_prefix('=').unwrap_or(value)));
+        }
+    }
+    let dir = match named {
+        None => return Some(cwd.to_path_buf()),
+        Some(dir) if dir.is_absolute() => dir,
+        Some(dir) => cwd.join(dir),
+    };
+    dir.canonicalize().ok().filter(|dir| dir.is_dir())
+}
+
 fn prepare_path_env_var_with_aliases(
     install_context: &InstallContext,
     existing_path: Option<OsString>,
@@ -191,6 +256,10 @@ where
     // this executable. Admittedly, we could invoke `keep()` on it, but it
     // would be nice to avoid leaving temporary directories behind, if possible.
     let path_entry_guard = arg0_dispatch();
+    // boa-codex: an environment change, so before any threads exist. Here and not in
+    // `arg0_dispatch`, which test harnesses call too: only a real Codex session moves its
+    // temp folder, and the helper re-runs (`apply_patch`, the Linux sandbox) have exited.
+    redirect_tmpdir_to_launch_dir();
     // boa-codex: use the real file, not a symlink it was launched through. The
     // sandbox re-runs this executable and may only read the file itself.
     let current_exe = std::env::current_exe()
@@ -768,6 +837,43 @@ mod tests {
         janitor_cleanup(root.path())?;
 
         assert_eq!(fs::read_dir(root.path())?.count(), 0);
+        Ok(())
+    }
+
+    /// boa-codex: `TMPDIR` goes to `tmp/` in the directory the session is launched in,
+    /// which `-C` / `--cd` can name.
+    #[test]
+    fn launch_dir_follows_cd_option() -> std::io::Result<()> {
+        let root = tempfile::tempdir()?;
+        // Resolved, as `launch_dir` resolves a named directory (macOS: /var -> /private/var).
+        let base = root.path().canonicalize()?;
+        let cwd = base.join("cwd");
+        let other = base.join("other");
+        fs::create_dir(&cwd)?;
+        fs::create_dir(&other)?;
+        fs::create_dir(cwd.join("sub"))?;
+        let other_text = other.to_str().expect("utf-8 temp path");
+        let launch =
+            |args: &[&str]| super::launch_dir(args.iter().map(std::ffi::OsString::from), &cwd);
+
+        assert_eq!(launch(&[]), Some(cwd.clone()));
+        assert_eq!(launch(&["exec", "hello"]), Some(cwd.clone()));
+        assert_eq!(launch(&["-C", other_text]), Some(other.clone()));
+        assert_eq!(launch(&["--cd", other_text]), Some(other.clone()));
+        assert_eq!(
+            launch(&[&format!("--cd={other_text}")]),
+            Some(other.clone())
+        );
+        assert_eq!(launch(&[&format!("-C{other_text}")]), Some(other.clone()));
+        assert_eq!(launch(&["exec", "-C", "sub"]), Some(cwd.join("sub")));
+        assert_eq!(launch(&["-C", "../other"]), Some(other.clone()));
+        assert_eq!(
+            launch(&["-C", "sub", "--cd", other_text]),
+            Some(other.clone())
+        );
+        assert_eq!(launch(&["exec", "--", "-C", other_text]), Some(cwd.clone()));
+        assert_eq!(launch(&["--config", "x=1"]), Some(cwd.clone()));
+        assert_eq!(launch(&["-C", "missing"]), None);
         Ok(())
     }
 }
