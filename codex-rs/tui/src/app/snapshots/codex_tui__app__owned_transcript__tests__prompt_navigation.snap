@@ -1,5 +1,6 @@
 ---
 source: tui/src/app/owned_transcript_tests.rs
+assertion_line: 1679
 expression: "normalize_snapshot_paths(buffer_text(crate::custom_terminal::test_support::last_rendered_buffer(&tui.terminal)))"
 ---
 
@@ -16,5 +17,5 @@ expression: "normalize_snapshot_paths(buffer_text(crate::custom_terminal::test_s
 
 › Ask Codex to do anything
 
-  gpt-test · 127.0.0.1 · /tmp/project
+  gpt-test · 127.0.0.1 · [IDLE] /tmp/project
   Browsing · ↑↓/jk scroll · ←→/hl prompts · ⌃t details · ↵ rewind · esc back

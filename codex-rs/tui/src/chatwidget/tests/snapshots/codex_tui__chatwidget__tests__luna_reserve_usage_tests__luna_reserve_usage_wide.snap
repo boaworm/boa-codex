@@ -1,8 +1,9 @@
 ---
 source: tui/src/chatwidget/tests/luna_reserve_usage_tests.rs
+assertion_line: 43
 expression: rendered
 ---
 › Ask Codex to do anything
 
-  Luna Reserve · 127.0.0.1 · /tmp/project
+  Luna Reserve · 127.0.0.1 · [IDLE] /tmp/project
   ? for shortcuts

@@ -647,10 +647,11 @@ async fn statusline_and_title_abbreviate_only_the_local_workspace() {
             ServerNotification::ThreadSettingsUpdated(update.clone()),
             /*replay_kind*/ None,
         );
+        // boa-codex: no turn runs here, so the path carries the `[IDLE] ` marker.
         assert_eq!(
             chat.status_line_value_for_item(StatusLineItem::CurrentDir)
                 .as_deref(),
-            Some(expected)
+            Some(format!("[IDLE] {expected}").as_str())
         );
         assert_eq!(
             chat.terminal_title_value_for_item(TerminalTitleItem::CurrentDir, Instant::now()),

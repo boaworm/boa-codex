@@ -1,5 +1,6 @@
 ---
 source: tui/src/app/owned_transcript_tests.rs
+assertion_line: 488
 expression: "snapshots.join(\"\\n\\n\")"
 ---
 Latest
@@ -13,7 +14,7 @@ Transcript row 40
 
 › draft
 
-  gpt-test · 127.0.0.1 · /tmp/project
+  gpt-test · 127.0.0.1 · [IDLE] /tmp/project
 
 
 Reading
@@ -27,7 +28,7 @@ Transcript row 35
 
 › draft
 
-  gpt-test · 127.0.0.1 · /tmp/project
+  gpt-test · 127.0.0.1 · [IDLE] /tmp/project
   esc latest
 
 Resized multiline composer
@@ -41,14 +42,14 @@ Transcript row 33
   second line
   third line
 
-  gpt-test · 127.0.0.1 · /tmp/project
+  gpt-test · 127.0.0.1 · [IDLE] /tmp/pr…
   esc latest
 
 Tiny terminal
 
 › draft
 
-  gpt-test · 127.0.0.1 · /tmp/project
+  gpt-test · 127.0.0.1 · [IDLE] /tmp/pr…
   esc latest
 
 Detailed
@@ -62,4 +63,4 @@ Detailed
 
 › preserved draft
 
-  gpt-test · 127.0.0.1 · /tmp/project
+  gpt-test · 127.0.0.1 · [IDLE] /tmp/project

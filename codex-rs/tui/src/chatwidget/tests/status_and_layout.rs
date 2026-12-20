@@ -3849,6 +3849,28 @@ async fn status_line_fast_mode_footer_snapshot() {
     );
 }
 
+/// boa-codex: `[IDLE] ` stands in front of the path exactly while no turn runs, so a model that
+/// ends its turn without a word is visible as such in the footer.
+#[tokio::test]
+async fn status_line_marks_the_current_dir_idle_only_while_no_turn_runs() {
+    let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.config.cwd = test_project_path().abs();
+    chat.local_settings.tui.status_line = Some(vec!["current-dir".to_string()]);
+    let test_cwd = test_path_display("/tmp/project");
+    // The real code refreshes after every change between running and idle
+    // (`update_task_running_state`); the test does the same.
+    chat.refresh_status_surfaces();
+    assert_eq!(status_line_text(&chat), Some(format!("[IDLE] {test_cwd}")));
+
+    chat.bottom_pane.set_task_running(/*running*/ true);
+    chat.refresh_status_surfaces();
+    assert_eq!(status_line_text(&chat), Some(test_cwd.clone()));
+
+    chat.bottom_pane.set_task_running(/*running*/ false);
+    chat.refresh_status_surfaces();
+    assert_eq!(status_line_text(&chat), Some(format!("[IDLE] {test_cwd}")));
+}
+
 #[tokio::test]
 async fn status_line_model_with_reasoning_includes_fast_for_fast_capable_models() {
     let (mut chat, _rx, _op_rx) = make_chatwidget_manual(Some("gpt-5.4")).await;
@@ -3866,7 +3888,9 @@ async fn status_line_model_with_reasoning_includes_fast_for_fast_capable_models(
 
     assert_eq!(
         status_line_text(&chat),
-        Some(format!("gpt-5.4 xhigh fast · 127.0.0.1 · Context 0% used · {test_cwd}"))
+        Some(format!(
+            "gpt-5.4 xhigh fast · 127.0.0.1 · Context 0% used · [IDLE] {test_cwd}"
+        ))
     );
 
     chat.set_model("gpt-5.2");
@@ -3874,7 +3898,9 @@ async fn status_line_model_with_reasoning_includes_fast_for_fast_capable_models(
 
     assert_eq!(
         status_line_text(&chat),
-        Some(format!("gpt-5.2 xhigh · 127.0.0.1 · Context 0% used · {test_cwd}"))
+        Some(format!(
+            "gpt-5.2 xhigh · 127.0.0.1 · Context 0% used · [IDLE] {test_cwd}"
+        ))
     );
 }
 

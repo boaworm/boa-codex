@@ -1,5 +1,6 @@
 ---
 source: tui/src/app/tests.rs
+assertion_line: 8443
 expression: normalize_snapshot_paths(frame.as_str())
 ---
 history-33
@@ -24,5 +25,5 @@ history-39
 
 › Ask Codex to do anything
 
-  gpt-test · 127.0.0.1 · /tmp/project
+  gpt-test · 127.0.0.1 · [IDLE] /tmp/project
   ? for shortcuts

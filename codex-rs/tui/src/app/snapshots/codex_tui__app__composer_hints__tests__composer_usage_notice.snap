@@ -1,5 +1,6 @@
 ---
 source: tui/src/app/composer_hints_tests.rs
+assertion_line: 121
 expression: "crate::chatwidget::tests::helpers::normalize_snapshot_paths(snapshots.join(\"\\n\\n\"))"
 ---
 80 columns, 10 rows, running=false, queued=false
@@ -11,7 +12,7 @@ Conversation
 
 › Ask Codex to do anything
 
-  GPT-5.6-Sol · 127.0.0.1 · /tmp/project
+  GPT-5.6-Sol · 127.0.0.1 · [IDLE] /tmp/project
   ? for shortcuts                                      ⚠ 1 warning · f2 to view
 
 80 columns, 12 rows, running=true, queued=false

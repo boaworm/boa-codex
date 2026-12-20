@@ -1,9 +1,9 @@
 ---
 source: tui/src/app/thread_title_tests.rs
-assertion_line: 363
+assertion_line: 439
 expression: normalize_snapshot_paths(popup)
 ---
 › Ask Codex to do anything
 
-  gpt-5.2 · 127.0.0.1 · /tmp/project · Keep this title
+  gpt-5.2 · 127.0.0.1 · [IDLE] /tmp/project · Keep this title
   ← for agents · ? for shortcuts

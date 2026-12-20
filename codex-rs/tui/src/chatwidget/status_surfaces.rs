@@ -745,7 +745,21 @@ impl ChatWidget {
             StatusLineItem::Provider => self
                 .thread_id
                 .map(|_| format!("provider: {}", self.config.model_provider_id)),
-            StatusLineItem::CurrentDir => Some(self.workspace_directory_display()),
+            // boa-codex: `[IDLE] ` in front of the path while no turn runs. A model can end its
+            // turn with nothing to show for it (no reply, no tool call), and the screen then
+            // looks the same as a turn still at work; asked afterwards, the model cannot tell
+            // either. The marker says who the session is waiting for.
+            StatusLineItem::CurrentDir => {
+                let dir = self.workspace_directory_display();
+                if matches!(
+                    self.status_line_run_state(),
+                    super::statusline_state::StatuslineStateRunState::Ready
+                ) {
+                    Some(format!("[IDLE] {dir}"))
+                } else {
+                    Some(dir)
+                }
+            }
             StatusLineItem::ProjectRoot => self.status_line_project_root_name(),
             StatusLineItem::Hostname => os_host_name(),
             StatusLineItem::GitBranch => self.status_line_branch.clone(),

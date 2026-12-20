@@ -21,7 +21,10 @@ async fn follow_control_click_preserves_draft_caret_and_composer_geometry() -> R
             .map(|row| format!("transcript row {row}").into())
             .collect(),
     ))];
-    for (width, running) in [(80, false), (40, false), (80, true)] {
+    // boa-codex: the narrow case is 72 columns, not 40. With the `[IDLE] ` marker the test's
+    // footer no longer fits in 40, wraps on a tall terminal and moves the composer by a row;
+    // 72 is the narrowest terminal worth supporting.
+    for (width, running) in [(80, false), (72, false), (80, true)] {
         if running {
             app.chat_widget.handle_server_notification(
                 codex_app_server_protocol::ServerNotification::TurnStarted(

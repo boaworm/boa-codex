@@ -1,5 +1,6 @@
 ---
 source: tui/src/app/owned_transcript_tests.rs
+assertion_line: 374
 expression: normalize_snapshot_paths(buffer_text(buffer))
 ---
 
@@ -24,5 +25,5 @@ expression: normalize_snapshot_paths(buffer_text(buffer))
 
 › Ask Codex to do anything
 
-  gpt-test · 127.0.0.1 · /tmp/project
+  gpt-test · 127.0.0.1 · [IDLE] /tmp/project
   ? / esc close

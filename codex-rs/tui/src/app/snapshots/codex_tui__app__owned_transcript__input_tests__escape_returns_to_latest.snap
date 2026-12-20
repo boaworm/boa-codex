@@ -1,5 +1,6 @@
 ---
 source: tui/src/app/owned_transcript_input_tests.rs
+assertion_line: 795
 expression: "format!(\"before\\n{before}\\n\\nafter\\n{}\", screen(&tui))"
 ---
 before
@@ -13,7 +14,7 @@ row 19
 
 › draft preserved
 
-  GPT-5.6-Sol · 127.0.0.1 · /tmp/project
+  GPT-5.6-Sol · 127.0.0.1 · [IDLE] /tmp/project
   New activity · esc latest
 
 after
@@ -27,4 +28,4 @@ new output
 
 › draft preserved
 
-  GPT-5.6-Sol · 127.0.0.1 · /tmp/project
+  GPT-5.6-Sol · 127.0.0.1 · [IDLE] /tmp/project

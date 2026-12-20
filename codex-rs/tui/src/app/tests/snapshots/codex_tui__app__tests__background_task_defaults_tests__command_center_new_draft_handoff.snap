@@ -1,5 +1,6 @@
 ---
 source: tui/src/app/tests/background_task_defaults_tests.rs
+assertion_line: 99
 expression: "crate::chatwidget::tests::helpers::normalize_snapshot_paths(snapshots.join(\"\\n\\n\"))"
 ---
 owned=false
@@ -13,7 +14,7 @@ attached:
 
 › draft during startup
 
-  GPT-6.2-Sol · 127.0.0.1 · /tmp/project
+  GPT-6.2-Sol · 127.0.0.1 · [IDLE] /tmp/project
 
 
 owned=true
@@ -27,4 +28,4 @@ attached:
 
 › draft during startup
 
-  GPT-6.2-Sol · 127.0.0.1 · /tmp/project
+  GPT-6.2-Sol · 127.0.0.1 · [IDLE] /tmp/project

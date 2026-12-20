@@ -1,5 +1,6 @@
 ---
 source: tui/src/app/empty_state_animation_tests.rs
+assertion_line: 182
 expression: "format!(\"enabled:\\n{}\\n---\\ndisabled:\\n{}\", text(after), text(&before))"
 ---
 enabled:
@@ -45,7 +46,7 @@ enabled:
 
 › Ask Codex to do anything
 
-  GPT-5.6-Sol · 127.0.0.1 · /tmp/project
+  GPT-5.6-Sol · 127.0.0.1 · [IDLE] /tmp/project
   ? for shortcuts                                                                              ⚠ 1 warning · f2 to view
 ---
 disabled:
@@ -91,5 +92,5 @@ disabled:
 
 › Ask Codex to do anything
 
-  GPT-5.6-Sol · 127.0.0.1 · /tmp/project
+  GPT-5.6-Sol · 127.0.0.1 · [IDLE] /tmp/project
   ? for shortcuts                                                                              ⚠ 1 warning · f2 to view
