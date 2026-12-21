@@ -1952,6 +1952,7 @@ impl Session {
                 state_db: state_db_ctx.clone(),
                 live_thread: live_thread.clone(),
                 image_store,
+                image_refusing_models: Default::default(),
                 thread_store: Arc::clone(&thread_store),
                 attestation_provider: attestation_provider.clone(),
                 time_provider,

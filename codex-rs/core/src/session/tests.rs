@@ -6450,6 +6450,7 @@ pub(crate) async fn make_session_and_context() -> (Session, TurnContext) {
         state_db: None,
         live_thread: None,
         image_store: crate::passthrough_image_store(),
+        image_refusing_models: Default::default(),
         thread_store: Arc::new(codex_thread_store::LocalThreadStore::new(
             codex_thread_store::LocalThreadStoreConfig::from_config(config.as_ref()),
             /*state_db*/ None,
@@ -8790,6 +8791,7 @@ where
         state_db: state_db.clone(),
         live_thread: None,
         image_store: crate::passthrough_image_store(),
+        image_refusing_models: Default::default(),
         thread_store: Arc::new(codex_thread_store::LocalThreadStore::new(
             codex_thread_store::LocalThreadStoreConfig::from_config(config.as_ref()),
             state_db,

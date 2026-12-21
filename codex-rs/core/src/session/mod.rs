@@ -264,6 +264,7 @@ mod extension_interruption;
 pub(crate) mod extension_metrics;
 mod guardian_checkpoint;
 mod handlers;
+mod image_rejection;
 pub(crate) mod inject;
 mod reasoning_effort;
 pub(crate) mod submission;
@@ -4322,7 +4323,9 @@ impl Session {
                 .or_cancel(cancellation_token)
                 .await?;
             let state = self.state.lock().or_cancel(cancellation_token).await?;
-            let settings = turn_context.next_step_settings.load_full();
+            // boa-codex: a model that refused an image earlier in this session stays text only.
+            let settings = self
+                .apply_known_image_refusal_to_settings(turn_context.next_step_settings.load_full());
             let active_collaboration_mode =
                 settings.active_collaboration_mode(state.history.reference_context_item_ref());
             (

@@ -99,6 +99,7 @@ mod hooks;
 mod hooks_executor;
 mod hooks_mcp;
 mod hooks_plugin_policy_refresh;
+mod image_refusal;
 mod image_rollout;
 mod injected_models_cache;
 mod interrupt_hooks;

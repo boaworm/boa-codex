@@ -1341,6 +1341,8 @@ impl Session {
                 &session_configuration.model_info_overrides,
             )
             .await;
+        // boa-codex: a model that refused an image earlier in this session stays text only.
+        let model_info = self.apply_known_image_refusal(model_info);
         let multi_agent_version = match build_mode {
             TurnContextBuildMode::Full => {
                 // Only execution and initial context creation publish model metadata.

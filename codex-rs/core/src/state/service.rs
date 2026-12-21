@@ -94,6 +94,9 @@ pub(crate) struct SessionServices {
     pub(crate) state_db: Option<StateDbHandle>,
     pub(crate) live_thread: Option<LiveThread>,
     pub(crate) image_store: Arc<dyn AttachmentStore>,
+    /// boa-codex: slugs of models that refused an image in this session
+    /// (`session/image_rejection.rs`).
+    pub(crate) image_refusing_models: std::sync::Mutex<std::collections::HashSet<String>>,
     pub(crate) thread_store: Arc<dyn ThreadStore>,
     pub(crate) attestation_provider: Option<Arc<dyn AttestationProvider>>,
     pub(crate) time_provider: Arc<dyn TimeProvider>,

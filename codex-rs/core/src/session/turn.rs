@@ -553,6 +553,8 @@ pub(crate) async fn run_turn(
 
     let mut next_step_context = Some(first_step_context);
     let mut guardian_budget_compacted = false;
+    // boa-codex: one resend per turn without images; see `image_rejection.rs`.
+    let mut image_refusal_retried = false;
     let mut unfinished_plan_id = None;
     loop {
         // Note that pending_input would be something like a message the user
@@ -1002,6 +1004,31 @@ pub(crate) async fn run_turn(
             }
             Err(err) if crate::tasks::ends_turn_as_interrupted(&err) => {
                 return Err(err);
+            }
+            // boa-codex: the model refused an image. Every later request would carry the same
+            // image and be refused too, so the session learns that the model is text only and
+            // sends this request once more with the images replaced by placeholders.
+            Err(codex_error)
+                if !image_refusal_retried
+                    && super::image_rejection::is_image_input_refusal(&codex_error)
+                    && step_context
+                        .settings
+                        .model_info
+                        .input_modalities
+                        .contains(&InputModality::Image) =>
+            {
+                image_refusal_retried = true;
+                let slug = step_context.settings.model_info.slug.clone();
+                warn!(model = %slug, error = %codex_error, "model refused image input; resending without images");
+                sess.mark_model_refuses_images(&slug);
+                let message = format!(
+                    "{slug} does not accept images. Images are left out of requests for the rest of \
+                     this session, and the refused request is sent again without them."
+                );
+                sess.send_event(&turn_context, EventMsg::Warning(WarningEvent { message }))
+                    .await;
+                can_drain_pending_input = false;
+                continue;
             }
             Err(codex_error)
                 if matches!(
