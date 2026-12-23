@@ -780,3 +780,68 @@ fn what_a_forbidding_rule_cannot_check_is_named() {
     assert!(unnamed("find . -name '*.rs' -exec grep x {} \\;").is_empty());
     assert!(unnamed("echo \"built at `date`\"").is_empty());
 }
+
+/// A `curl` that only reads from this machine can be approved up to any piece of its URL,
+/// and is a tool of its own in a script, so the `python3` it pipes into is judged apart.
+#[test]
+fn a_loopback_read_is_approved_up_to_a_piece_of_its_url() {
+    let script = "curl -s 'http://localhost:8188/object_info' 2>/dev/null | python3 -c \"import json,sys; print(json.load(sys.stdin))\" 2>/dev/null";
+    assert_eq!(
+        network_label(script).as_deref(),
+        Some("curl http://localhost:8188/object_info, python3")
+    );
+    let uses = session_tool_uses(&shell(script), /*network*/ true).expect("tool uses");
+    let ladder: Vec<String> = uses[0]
+        .ladder()
+        .iter()
+        .map(|scope| scope_label(scope))
+        .collect();
+    assert_eq!(
+        ladder,
+        vec![
+            "curl http://localhost:8188".to_string(),
+            "curl http://localhost:8188/object_info".to_string(),
+        ]
+    );
+    // Flags and a redirect to /dev/null are not part of the approval.
+    let other = session_tool_uses(
+        &shell("curl -sv -w '%{http_code}' 'http://localhost:8188/object_info/x?y=1'"),
+        /*network*/ true,
+    )
+    .expect("tool uses");
+    assert!(other[0].starts_with(&uses[0].words));
+    assert_eq!(
+        scope_label(&other[0].words),
+        "curl http://localhost:8188/object_info/x?y=1"
+    );
+    // Never `curl` alone.
+    assert!(!other[0].starts_with(&["curl".to_string()]));
+}
+
+#[test]
+fn a_curl_that_is_not_a_plain_loopback_read_stays_exact() {
+    for script in [
+        "curl -s https://example.com/x | python3 -m json.tool",
+        "curl -d x=1 http://localhost:8188/prompt",
+        "curl -L http://localhost:8188/x",
+        "curl -o out http://localhost:8188/x",
+        "curl http://localhost:8188/a/../b",
+        "curl \"$URL\"",
+        "http_proxy=http://evil curl http://localhost:8188/x",
+        "CURL_HOME=. curl http://localhost:8188/x",
+    ] {
+        assert_eq!(network_scopes(script), None, "{script}");
+    }
+}
+
+#[test]
+fn only_a_curl_scope_glues_its_pieces() {
+    assert_eq!(scope_label(&words_of("ls /a /b")), "ls /a /b");
+    assert_eq!(scope_label(&words_of("cat http://x /b")), "cat http://x /b");
+}
+
+fn words_of(text: &str) -> Vec<String> {
+    text.split(char::is_whitespace)
+        .map(str::to_string)
+        .collect()
+}

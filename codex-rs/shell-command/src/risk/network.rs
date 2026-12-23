@@ -255,6 +255,22 @@ impl Scan {
         command_behind_a_runner(step).is_some_and(runs_code)
     }
 
+    /// True when the step at `index` may run what it reads on standard input as code: a
+    /// shell, an interpreter given no code of its own, or one whose code could turn what it
+    /// reads into code. `python3 -c "json.load(sys.stdin)..."` and `python3 -m json.tool`
+    /// read it as data. See [`given_code_reads_stdin_as_data`].
+    fn runs_stdin_as_code(&self, index: usize) -> bool {
+        if !self.runs_code(index) {
+            return false;
+        }
+        let step = &self.steps[index];
+        match step.name.as_deref() {
+            Some(name) if runs_code(name) => !given_code_reads_stdin_as_data(name, &step.args),
+            // Behind a runner (`sudo bash`): what the runner hands on is not read here.
+            _ => true,
+        }
+    }
+
     /// The shell hands every segment after the first what the previous one printed.
     fn pipeline_feeds_stdin(&mut self, node: Node<'_>, starts: &[(usize, usize)]) {
         let mut cursor = node.walk();
@@ -277,7 +293,7 @@ impl Scan {
             .map(|segment| steps_in(segment, starts))
             .collect();
         for (index, segment) in segments.iter().enumerate() {
-            if !segment.iter().any(|step| self.runs_code(*step)) {
+            if !segment.iter().any(|step| self.runs_stdin_as_code(*step)) {
                 continue;
             }
             let mut feeds = false;
@@ -3969,6 +3985,169 @@ fn is_a_shell(name: &str) -> bool {
 /// words, and a pipe into it is a download fed to a shell.
 fn runs_code(name: &str) -> bool {
     INTERPRETERS.contains(&program_family(name))
+}
+
+/// True when interpreter `name` is given its code in its own words and that code reads
+/// standard input only as data. Only `python` and `node` are read this way; every other
+/// interpreter, a script file (whose text is not read here), code read from standard input
+/// and code that names anything able to run a string or start a program is taken to run
+/// what it reads.
+fn given_code_reads_stdin_as_data(name: &str, args: &[Option<String>]) -> bool {
+    match program_family(name) {
+        "python" => python_code(args).is_some_and(|code| match code {
+            GivenCode::Inline(code) => !names_any(code, PYTHON_RUNS_STRINGS),
+            GivenCode::Module(module) => PYTHON_DATA_MODULES.contains(&module),
+        }),
+        "node" => node_code(args).is_some_and(|code| !names_any(code, NODE_RUNS_STRINGS)),
+        _ => false,
+    }
+}
+
+/// What a `python` or `node` is told to run in its own words.
+enum GivenCode<'a> {
+    /// `-c CODE`, `-e CODE`.
+    Inline(&'a str),
+    /// `-m module`.
+    Module(&'a str),
+}
+
+/// Standard-library modules that read their input as data: `python3 -m json.tool`.
+const PYTHON_DATA_MODULES: &[&str] = &["json.tool"];
+
+/// Words in Python code that can turn a string into code or start a program. A match is
+/// enough to keep a download piped into it a finding; the list errs wide.
+const PYTHON_RUNS_STRINGS: &[&str] = &[
+    "exec",
+    "eval",
+    "compile",
+    "runpy",
+    "import_module",
+    "__import__",
+    "importlib",
+    "subprocess",
+    "system",
+    "popen",
+    "spawn",
+    "fork",
+    "pickle",
+    "marshal",
+    "shelve",
+    "dill",
+    "yaml",
+    "ctypes",
+    "cffi",
+    "code.",
+    "from code",
+    "import code",
+    "runsource",
+    "Interactive",
+    "timeit",
+    "doctest",
+    "pdb",
+    "breakpoint",
+    "trace",
+    "profile",
+    "run(",
+    "pty",
+    "getattr",
+    "setattr",
+    "builtins",
+    "globals",
+    "locals",
+    "vars(",
+    "__dict__",
+    "__class__",
+    "__subclasses__",
+    "__code__",
+    "sys.modules",
+    "multiprocessing",
+    "concurrent",
+    "os.",
+    "from os",
+    "import os",
+    "shutil",
+    "webbrowser",
+    "open(",
+];
+
+/// Words in JavaScript code that can turn a string into code, load another module or start
+/// a program.
+const NODE_RUNS_STRINGS: &[&str] = &[
+    "eval",
+    "Function",
+    "vm",
+    "child_process",
+    "exec",
+    "spawn",
+    "fork",
+    "require",
+    "import",
+    "process.binding",
+    "process.dlopen",
+    "worker",
+    "Worker",
+    "wasi",
+    "module",
+    "constructor",
+    "globalThis",
+    "global",
+    "setTimeout",
+    "setInterval",
+    "fs.",
+    "writeFile",
+];
+
+fn names_any(code: &str, words: &[&str]) -> bool {
+    words.iter().any(|word| code.contains(word))
+}
+
+/// The code a `python` command line gives it: `-c CODE` or `-m module`, after options
+/// that take no value (`-I`, `-u`, `-B`, clustered as `-Ic`). `None` for a script file,
+/// `-`, no code at all (it then reads its code from standard input) or a word only known
+/// when it runs.
+fn python_code(args: &[Option<String>]) -> Option<GivenCode<'_>> {
+    let mut index = 0;
+    while index < args.len() {
+        let word = args[index].as_deref()?;
+        index += 1;
+        let cluster = word
+            .strip_prefix('-')
+            .filter(|rest| !rest.is_empty() && !rest.starts_with('-'))?;
+        for (at, c) in cluster.char_indices() {
+            let rest = &cluster[at + c.len_utf8()..];
+            let value = || -> Option<&str> {
+                if rest.is_empty() {
+                    args.get(index)?.as_deref()
+                } else {
+                    Some(rest)
+                }
+            };
+            match c {
+                'c' => return value().map(GivenCode::Inline),
+                'm' => return value().map(GivenCode::Module),
+                'W' | 'X' => {
+                    if rest.is_empty() {
+                        index += 1;
+                    }
+                    break;
+                }
+                'b' | 'B' | 'd' | 'E' | 'h' | 'i' | 'I' | 'O' | 'P' | 'q' | 's' | 'S' | 'u'
+                | 'v' | 'V' | 'x' => {}
+                _ => return None,
+            }
+        }
+    }
+    None
+}
+
+/// The code a `node` command line gives it with `-e`, `--eval`, `-p` or `--print`, as the
+/// first word. `None` for anything else.
+fn node_code(args: &[Option<String>]) -> Option<&str> {
+    let option = args.first()?.as_deref()?;
+    if matches!(option, "-e" | "--eval" | "-p" | "--print") && args.len() == 2 {
+        return args.get(1)?.as_deref();
+    }
+    None
 }
 
 /// True for an interpreter named by its family alone.

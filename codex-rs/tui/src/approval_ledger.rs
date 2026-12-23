@@ -108,6 +108,7 @@ pub(crate) fn approved_entries(
     prefixes: Option<&[Vec<String>]>,
     network: bool,
 ) -> Vec<Entry> {
+    use codex_shell_command::session_scope::scope_label;
     use codex_shell_command::session_scope::session_tool_uses;
 
     let entry = |scope: String| Entry {
@@ -121,7 +122,7 @@ pub(crate) fn approved_entries(
     match (session_tool_uses(command, network), prefixes) {
         (Some(uses), None) => uses
             .iter()
-            .map(|tool_use| entry(tool_use.default_scope().join(" ")))
+            .map(|tool_use| entry(scope_label(&tool_use.default_scope())))
             .collect(),
         (Some(uses), Some(prefixes)) if !prefixes.is_empty() => uses
             .iter()
@@ -132,7 +133,7 @@ pub(crate) fn approved_entries(
                     .min_by_key(|prefix| prefix.len())
                     .cloned()
                     .unwrap_or_else(|| tool_use.default_scope());
-                entry(scope.join(" "))
+                entry(scope_label(&scope))
             })
             .collect(),
         _ => vec![entry(strip_bash_lc_and_escape(command))],
@@ -153,7 +154,9 @@ pub(crate) fn tools_to_approve(
     let covered = |tool_use: &codex_shell_command::session_scope::ToolUse| {
         (tool_use.min_len..=tool_use.words.len()).any(|length| {
             let subject = Subject::Command {
-                scope: tool_use.words[..length].join(" "),
+                scope: codex_shell_command::session_scope::scope_label(
+                    &tool_use.words[..length],
+                ),
                 cwd: cwd.to_string(),
             };
             ledger.iter().any(|entry| {
@@ -190,8 +193,19 @@ pub(crate) fn known_words(thread_id: ThreadId, cwd: &str, words: &[String]) -> V
             _ => None,
         })
         .filter_map(|scope| {
-            let mut approved: Vec<&str> = scope.split(' ').collect();
-            if approved.first() != Some(&program.as_str()) {
+            // A `curl` URL is stored written together; the words compared here are its
+            // pieces.
+            let is_curl = scope.split(' ').next().is_some_and(|first| {
+                codex_shell_command::exact_scope::program_family(first) == "curl"
+            });
+            let mut approved: Vec<String> = scope
+                .split(' ')
+                .flat_map(|word| match is_curl {
+                    true => codex_shell_command::url_scope::url_into_pieces(word),
+                    false => vec![word.to_string()],
+                })
+                .collect();
+            if approved.first() != Some(program) {
                 return None;
             }
             // Each approved word accounts for one word of the command.

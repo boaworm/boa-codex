@@ -1533,3 +1533,40 @@ fn the_network_is_remembered_for_the_tool_the_gate_recognised() {
         "the chosen depth is what is remembered, not the command line with it"
     );
 }
+
+/// A loopback read of `curl` approved up to a piece of its URL covers every read under
+/// that piece, with any options, and nothing beside it.
+#[test]
+fn a_curl_approved_up_to_a_url_piece_covers_reads_under_it() {
+    let approved =
+        network_request("curl -s 'http://localhost:8188/userdata?dir=workflows' 2>/dev/null");
+    let answer = ReviewDecision::ApprovedPrefixesForSession {
+        prefixes: vec![vec![
+            "curl".to_string(),
+            "http://localhost:8188".to_string(),
+            "/userdata".to_string(),
+        ]],
+    };
+    for asked in [
+        "curl -s http://localhost:8188/userdata",
+        "curl -sv -w '%{http_code}' 'http://localhost:8188/userdata/workflows/x.json'",
+        "curl 'http://localhost:8188/userdata?dir=other' 2>/dev/null",
+    ] {
+        assert!(
+            covered_by_answer(&approved, &answer, &network_request(asked)),
+            "{asked}"
+        );
+    }
+    for asked in [
+        "curl -s http://localhost:8188/prompt",
+        "curl -s http://localhost:8189/userdata",
+        "curl -s -d x=1 http://localhost:8188/userdata",
+        "curl -s -L http://localhost:8188/userdata",
+        "curl -s http://localhost:8188/userdata; rm -r tmp",
+    ] {
+        assert!(
+            !covered_by_answer(&approved, &answer, &network_request(asked)),
+            "{asked}"
+        );
+    }
+}

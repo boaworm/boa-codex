@@ -286,6 +286,10 @@ pub struct ToolUse {
     /// The shortest prefix that may be approved. 1 for most programs; for `aws` never
     /// less than the account, so that no approval covers every profile at once.
     pub min_len: usize,
+    /// True for a `curl` that only reads from this machine ([`crate::url_scope`]): its
+    /// words after the program are the pieces of the URL, and every one of them is a point
+    /// it can be approved up to.
+    pub url: bool,
 }
 
 impl ToolUse {
@@ -300,6 +304,11 @@ impl ToolUse {
     /// gives `aws`, `aws ssm`, `aws ssm get-command-invocation`, `... --profile dev` and
     /// `... --profile dev --region us-west-2`.
     pub fn ladder(&self) -> Vec<Vec<String>> {
+        if self.url {
+            return (self.min_len..=self.words.len())
+                .map(|length| self.words[..length].to_vec())
+                .collect();
+        }
         let mut lengths = vec![self.fixed_len, self.default_len];
         // Subcommand words after the program: two for a program that has them.
         let subcommands = if has_subcommands(&self.words[0]) { 2 } else { 1 };
@@ -413,6 +422,12 @@ pub fn session_tool_uses(command: &[String], network: bool) -> Option<Vec<ToolUs
         let invocation = unwrapped.as_ref().unwrap_or(invocation);
         // The account goes right after the program, wherever it was given.
         let (invocation, account) = invocation.account()?;
+        if let Some(tool_use) = invocation.loopback_read() {
+            if !tools.contains(&tool_use) {
+                tools.push(tool_use);
+            }
+            continue;
+        }
         let scope = invocation.scope(network)?;
         let is_harmless = HARMLESS.contains(&scope[0].as_str());
         let fixed_len = 1 + account.len();
@@ -435,6 +450,7 @@ pub fn session_tool_uses(command: &[String], network: bool) -> Option<Vec<ToolUs
                 (true, false) => fixed_len,
                 (false, _) => 1,
             },
+            url: false,
         };
         let list = if is_harmless {
             &mut harmless
@@ -783,9 +799,28 @@ fn program_as_written(command: Node<'_>, script: &str) -> Option<String> {
 pub fn tool_scopes_label(scopes: &[Vec<String>]) -> String {
     scopes
         .iter()
-        .map(|scope| scope.join(" "))
+        .map(|scope| scope_label(scope))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// One remembered scope as the command writes it: its words with a space between them,
+/// except the pieces of a `curl` URL ([`crate::url_scope`]), which are written together
+/// again: `curl http://localhost:8188/userdata`.
+pub fn scope_label(scope: &[String]) -> String {
+    let is_curl = scope
+        .first()
+        .is_some_and(|program| program_family(program) == "curl");
+    let mut label = String::new();
+    for (index, word) in scope.iter().enumerate() {
+        let glued =
+            is_curl && index > 1 && crate::url_scope::continues_url(&scope[index - 1], word);
+        if index > 0 && !glued {
+            label.push(' ');
+        }
+        label.push_str(word);
+    }
+    label
 }
 
 /// One program being run. A `None` argument is one whose value is only known at run time.
@@ -1029,6 +1064,28 @@ impl Invocation {
 
     fn scope(&self, network: bool) -> Option<Vec<String>> {
         self.scope_with(&is_vetted_script, network)
+    }
+
+    /// This command as a `curl` that only reads from this machine, approvable up to any
+    /// piece of its URL ([`crate::url_scope`]). `None` for any other command, which is
+    /// then judged by [`Self::scope`] (a `curl` stays word for word there). A `NAME=value`
+    /// in front of it can name a proxy or a config file, so there is none.
+    fn loopback_read(&self) -> Option<ToolUse> {
+        if program_family(&self.name) != "curl" || !self.assignments.is_empty() {
+            return None;
+        }
+        let pieces = crate::url_scope::loopback_read_pieces(&self.args)?;
+        let words: Vec<String> = std::iter::once(self.name.clone()).chain(pieces).collect();
+        Some(ToolUse {
+            // The `a` key: the origin and the first piece of the path.
+            default_len: words.len().min(3),
+            words,
+            harmless: false,
+            fixed_len: 2,
+            // Never `curl` alone: that would cover every host.
+            min_len: 2,
+            url: true,
+        })
     }
 
     /// `vetted` says whether a script file is one the model cannot have written.

@@ -733,7 +733,9 @@ impl ChatWidget {
     /// git metadata.
     pub(super) fn status_line_value_for_item(&mut self, item: StatusLineItem) -> Option<String> {
         match item {
-            StatusLineItem::ModelName => Some(self.status_model_display_name().to_string()),
+            StatusLineItem::ModelName => {
+                Some(status_line_model_label(self.status_model_display_name()))
+            }
             StatusLineItem::ModelWithReasoning => {
                 let service_tier = self.processing_tier_display_name().map(str::to_lowercase);
                 Some(self.model_with_reasoning_display_name(service_tier.as_deref()))
@@ -968,7 +970,7 @@ impl ChatWidget {
                 .status_line_value_for_item(StatusLineItem::FastMode)
                 .map(|value| Self::truncate_terminal_title_part(value, /*max_chars*/ 32)),
             TerminalTitleItem::Model => Some(Self::truncate_terminal_title_part(
-                self.status_model_display_name().to_string(),
+                status_line_model_label(self.status_model_display_name()),
                 /*max_chars*/ 32,
             )),
             TerminalTitleItem::ModelWithReasoning => Some(
@@ -1032,7 +1034,7 @@ impl ChatWidget {
 
     /// Model, reasoning effort and service tier: `gpt-5.4 xhigh Fast`.
     fn model_with_reasoning_text(&self, service_tier: Option<&str>) -> String {
-        let model = self.status_model_display_name();
+        let model = status_line_model_label(self.status_model_display_name());
         let service_tier_label = service_tier
             .map(|tier| format!(" {tier}"))
             .unwrap_or_default();
@@ -1373,6 +1375,44 @@ where
     (items, invalid)
 }
 
+/// boa-codex: the model as the status line and the terminal title show it. A local
+/// endpoint often names a model by its repository and file
+/// (`org/repo-gguf/model-q8_0.gguf`), which pushed the host, the context size and the
+/// directory off the end of the line. Only the last path piece is shown, without a
+/// `.gguf` ending, and a name still longer than [`MAX_MODEL_LABEL_CHARS`] keeps its start
+/// and its end (where the size and the quantization are) around an ellipsis.
+fn status_line_model_label(model: &str) -> String {
+    let name = model
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .filter(|name| !name.is_empty())
+        .unwrap_or(model);
+    let name = match name.len().checked_sub(".gguf".len()) {
+        Some(cut)
+            if name.is_char_boundary(cut)
+                && name[cut..].eq_ignore_ascii_case(".gguf")
+                && cut > 0 =>
+        {
+            &name[..cut]
+        }
+        _ => name,
+    };
+    let graphemes: Vec<&str> = name.graphemes(true).collect();
+    if graphemes.len() <= MAX_MODEL_LABEL_CHARS {
+        return name.to_string();
+    }
+    let tail = MAX_MODEL_LABEL_CHARS / 3;
+    let head = MAX_MODEL_LABEL_CHARS - tail - 1;
+    let mut label: String = graphemes[..head].concat();
+    label.push('…');
+    label.push_str(&graphemes[graphemes.len() - tail..].concat());
+    label
+}
+
+/// The most characters [`status_line_model_label`] shows of a model name.
+const MAX_MODEL_LABEL_CHARS: usize = 40;
+
 /// Local patch (M1.9): short host label for a provider base URL: the IP address as written,
 /// otherwise the first DNS label (`https://gh200-1.labs.example/v1` -> `gh200-1`).
 fn endpoint_host_label(base_url: Option<&str>) -> Option<String> {
@@ -1404,4 +1444,33 @@ fn terminal_title_host_label(host: &str) -> String {
     let mut label: String = host.graphemes(true).take(MAX_CHARS - 1).collect();
     label.push('…');
     label
+}
+
+#[cfg(test)]
+mod model_label_tests {
+    use super::status_line_model_label;
+    use pretty_assertions::assert_eq;
+
+    #[test]
+    fn a_long_model_path_keeps_its_file_name_start_and_end() {
+        assert_eq!(
+            status_line_model_label(
+                "openuncensored/qwen4-35b-a3b-uncensored-gguf/qwen4-35b-a3b-uncensored-q8_0.gguf"
+            ),
+            "qwen4-35b-a3b-uncensored-q8_0"
+        );
+        let label = status_line_model_label(
+            "org/some-extraordinarily-long-model-name-with-many-parts-q4_k_m.GGUF",
+        );
+        assert_eq!(label, "some-extraordinarily-long-…-parts-q4_k_m");
+        assert_eq!(label.chars().count(), 40);
+    }
+
+    #[test]
+    fn a_short_model_name_is_shown_as_it_is() {
+        assert_eq!(status_line_model_label("gpt-5.4"), "gpt-5.4");
+        assert_eq!(status_line_model_label("qwen3"), "qwen3");
+        assert_eq!(status_line_model_label(".gguf"), ".gguf");
+        assert_eq!(status_line_model_label("a/b/"), "b");
+    }
 }

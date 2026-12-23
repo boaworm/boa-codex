@@ -264,7 +264,11 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
   the launch directory into a place the session already opened up. `[NO]` sends local data out
   (a body, `--data*`, `-F`, `-T`, `@file`, `wget --post-*`, `git push`), pipes a download into a
   shell, writes a new file outside the launch directory, or carries a credential in the command
-  line. Payload size is part of the reason, because an outbound body is never less than `[NO]`.
+  line. A pipe into `python` or `node` counts as feeding a shell unless the interpreter is
+  given its own code (`python3 -c "..."`, `node -e "..."`) that names nothing able to turn
+  a string into code or start a program (`exec`, `eval`, `pickle`, `subprocess`, `os.`,
+  `require`, ...), or is `python3 -m json.tool`: those read the download as data.
+  Payload size is part of the reason, because an outbound body is never less than `[NO]`.
   The line is advisory and nothing more: it approves, skips, remembers and weakens nothing,
   every check and prompt stays where it is, and no decision anywhere reads it. A wrong `[YES]`
   is the worst thing the classifier can do, so anything it cannot read for certain (`$(...)`,
@@ -355,6 +359,20 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
   `(cd sub && make)`), because the tool then does not run in the directory the prompt
   showed. Outside the sandbox, scripts and interpreters are always remembered word for
   word.
+  One exception: a `curl` that only reads from this machine can be approved up to a piece
+  of its URL (`shell-command/src/url_scope.rs`). The prompt for
+  `curl -s 'http://localhost:8188/userdata?dir=workflows' 2>/dev/null | python3 -c "..."`
+  offers `[curl http://localhost:8188 ...]`, `[curl http://localhost:8188/userdata ...]`
+  and `[curl http://localhost:8188/userdata?dir=workflows ...]`, never `curl` alone. The
+  options (`-s`, `-v`, `-w ...`) and a redirect to `/dev/null` are not part of the
+  approval, and the `python3` after the pipe is a tool of its own, judged apart. It
+  counts as such a read only with exactly one URL, written out, `http` or `https`, to
+  `localhost`, `127.0.0.1` or `[::1]`, with no login, no `.`/`..` piece, no glob
+  characters and no `NAME=value` in front, and only with the options `-s -S -v -i -I -f
+  -g -k -N -4 -6 -w -H -m -A -e`, their long forms, `--compressed`, `--connect-timeout`,
+  `--retry*`, and `-X GET`/`HEAD`. A header read from a file (`-H @f`), data, an output
+  file, a config file, a redirect to follow (`-L`) or a proxy keeps the command word for
+  word. Outside the sandbox it is word for word as well.
   **You choose how much is remembered.** The prompt lists one "don't ask again" option
   per depth, widest first: `[aws ...]`, `[aws ssm ...]`,
   `[aws ssm get-command-invocation ...]`, then one more option with its value at a time

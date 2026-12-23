@@ -6,6 +6,7 @@ pub mod session_scope;
 pub mod shell_detect;
 pub mod shell_snapshot;
 mod startup;
+pub mod url_scope;
 
 pub use startup::shell_startup_script;
 
