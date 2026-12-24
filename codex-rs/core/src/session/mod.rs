@@ -3225,11 +3225,12 @@ impl Session {
     /// boa-codex (classifier): the advisory verdict for a command that is about to be put up
     /// for approval, or `None` when there is nothing to assess.
     ///
-    /// Advisory only: nothing here approves, skips, remembers or weakens anything, and a failure
-    /// of any kind - an unusable working directory, a panic inside the analyzers - leaves the
+    /// Advisory, except for a pipeline approval (`ApprovalAction::pipe_probe_keys`), which covers
+    /// a command only up to the verdict it names; a missing verdict lets only the approval that
+    /// ignores the classifier through. A failure of any kind - an unusable working directory, a panic inside the analyzers - leaves the
     /// prompt without a line rather than changing or losing the approval. The only thing
     /// awaited is the session context, so classification cannot hold a prompt up.
-    async fn command_risk(
+    pub(crate) async fn command_risk(
         &self,
         turn_context: &TurnContext,
         kind: ExecApprovalKind,

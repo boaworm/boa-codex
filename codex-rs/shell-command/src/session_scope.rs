@@ -1595,6 +1595,230 @@ fn redirect_target_is_plain(redirect: Node<'_>, script: &str) -> bool {
         })
 }
 
+/// The first word of a scope remembered for a `curl` pipeline ([`pipe_head`]), saying up
+/// to which classifier verdict a later pipeline that starts with the approved `curl` runs
+/// without asking: `[YES]` only.
+pub const PIPE_IF_YES: &str = "__boa_pipe_if_yes__";
+/// The same, up to `[CHECK]`.
+pub const PIPE_IF_CHECK: &str = "__boa_pipe_if_check__";
+/// The same, whatever the classifier says.
+pub const PIPE_ALWAYS: &str = "__boa_pipe_always__";
+/// A word list on its own in an answer's prefixes: only the tools a chosen prefix covers
+/// are remembered, and the other tools of the command ask again next time.
+pub const ONLY_CHOSEN: &str = "__boa_only_chosen__";
+
+/// The pipeline markers, from the narrowest to the widest.
+pub const PIPE_MARKERS: [&str; 3] = [PIPE_IF_YES, PIPE_IF_CHECK, PIPE_ALWAYS];
+
+/// The `curl` that heads `command` when the command is one pipeline and nothing else: a
+/// `curl` that only reads from this machine ([`crate::url_scope`]), then any number of
+/// `|` stages. `None` for anything more than that.
+///
+/// A pipeline approval ([`PIPE_MARKERS`]) covers such a command whatever its later stages
+/// are, so what can stand in them is narrow: no `;`, `&&`, `||`, `&`, substitution,
+/// subshell, group, function, heredoc, variable or assignment anywhere, no redirect but
+/// to `/dev/null` or another descriptor, and no stage that is a shell, reads its code
+/// from the pipe (`python3`, `python3 -`), reaches the network, changes or runs what its
+/// operands name ([`crate::exact_scope`]), matches the dangerous-command list, or is a
+/// program Codex has no rule for that goes on to name one that matters.
+pub fn pipe_head(command: &[String]) -> Option<ToolUse> {
+    let (_, script) = extract_bash_command(command)?;
+    if names_an_exec_variable(script) {
+        return None;
+    }
+    let tree = try_parse_shell(script)?;
+    let root = tree.root_node();
+    if root.has_error() {
+        return None;
+    }
+    // `a | b &` runs in the background; `;` and `&&` show up as more statements.
+    let mut cursor = root.walk();
+    if root.children(&mut cursor).any(|child| child.kind() == "&") {
+        return None;
+    }
+    let mut cursor = root.walk();
+    let statements: Vec<Node<'_>> = root
+        .named_children(&mut cursor)
+        .filter(|node| node.kind() != "comment")
+        .collect();
+    let [statement] = statements.as_slice() else {
+        return None;
+    };
+    if !pipeline_is_plain(*statement, script) {
+        return None;
+    }
+    // The grammar hangs a redirect after the last stage on the pipeline as a whole
+    // (`a | b 2>/dev/null`); [`pipeline_is_plain`] has checked it already.
+    let statement = match statement.kind() {
+        "redirected_statement" => statement
+            .child_by_field_name("body")
+            .filter(|body| body.kind() == "pipeline")
+            .unwrap_or(*statement),
+        _ => *statement,
+    };
+    let stages: Vec<Node<'_>> = if statement.kind() == "pipeline" {
+        let mut cursor = statement.walk();
+        statement.named_children(&mut cursor).collect()
+    } else {
+        vec![statement]
+    };
+    let (first, rest) = stages.split_first()?;
+    let head = invocation(stage_command(*first)?, script)?.loopback_read()?;
+    for stage in rest {
+        let stage = invocation(stage_command(*stage)?, script)?;
+        if !is_plain_pipe_stage(&stage) {
+            return None;
+        }
+    }
+    Some(head)
+}
+
+/// True when nothing in `node` runs, defines or computes anything its stages do not name,
+/// and every redirect in it goes to `/dev/null` or another descriptor.
+fn pipeline_is_plain(node: Node<'_>, script: &str) -> bool {
+    const NOT_IN_A_PLAIN_PIPELINE: &[&str] = &[
+        "command_substitution",
+        "process_substitution",
+        "subshell",
+        "compound_statement",
+        "list",
+        "function_definition",
+        "variable_assignment",
+        "simple_expansion",
+        "expansion",
+        "arithmetic_expansion",
+        "brace_expression",
+        "heredoc_redirect",
+        "herestring_redirect",
+        "if_statement",
+        "while_statement",
+        "for_statement",
+        "case_statement",
+        "negated_command",
+        "test_command",
+    ];
+    let mut stack = vec![node];
+    while let Some(node) = stack.pop() {
+        if NOT_IN_A_PLAIN_PIPELINE.contains(&node.kind()) {
+            return false;
+        }
+        if node.kind() == "file_redirect" && !redirect_is_discarded(node, script) {
+            return false;
+        }
+        let mut cursor = node.walk();
+        for child in node.named_children(&mut cursor) {
+            stack.push(child);
+        }
+    }
+    true
+}
+
+/// `2>/dev/null`, `>/dev/null`, `&>/dev/null`, `2>&1`: output thrown away or sent along.
+fn redirect_is_discarded(redirect: Node<'_>, script: &str) -> bool {
+    let text: String = node_text(redirect, script)
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let rest = text.trim_start_matches(|c: char| c.is_ascii_digit());
+    let target = rest
+        .strip_prefix("&>>")
+        .or_else(|| rest.strip_prefix("&>"))
+        .or_else(|| rest.strip_prefix(">>"))
+        .or_else(|| rest.strip_prefix(">&"))
+        .or_else(|| rest.strip_prefix('>'));
+    match target {
+        Some("/dev/null") => true,
+        Some(target) => {
+            let descriptor = target.strip_prefix('&').unwrap_or(target);
+            !descriptor.is_empty() && descriptor.chars().all(|c| c.is_ascii_digit())
+        }
+        None => false,
+    }
+}
+
+/// The command of one pipeline stage: the command itself, or the one a redirect wraps.
+fn stage_command(stage: Node<'_>) -> Option<Node<'_>> {
+    match stage.kind() {
+        "command" => Some(stage),
+        "redirected_statement" => stage
+            .child_by_field_name("body")
+            .filter(|body| body.kind() == "command"),
+        _ => None,
+    }
+}
+
+/// Shells: given the pipe, they run it.
+const PIPE_SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "fish", "csh", "tcsh"];
+
+/// True for a stage after the `curl` of a pipeline approval: see [`pipe_head`].
+fn is_plain_pipe_stage(stage: &Invocation) -> bool {
+    if !stage.assignments.is_empty() {
+        return false;
+    }
+    let Some(args) = stage.args.iter().cloned().collect::<Option<Vec<String>>>() else {
+        return false;
+    };
+    let literal: Vec<String> = std::iter::once(stage.name.clone())
+        .chain(args.iter().cloned())
+        .collect();
+    let family = program_family(&stage.name);
+    if dangerous_command_match(&literal).is_some()
+        || requires_exact_scope(&literal)
+        || PIPE_SHELLS.contains(&family)
+        || crate::exact_scope::NETWORK_PROGRAMS.contains(&family)
+    {
+        return false;
+    }
+    if !is_known_program(family)
+        && args
+            .iter()
+            .any(|word| runs_or_reaches(word) || names_account_program(word))
+    {
+        return false;
+    }
+    !runs_given_code(&literal) || code_is_given(&args)
+}
+
+/// True when an interpreter's arguments give it code of its own (`-c ...`, `-e ...`,
+/// `-m module`, a script file), so what comes through the pipe is its input and not its
+/// program. `python3`, `python3 -u`, `python3 -` and `python3 /dev/stdin` run the pipe.
+///
+/// Which options take a value differs between interpreters (`-I` is a flag to `python3` and
+/// takes a directory in `perl`), so a word after an option is never read as a script file:
+/// a script counts only as the first argument. `python3 -u script.py` therefore asks.
+fn code_is_given(args: &[String]) -> bool {
+    let is_script = |word: &str| {
+        !word.starts_with('-') && word != "/dev/stdin" && !word.starts_with("/proc/")
+    };
+    if args.first().is_some_and(|first| is_script(first)) {
+        return true;
+    }
+    for arg in args {
+        if arg == "--" {
+            return false;
+        }
+        if let Some(long) = arg.strip_prefix("--") {
+            if matches!(long, "eval" | "print") {
+                return true;
+            }
+            continue;
+        }
+        let Some(short) = arg.strip_prefix('-') else {
+            continue;
+        };
+        // The first letter that is a code option decides; one that may take a value ends
+        // the cluster unread.
+        for c in short.chars() {
+            match c {
+                'c' | 'e' | 'E' | 'm' | 'p' | 'r' => return true,
+                'b' | 'B' | 'd' | 'O' | 'q' | 's' | 'S' | 'u' | 'v' | 'V' | 'x' | 'i' => {}
+                _ => break,
+            }
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 #[path = "session_scope_tests.rs"]
 mod tests;

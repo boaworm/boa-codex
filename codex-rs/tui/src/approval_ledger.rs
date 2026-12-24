@@ -119,6 +119,18 @@ pub(crate) fn approved_entries(
         },
         verdict: Verdict::Approved,
     };
+    // A pipeline approval is one entry, as core stores it: the `curl` prefix and the
+    // verdict it runs up to.
+    if let Some(pipe) = prefixes.into_iter().flatten().find(|prefix| {
+        prefix.first().is_some_and(|word| {
+            codex_shell_command::session_scope::PIPE_MARKERS.contains(&word.as_str())
+        })
+    }) {
+        return vec![entry(pipe_label(pipe))];
+    }
+    let only_chosen = prefixes.into_iter().flatten().any(|prefix| {
+        prefix.as_slice() == [codex_shell_command::session_scope::ONLY_CHOSEN]
+    });
     match (session_tool_uses(command, network), prefixes) {
         (Some(uses), None) => uses
             .iter()
@@ -126,18 +138,38 @@ pub(crate) fn approved_entries(
             .collect(),
         (Some(uses), Some(prefixes)) if !prefixes.is_empty() => uses
             .iter()
-            .map(|tool_use| {
-                let scope = prefixes
+            .filter_map(|tool_use| {
+                let chosen = prefixes
                     .iter()
                     .filter(|prefix| tool_use.starts_with(prefix))
                     .min_by_key(|prefix| prefix.len())
-                    .cloned()
-                    .unwrap_or_else(|| tool_use.default_scope());
-                entry(scope_label(&scope))
+                    .cloned();
+                let scope = match (chosen, only_chosen) {
+                    (Some(prefix), _) => prefix,
+                    (None, false) => tool_use.default_scope(),
+                    (None, true) => return None,
+                };
+                Some(entry(scope_label(&scope)))
             })
             .collect(),
         _ => vec![entry(strip_bash_lc_and_escape(command))],
     }
+}
+
+/// How `/approvals` names a pipeline approval: `curl http://localhost:8188/object_info ... |
+/// anything, while the classifier says [YES] or [CHECK]`.
+fn pipe_label(pipe: &[String]) -> String {
+    use codex_shell_command::session_scope::PIPE_IF_CHECK;
+    use codex_shell_command::session_scope::PIPE_IF_YES;
+    let verdicts = match pipe.first().map(String::as_str) {
+        Some(PIPE_IF_YES) => "while the classifier says [YES]",
+        Some(PIPE_IF_CHECK) => "while the classifier says [YES] or [CHECK]",
+        _ => "whatever the classifier says",
+    };
+    format!(
+        "{} ... | anything, {verdicts}",
+        codex_shell_command::session_scope::scope_label(pipe.get(1..).unwrap_or_default())
+    )
 }
 
 /// The tools of `command` that no approval remembered here covers yet: the ones a prompt

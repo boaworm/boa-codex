@@ -2,8 +2,9 @@
 //!
 //! [`assess_command`] reads the command with the same shell grammar the approval code uses and
 //! returns a [`RiskAssessment`]: a level (`[YES]`, `[CHECK]`, `[CAREFUL]`, `[NO]`), a few
-//! reasons and an optional summary. It is advisory only: nothing approves, skips or remembers
-//! anything because of it. Anything it cannot read for certain is never GREEN.
+//! reasons and an optional summary. It is advisory, except that a pipeline approval the user
+//! gave (`crate::session_scope::PIPE_MARKERS`) runs a later pipeline without asking only up to
+//! the verdict it names. Anything it cannot read for certain is never GREEN.
 //!
 //! The work is split by file: [`network`] (which way data flows, the summary line), [`writes`]
 //! (where the command writes and whose file that is) and [`policy`] (findings to a verdict).

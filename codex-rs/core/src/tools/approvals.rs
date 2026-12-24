@@ -1,6 +1,9 @@
 //! Central approval policy-stage execution and reviewer routing.
 //! Managed human checkpoints cannot be satisfied by hooks, automated review, or reusable approvals.
 
+use codex_protocol::approvals::RiskLevel;
+use codex_shell_command::session_scope::ONLY_CHOSEN;
+use codex_shell_command::session_scope::PIPE_MARKERS;
 use crate::command_canonicalization::exact_approval_scope;
 use crate::command_canonicalization::is_exact_scope;
 use crate::command_canonicalization::session_approval_scopes;
@@ -536,17 +539,41 @@ impl ApprovalAction {
             return self.cache_keys();
         }
         let network = wants_network(additional_permissions.as_ref());
+        // A pipeline approval: the chosen `curl` prefix, for a later pipeline headed by it,
+        // up to the classifier verdict its marker names. It is remembered alone, and only
+        // when this command is such a pipeline and its `curl` starts with the prefix.
+        if let Some(pipe) = prefixes.iter().find(|prefix| {
+            prefix
+                .first()
+                .is_some_and(|word| PIPE_MARKERS.contains(&word.as_str()))
+        }) {
+            let fits = codex_shell_command::session_scope::pipe_head(command)
+                .is_some_and(|head| head.starts_with(&pipe[1..]));
+            return if fits {
+                self.exec_cache_key(pipe.clone(), network)
+                    .into_iter()
+                    .collect()
+            } else {
+                Vec::new()
+            };
+        }
+        // Only the tools a chosen prefix covers: the rest of the command asks again.
+        let only_chosen = prefixes.iter().any(|prefix| prefix.as_slice() == [ONLY_CHOSEN]);
         let uses = codex_shell_command::session_scope::session_tool_uses(command, network);
         let scopes: Vec<Vec<String>> = match uses {
             Some(uses) if !prefixes.is_empty() => uses
                 .iter()
-                .map(|tool_use| {
-                    prefixes
+                .filter_map(|tool_use| {
+                    let chosen = prefixes
                         .iter()
                         .filter(|prefix| tool_use.starts_with(prefix))
                         .min_by_key(|prefix| prefix.len())
-                        .cloned()
-                        .unwrap_or_else(|| tool_use.default_scope())
+                        .cloned();
+                    match (chosen, only_chosen) {
+                        (Some(prefix), _) => Some(prefix),
+                        (None, false) => Some(tool_use.default_scope()),
+                        (None, true) => None,
+                    }
                 })
                 .collect(),
             _ => vec![exact_approval_scope(command)],
@@ -555,6 +582,63 @@ impl ApprovalAction {
         // An answer that named its own depths remembers those and nothing more: the command
         // line as a whole would carry the network for the other tools of the line too.
         self.session_keys(scopes, command, gated.as_deref(), network, /*remember_line*/ false)
+    }
+
+    /// boa-codex: the keys of a pipeline approval ([`PIPE_MARKERS`]) that cover this command,
+    /// when it is one pipeline headed by a `curl` that only reads from this machine
+    /// (`codex_shell_command::session_scope::pipe_head`). `verdict` is the classifier's
+    /// verdict for it: a marker covers the command only up to the verdict it names, and with
+    /// no verdict only the marker that ignores it does. Empty for any other command.
+    ///
+    /// One of these keys stands for the whole command, so the caller adds them to every
+    /// probe group: (A or P) and (B or P) is (A and B) or P.
+    pub(crate) fn pipe_probe_keys(&self, verdict: Option<RiskLevel>) -> Vec<ApprovalCacheKey> {
+        let Self::ExecCommand {
+            command,
+            sandbox_permissions,
+            additional_permissions,
+            ..
+        } = self
+        else {
+            return Vec::new();
+        };
+        if sandbox_permissions.requires_escalated_permissions() {
+            return Vec::new();
+        }
+        let Some(head) = codex_shell_command::session_scope::pipe_head(command) else {
+            return Vec::new();
+        };
+        let network = wants_network(additional_permissions.as_ref());
+        let markers: &[&str] = match verdict {
+            Some(RiskLevel::Green) => &PIPE_MARKERS,
+            Some(RiskLevel::Yellow) => &PIPE_MARKERS[1..],
+            Some(RiskLevel::Orange | RiskLevel::Red) | None => &PIPE_MARKERS[2..],
+        };
+        let mut keys = Vec::new();
+        for marker in markers {
+            for length in head.min_len..=head.words.len() {
+                let scope: Vec<String> = std::iter::once(marker.to_string())
+                    .chain(head.words[..length].iter().cloned())
+                    .collect();
+                keys.extend(self.exec_cache_key(scope.clone(), network));
+                // An approval given with the network covers the same pipeline without it.
+                if !network {
+                    keys.extend(self.exec_cache_key(scope, /*network*/ true));
+                }
+            }
+        }
+        keys
+    }
+
+    /// True when this command could be covered by a pipeline approval, so its classifier
+    /// verdict is worth working out before the approval cache is asked.
+    pub(crate) fn may_be_a_pipe_approval(&self) -> bool {
+        matches!(
+            self,
+            Self::ExecCommand { command, sandbox_permissions, .. }
+                if !sandbox_permissions.requires_escalated_permissions()
+                    && codex_shell_command::session_scope::pipe_head(command).is_some()
+        )
     }
 
     /// The keys an answer for the session remembers for `scopes`.
@@ -1318,12 +1402,30 @@ impl Session {
                 // approved for the session. A request for a path that is not granted yet
                 // gets a group nothing satisfies, so it is always shown; the answer is
                 // remembered all the same.
+                // boa-codex: a pipeline approval covers the whole command up to the classifier
+                // verdict it was given for, so the verdict is worked out first, and only for a
+                // command such an approval could cover.
+                let pipe_keys = if action.may_be_a_pipe_approval() {
+                    let verdict = self
+                        .command_risk(
+                            ctx.review_context.turn(),
+                            ExecApprovalKind::Command,
+                            command,
+                            cwd,
+                        )
+                        .await
+                        .map(|risk| risk.level);
+                    action.pipe_probe_keys(verdict)
+                } else {
+                    Vec::new()
+                };
                 let probe_groups: Vec<Vec<_>> = action
                     .cache_probe_groups()
                     .into_iter()
                     .map(|group| {
                         group
                             .into_iter()
+                            .chain(pipe_keys.iter().cloned())
                             .map(|key| (key, &policy_fingerprint))
                             .collect()
                     })

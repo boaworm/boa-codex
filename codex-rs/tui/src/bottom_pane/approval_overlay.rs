@@ -1168,13 +1168,26 @@ fn prefix_options(
         return None;
     }
     let (tool, others) = uses.split_first()?;
-    let others: Vec<Vec<String>> = others.iter().map(|other| other.default_scope()).collect();
+    let access = if network { " with network access" } else { "" };
+    // A `curl` that only reads from this machine: "this API only", and for a single
+    // pipeline headed by it, "this API piped into anything, up to a classifier verdict".
+    if tool.url {
+        return Some(url_options(command, tool, access, keymap));
+    }
+    // Each other tool once, by what is remembered for it.
+    let mut other_scopes: Vec<Vec<String>> = Vec::new();
+    for other in others {
+        let scope = other.default_scope();
+        if scope != tool.default_scope() && !other_scopes.contains(&scope) {
+            other_scopes.push(scope);
+        }
+    }
+    let others = other_scopes;
     let also = if others.is_empty() {
         String::new()
     } else {
         format!(" and [{}]", escape_untrusted(&tool_scopes_label(&others)))
     };
-    let access = if network { " with network access" } else { "" };
     let mut options = vec![ApprovalOption {
         label: format!("Yes, and don't ask again for this exact command{access} in this session"),
         decision: ApprovalDecision::RememberPrefixes {
@@ -1207,6 +1220,81 @@ fn prefix_options(
         });
     }
     Some(options)
+}
+
+/// boa-codex: the "don't ask again" options for a prompt about a `curl` that only reads from
+/// this machine, after "this exact command":
+/// - one option per depth of its URL that remembers that `curl` prefix and nothing else of
+///   the command, so whatever comes after a `|`, `;` or `&&` asks again;
+/// - when the command is one pipeline headed by that `curl`
+///   (`codex_shell_command::session_scope::pipe_head`), three options at the default depth
+///   that let a later such pipeline run without asking, whatever its stages, while the
+///   classifier says `[YES]`, `[YES]` or `[CHECK]`, or anything. Anything after the
+///   pipeline (`;`, `&&`, `||`, `&`) still asks.
+fn url_options(
+    command: &[String],
+    tool: &codex_shell_command::session_scope::ToolUse,
+    access: &str,
+    keymap: &ApprovalKeymap,
+) -> Vec<ApprovalOption> {
+    use codex_shell_command::session_scope::ONLY_CHOSEN;
+    use codex_shell_command::session_scope::PIPE_ALWAYS;
+    use codex_shell_command::session_scope::PIPE_IF_CHECK;
+    use codex_shell_command::session_scope::PIPE_IF_YES;
+    use codex_shell_command::session_scope::pipe_head;
+    use codex_shell_command::session_scope::scope_label;
+
+    let mut options = vec![ApprovalOption {
+        label: format!("Yes, and don't ask again for this exact command{access} in this session"),
+        decision: ApprovalDecision::RememberPrefixes {
+            prefixes: Vec::new(),
+        },
+        shortcuts: Vec::new(),
+    }];
+    let default_scope = tool.default_scope();
+    let shown = |prefix: &[String]| escape_untrusted(&scope_label(prefix)).into_owned();
+    for prefix in tool.ladder() {
+        let label = shown(&prefix);
+        if label.chars().count() > 80 || label.contains('\n') {
+            break;
+        }
+        options.push(ApprovalOption {
+            label: format!(
+                "Yes, and don't ask again for [{label} ...]{access} in this session; \
+                 anything after it asks again"
+            ),
+            shortcuts: if prefix == default_scope {
+                keymap.approve_for_session.clone()
+            } else {
+                Vec::new()
+            },
+            decision: ApprovalDecision::RememberPrefixes {
+                prefixes: vec![prefix, vec![ONLY_CHOSEN.to_string()]],
+            },
+        });
+    }
+    let label = shown(&default_scope);
+    if pipe_head(command).is_some() && label.chars().count() <= 80 && !label.contains('\n') {
+        for (marker, verdicts) in [
+            (PIPE_IF_YES, "while the classifier says [YES]"),
+            (PIPE_IF_CHECK, "while the classifier says [YES] or [CHECK]"),
+            (PIPE_ALWAYS, "whatever the classifier says"),
+        ] {
+            options.push(ApprovalOption {
+                label: format!(
+                    "Yes, and in this session run [{label} ...] piped into anything{access} \
+                     without asking, {verdicts}; anything after the pipeline asks again"
+                ),
+                shortcuts: Vec::new(),
+                decision: ApprovalDecision::RememberPrefixes {
+                    prefixes: vec![std::iter::once(marker.to_string())
+                        .chain(default_scope.iter().cloned())
+                        .collect()],
+                },
+            });
+        }
+    }
+    options
 }
 
 #[cfg(test)]
@@ -2584,6 +2672,32 @@ mod tests {
             }
         })
         .collect()
+    }
+
+    /// A loopback `curl`: "this API only" per depth, and for one pipeline headed by it, the
+    /// three classifier levels at the default depth. Nothing else of the command rides along.
+    #[test]
+    fn a_loopback_curl_offers_api_only_and_pipeline_levels() {
+        let script = "curl -s 'http://localhost:8188/object_info/KSampler' 2>/dev/null | \
+                      python3 -c \"print(1)\" 2>/dev/null";
+        assert_eq!(
+            session_labels(script, /*network*/ true),
+            vec![
+                "this exact command with network access",
+                "[curl http://localhost:8188 ...] with network access in this session; anything after it asks again",
+                "[curl http://localhost:8188/object_info ...] with network access in this session; anything after it asks again (a)",
+                "[curl http://localhost:8188/object_info/KSampler ...] with network access in this session; anything after it asks again",
+                "Yes, and in this session run [curl http://localhost:8188/object_info ...] piped into anything with network access without asking, while the classifier says [YES]; anything after the pipeline asks again",
+                "Yes, and in this session run [curl http://localhost:8188/object_info ...] piped into anything with network access without asking, while the classifier says [YES] or [CHECK]; anything after the pipeline asks again",
+                "Yes, and in this session run [curl http://localhost:8188/object_info ...] piped into anything with network access without asking, whatever the classifier says; anything after the pipeline asks again",
+            ]
+        );
+        // Not one pipeline: "this API only", no pipeline levels.
+        let labels = session_labels(
+            "curl -s http://localhost:8188/object_info | python3 -c \"print(1)\" && ls",
+            /*network*/ true,
+        );
+        assert!(labels.iter().all(|label| !label.contains("piped into anything")), "{labels:?}");
     }
 
     #[test]
