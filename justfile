@@ -12,18 +12,31 @@ python := "python3"
 help:
     just -l
 
+# Build the release `codex` binary, then tidy the target dir.
+#
+# Local (boa-codex): every recipe here builds release, so target/debug is dead
+# weight and the prune step drops it.
+build:
+    cargo build --release -p codex-cli --bin codex
+    {{ python }} {{ justfile_directory() }}/local/prune_target.py --apply -q --drop-profile debug
+
+# Drop superseded build caches: incremental dirs past the newest two per crate,
+# stale deps/ executables, and the whole debug tree. Dry run without --apply.
+prune:
+    {{ python }} {{ justfile_directory() }}/local/prune_target.py --apply --drop-profile debug
+
 # `codex`
 alias c := codex
 codex *args:
-    cargo run --bin codex -- {args}
+    cargo run --release --bin codex -- {args}
 
 # `codex exec`
 exec *args:
-    cargo run --bin codex -- exec {args}
+    cargo run --release --bin codex -- exec {args}
 
 # Run the CLI version of the file-search crate.
 file-search *args:
-    cargo run --bin codex-file-search -- {args}
+    cargo run --release --bin codex-file-search -- {args}
 
 # Format the Rust code.
 fmt:
@@ -34,10 +47,10 @@ fmt-check:
     cargo fmt --all -- --check
 
 fix *args:
-    cargo clippy --fix --tests --allow-dirty {args}
+    cargo clippy --release --fix --tests --allow-dirty {args}
 
 clippy *args:
-    cargo clippy --tests {args}
+    cargo clippy --release --tests {args}
 
 install:
     rustup show active-toolchain
@@ -47,7 +60,7 @@ install:
 #
 # Run `cargo install --locked cargo-nextest` if you don't have it installed.
 test *args:
-    RUST_MIN_STACK={{ rust_min_stack }} NEXTEST_PROFILE=local cargo nextest run --no-fail-fast "$@"
+    RUST_MIN_STACK={{ rust_min_stack }} NEXTEST_PROFILE=local cargo nextest run --release --no-fail-fast "$@"
 
 # Run explicit workspace benchmark targets.
 bench *args:
@@ -59,7 +72,7 @@ bench-smoke:
 
 # Regenerate the json schema for config.toml from the current config types.
 write-config-schema:
-    cargo run -p codex-config-schema --bin codex-write-config-schema
+    cargo run --release -p codex-config-schema --bin codex-write-config-schema
 
 # Regenerate app-server protocol schemas.
 write-app-server-schema *args:
@@ -67,8 +80,8 @@ write-app-server-schema *args:
 
 [no-cd]
 write-hooks-schema:
-    cargo run --manifest-path {{ justfile_directory() }}/codex-rs/Cargo.toml -p codex-hooks --bin write_hooks_schema_fixtures
+    cargo run --release --manifest-path {{ justfile_directory() }}/codex-rs/Cargo.toml -p codex-hooks --bin write_hooks_schema_fixtures
 
 # Tail logs from the state SQLite database
 log *args:
-    if [ "${1:-}" = "--" ]; then shift; fi; cargo run -p codex-cli --bin logs_client -- "$@"
+    if [ "${1:-}" = "--" ]; then shift; fi; cargo run --release -p codex-cli --bin logs_client -- "$@"

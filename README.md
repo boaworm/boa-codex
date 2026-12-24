@@ -269,8 +269,9 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
   a string into code or start a program (`exec`, `eval`, `pickle`, `subprocess`, `os.`,
   `require`, ...), or is `python3 -m json.tool`: those read the download as data.
   Payload size is part of the reason, because an outbound body is never less than `[NO]`.
-  The line is advisory and nothing more: it approves, skips, remembers and weakens nothing,
-  every check and prompt stays where it is, and no decision anywhere reads it. A wrong `[YES]`
+  The line is advisory, with one exception: a pipeline approval for a `curl` that reads from
+  this machine (below) runs a later pipeline without asking only up to the verdict the user
+  chose. Nothing else approves, skips, remembers or weakens anything because of it. A wrong `[YES]`
   is the worst thing the classifier can do, so anything it cannot read for certain (`$(...)`,
   `eval`, a variable, an unknown tool, a command line that does not parse) is never `[YES]`. A
   credential never travels in a reason: the line says `credential in the command line`, and where
@@ -373,6 +374,20 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
   `--retry*`, and `-X GET`/`HEAD`. A header read from a file (`-H @f`), data, an output
   file, a config file, a redirect to follow (`-L`) or a proxy keeps the command word for
   word. Outside the sandbox it is word for word as well.
+  For such a `curl` the options are: "this exact command"; per depth,
+  `[curl http://localhost:8188/object_info ...]` "anything after it asks again", which
+  remembers that `curl` and nothing else of the line, so the `python3` after the pipe asks
+  next time; and, when the command is one pipeline headed by that `curl`, three options at
+  the default depth that run a later pipeline headed by it without asking, whatever its
+  stages, while the classifier says `[YES]`, while it says `[YES]` or `[CHECK]`, or
+  whatever it says. A pipeline approval never covers anything after the pipeline: a `;`,
+  `&&`, `||` or `&`, a substitution, subshell, group, heredoc, variable or assignment, a
+  redirect other than to `/dev/null` or another descriptor, or a stage that is a shell,
+  runs the pipe as its code (`python3`, `python3 -`, `python3 -u`), reaches the network,
+  changes or runs what its operands name (`rm`, `xargs`, `sudo`, `curl`, ...) asks again,
+  whatever the chosen level (`shell-command/src/session_scope.rs`, `pipe_head`). The code
+  of a stage such as `python3 -c "..."` is not read: under a pipeline approval it runs with
+  the network the command was granted, so it could reach other hosts too.
   **You choose how much is remembered.** The prompt lists one "don't ask again" option
   per depth, widest first: `[aws ...]`, `[aws ssm ...]`,
   `[aws ssm get-command-invocation ...]`, then one more option with its value at a time
@@ -605,6 +620,15 @@ cargo build --release -p codex-cli --bin codex
 
 The binary is `codex-rs/target/release/codex`. Copy it somewhere on your `PATH`.
 A release build takes a while (about 23 minutes on the machine it was developed on).
+
+Local wrapper (`local/build.sh`): same build, then it reclaims disk from
+`codex-rs/target` — superseded incremental dirs, stale `deps/` executables, and the
+whole `target/debug` tree, which a release-only workflow never needs. Two local
+settings keep `target/debug` from filling up again: `.cargo/config.toml` sets
+`build.incremental = false`, so even a debug build writes no incremental state, and
+the `b`/`r`/`t`/`cl` `cargo` aliases are pinned to `--release`. A bare `cargo build`
+still produces debug artifacts, only smaller ones; `local/build.sh` drops them.
+Report first, delete on `--apply`: `python3 local/prune_target.py`.
 
 Offline / auditable build (optional): `cargo vendor` downloads all dependency sources
 into one directory so you can review them and then build without network access:

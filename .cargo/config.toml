@@ -3,3 +3,19 @@
 # Cargo passes this to all child processes, including tests and cargo run.
 # An explicit MALLOC_CONF (even empty) keeps precedence.
 MALLOC_CONF = { value = "thp:always", force = false }
+
+# --- Local (boa-codex): release-only builds -----------------------------------
+# Per-unit incremental state is what grew target/debug past 30 GiB: cargo keeps a
+# copy per feature/profile hash and never revisits the old ones. Release profiles
+# do not use it, so turning it off here caps what a stray debug build can leave
+# behind. Applies to every build under this directory, including codex-rs/.
+[build]
+incremental = false
+
+# cargo's built-in b/r/t shorthands, pinned to release so the debug tree stays
+# empty. Verified on 1.99.1 that these override the built-in definitions.
+[alias]
+b = ["build", "--release"]
+r = ["run", "--release"]
+t = ["test", "--release"]
+cl = ["clippy", "--release"]

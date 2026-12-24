@@ -315,10 +315,23 @@ agent-identity, workload-identity, backend-client, connectors) and `login`.
 
 ## Build hygiene
 
-- No debug builds. `target/debug` was deleted 2026-12-03 (35 GB). `cargo check` still writes
-  check metadata to `target/debug`; that is expected and small compared to full builds.
+- No debug builds. `target/debug` was deleted 2026-12-03 (35 GB) and was 48.7 GiB again on
+  2026-12-24, in four bursts (Dec 14 19:00, Dec 15 07:00, Dec 23 15:00-18:00) matching the
+  `cargo test` / `clippy` logs in `tmp/`. Cargo defaults every command without `--release`
+  to the dev profile, and 32.2 GiB of that tree was incremental state for fingerprints that
+  no longer exist. Enforced now, see [`BUILDING.md`](BUILDING.md): `build.incremental =
+  false` plus `--release`-pinned `b`/`r`/`t`/`cl` aliases in `.cargo/config.toml`,
+  release-only `just` recipes, and `local/build.sh` (release build, then
+  `local/prune_target.py --apply --drop-profile debug`). Full-word commands still need
+  `--release` typed by hand; cargo ignores alias overrides for `build`/`check`/`test`/
+  `clippy`/`run`.
+- Deleted 2026-12-24 as inherited upstream debris: `.vscode/` (settings, launch, extension
+  recommendations) and `scripts/debug-codex.sh`, which came in with `e63f56d6ca`. No editor
+  is installed on this machine and the fork never builds debug, so nothing could run them.
+  `.gitignore` still carries `.vscode/`, so they stay out if an editor recreates them.
 - Runtime tests use the release binary (`cargo build --release -p codex-cli --bin codex`).
-- `target/release` was 24 GB with a 1.6 GB `codex` binary (built before V8 was dropped).
+- `target/release` was 24 GB with a 1.6 GB `codex` binary (built before V8 was dropped);
+  measured 7.9 GB on 2026-12-24.
 
 ## History: state before the CLI-only plan (2026-12-03)
 
@@ -448,7 +461,9 @@ probe and loopback.
 
 ## After the strip
 
-1. Release build, strace verification, install. `~/.local/bin/codex` is a symlink to
-   `~/Software/openai/boa-codex/codex-rs/target/release/codex` (checked 2026-12-03).
+1. Release build, strace verification, install. Each release is copied to
+   `~/.local/bin/codex-vNN` (NN = `BOA_BUILD_NUMBER`), and the symlink `~/.local/bin/codex`
+   is then pointed at that copy:
+   `cp codex-rs/target/release/codex ~/.local/bin/codex-vNN && ln -sfn ~/.local/bin/codex-vNN ~/.local/bin/codex`.
 2. Update README.md ("What is different from upstream", Build section) for the CLI-only tool.
 3. Update `~/Software/openai/.claude/skills/codex-local/SKILL.md` with the final commit series.
