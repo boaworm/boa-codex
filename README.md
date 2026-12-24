@@ -50,7 +50,8 @@ Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
   you, path by path; approving a directory covers what is below it. Approvals last
   until `/clear`, a new session or a restart. Readable without asking: the OS
   runtime, installed software (on macOS also `/Library/Developer`, `/opt/homebrew`,
-  `/usr/local`), `~/.codex`, `~/.rustup`, `~/.cargo` and git's own configuration
+  `/usr/local` and the record that the Xcode license was accepted), `~/.codex`,
+  `~/.rustup`, `~/.cargo` and git's own configuration
   (below). Hidden inside those: cargo's
   `credentials` files, and in `~/.codex`: `auth.json`, `.env`, `.credentials.json`,
   `history.jsonl`, the saved sessions, the folders `memories`, `memories_v2`, `log` and

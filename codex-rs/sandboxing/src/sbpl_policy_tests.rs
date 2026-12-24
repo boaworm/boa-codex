@@ -68,6 +68,8 @@ fn platform_defaults_read_no_service_data() {
     }
     for needed in [
         "(subpath \"/Library/Preferences/Logging\")",
+        // Without it `xcodebuild` says the Xcode license was never accepted.
+        "(literal \"/Library/Preferences/com.apple.dt.Xcode.plist\")",
         "(subpath \"/private/var/db/timezone\")",
         "(literal \"/private/var/db/eligibilityd/eligibility.plist\")",
     ] {
