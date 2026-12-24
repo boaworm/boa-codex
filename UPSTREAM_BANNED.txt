@@ -1,0 +1,8 @@
+# What must not become more frequent in any file under codex-rs/ when upstream patches are
+# applied. One regular expression per line, case ignored. Checked by check_stripped.py.
+statsig
+ab\.chatgpt\.com
+(?<![a-z])sentry
+codex[-_]analytics
+track_event
+plugin[-_]archive[-_]verification

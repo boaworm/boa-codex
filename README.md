@@ -13,6 +13,12 @@ git fetch --depth 1 https://github.com/openai/codex.git refs/tags/rust-v0.173.0:
 git diff rust-v0.173.0 HEAD --stat
 ```
 
+Last upstream merge: up to `rust-v0.180.0`, in boa-codex v41 (2026-12-24). **The next merge
+starts from `rust-v0.180.0`** (recorded in `UPSTREAM_PICKED`). It took 12 chosen patches,
+not the whole release, so the base above stays `rust-v0.173.0`. What was taken, left out
+or not reviewed is listed in
+[`INSPECTION_OpenAI_Codex_v180.md`](docs/upstream-reviews/INSPECTION_OpenAI_Codex_v180.md).
+
 Unofficial, not affiliated with OpenAI. Licensed under Apache-2.0 like upstream
 (see `LICENSE` and `NOTICE`); files in this tree have been modified.
 

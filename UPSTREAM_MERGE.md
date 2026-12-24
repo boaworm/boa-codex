@@ -1,12 +1,24 @@
 # Taking changes from upstream openai/codex
 
-Status: **plan, nothing here has been carried out.** Numbers measured 2026-12-08.
+Status: **we pick patches; whole releases are not merged** (since 2026-12-24). The steps are
+in `.claude/skills/skill-merge-from-openai/SKILL.md`. What was reviewed and applied is
+recorded per upstream commit in `docs/upstream-reviews/`. The rest of this file is the
+earlier plan for whole releases, kept for its measurements (2026-12-08) and reasons.
+
+Why: measured 2026-12-24, merging 0.180.0 whole means 765 files with content conflicts and
+736 changed files that we deleted. A trial merge to 0.174.0 also brought Statsig calls back
+into three files we have without any conflict, so conflicts do not protect the stripping.
+`check_stripped.py` does that check, with `UPSTREAM_REMOVED.txt` (paths) and
+`UPSTREAM_BANNED.txt` (terms). The price of picking: some patches need earlier ones, and
+the distance to upstream grows.
 
 ## Where we stand
 
 - Base: upstream `rust-v0.173.0` (commit `fcff6f63`, 2026-12-01). This repository has no
   upstream history, so `git merge` has no common ancestor to work from.
-- Newest upstream release: `rust-v0.174.0` (`2d42293d`, 2026-12-03).
+- Patches picked up to: `rust-v0.180.0` (`cc8ab2ea`, 2026-12-23), in v41. The next inspection
+  starts there (`UPSTREAM_PICKED`). Items nobody reviewed are in the v180 inspection file.
+- Figures below are from 2026-12-08, when `rust-v0.174.0` was the newest release.
 - Us against the base: 3535 files differ (2318 deleted, 1186 modified, 38 added).
 - Upstream, 0.173.0 to 0.174.0: 484 commits, 2282 files, +103962 / -37889 lines.
 
@@ -21,7 +33,7 @@ working tree) gives:
 A clean merge of a file does not mean it compiles: upstream code can use things we removed,
 and can bring back things we removed under new names. 229 files are new upstream.
 
-## Recommended: three-way merge per release, squashed
+## Earlier plan: three-way merge per release, squashed
 
 One upstream release at a time, never skipping, in a local scratch repository:
 
@@ -137,7 +149,7 @@ generated from `git diff --name-status rust-v0.173.0 main`, then tidied by hand.
 
 ## Decided
 
-- Merge as needed, whenever there is time. Expect to look at much and take little.
+- Pick patches as needed, whenever there is time. Expect to look at much and take little.
 - A skill produces an inspection file; local models may be used to comment on each item.
 
 ## Open questions
